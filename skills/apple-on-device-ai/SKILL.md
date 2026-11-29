@@ -254,15 +254,7 @@ func respond(to prompt: String) async throws -> String {
 }
 ```
 
-Serialize all model access through a coordinator actor to prevent contention:
-
-```swift
-actor ModelCoordinator {
-    func withExclusiveAccess<T>(_ work: () async throws -> T) async rethrows -> T {
-        try await work()
-    }
-}
-```
+An actor may admit another call while the first is suspended at an `await`. Use the [coordinator example](references/mlx-swift.md#coordinator-actor) to keep one model operation admitted through loading, inference, stream consumption, and cleanup.
 
 For custom Core ML models, name only the conversion/optimization handoff here:
 send Swift app integration, model loading, Vision wiring, and prediction
@@ -317,7 +309,7 @@ unless product explicitly opts into a nonlocal fallback.
 - [ ] Core ML: compressed model revalidated and profiled on physical targets
 - [ ] MLX Swift: model size appropriate for target device RAM
 - [ ] MLX Swift: cache limits set, caches cleared, models unloaded
-- [ ] All model access serialized through coordinator actor
+- [ ] The coordinator rejects overlap until the current operation and its cleanup finish
 - [ ] Concurrency: model types and tool implementations are `Sendable`-conformant or `@MainActor`-isolated
 - [ ] Physical device testing performed (not simulator)
 

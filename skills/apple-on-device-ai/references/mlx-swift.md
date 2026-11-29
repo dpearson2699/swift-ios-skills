@@ -106,25 +106,8 @@ class ModelManager {
 Key lifecycle patterns:
 - Track active generation count to distinguish "loaded but idle" from
   "generating"
-- Unconditional cancellation on app backgrounding
-- 5-second delayed force-unload after backgrounding
+- On backgrounding, request cancellation as appropriate. Keep cleanup inside the admitted operation and unload only after inference and stream consumption finish; a fixed delay does not establish completion.
 - Platform-specific memory monitoring (UIKit on iOS, DispatchSource on macOS)
-
-### Background Handling
-
-```swift
-// iOS: Observe app lifecycle
-NotificationCenter.default.addObserver(
-    forName: UIApplication.didEnterBackgroundNotification,
-    object: nil, queue: .main
-) { _ in
-    modelManager.cancelGeneration()
-    Task {
-        try await Task.sleep(for: .seconds(5))
-        modelManager.unloadModel()
-    }
-}
-```
 
 ## llama.cpp
 
@@ -210,25 +193,26 @@ func respond(to prompt: String) async throws -> String {
 1. Create a router that checks Foundation Models availability first
 2. Fall back to MLX or llama.cpp when Foundation Models is unavailable
 3. Define model tiers based on device capabilities
-4. Serialize all model access through a coordinator actor to prevent contention
+4. Admit one model operation at a time, including cleanup.
 5. Ensure tool systems work across backends (schema translation may be needed)
 
 ### Coordinator Actor
 
+[Swift actors are reentrant at suspension points](https://sosumi.ai/videos/play/wwdc2021/10133/). Route every operation on the shared model through the same coordinator. This example rejects overlapping calls. Consume streams and finish cleanup inside the admitted closure; returning a live stream or launching work that outlives the closure releases admission too early. Cancellation is cooperative, so keep the permit until the closure returns or throws.
+
 ```swift
 actor ModelCoordinator {
-    private var activeBackend: Backend?
+    enum AdmissionError: Error { case busy }
+    private var occupied = false
 
-    func withExclusiveAccess<T>(
-        _ work: () async throws -> T
-    ) async rethrows -> T {
-        try await work()
-    }
-
-    enum Backend {
-        case foundationModels
-        case mlx
-        case llamaCpp
+    func withExclusiveAccess<T: Sendable>(
+        _ work: @Sendable () async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        guard !occupied else { throw AdmissionError.busy }
+        occupied = true
+        defer { occupied = false }
+        return try await work()
     }
 }
 ```
@@ -283,7 +267,7 @@ Training custom classifiers directly on device or Mac:
 - [ ] MLX cache limits set appropriately
 - [ ] Pre-flight memory check before loading large models
 - [ ] Fallback strategy when model unavailable
-- [ ] All model access serialized through coordinator
+- [ ] All model work and cleanup complete before the coordinator releases admission
 - [ ] Quantization level appropriate for quality/size tradeoff
 - [ ] Energy efficiency considered (Neural Engine vs GPU)
 - [ ] Physical device testing (not simulator) for Metal-dependent code
