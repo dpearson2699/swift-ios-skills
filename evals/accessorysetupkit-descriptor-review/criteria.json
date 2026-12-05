@@ -9,7 +9,7 @@
     },
     {
       "name": "WiFi support",
-      "description": "States that Wi-Fi discovery requires WiFi in NSAccessorySetupSupports.",
+      "description": "States that Wi-Fi discovery requires WiFi in NSAccessorySetupKitSupports.",
       "max_score": 10
     },
     {
