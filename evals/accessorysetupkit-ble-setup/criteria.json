@@ -9,7 +9,7 @@
     },
     {
       "name": "Support plist",
-      "description": "Declares NSAccessorySetupSupports with Bluetooth support.",
+      "description": "Declares NSAccessorySetupKitSupports with Bluetooth support.",
       "max_score": 10
     },
     {

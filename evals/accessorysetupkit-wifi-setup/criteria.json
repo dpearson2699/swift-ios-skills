@@ -4,7 +4,7 @@
   "checklist": [
     {
       "name": "WiFi support",
-      "description": "Includes WiFi in NSAccessorySetupSupports for Wi-Fi discovery.",
+      "description": "Includes WiFi in NSAccessorySetupKitSupports for Wi-Fi discovery.",
       "max_score": 10
     },
     {

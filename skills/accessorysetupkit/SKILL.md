@@ -30,7 +30,7 @@ Add these keys to the app's Info.plist:
 
 | Key | Type | Purpose |
 |---|---|---|
-| `NSAccessorySetupSupports` | `[String]` | Required. Array containing `Bluetooth` and/or `WiFi` |
+| `NSAccessorySetupKitSupports` | `[String]` | Required. Array containing `Bluetooth` and/or `WiFi` |
 | `NSAccessorySetupBluetoothServices` | `[String]` | Service UUIDs the app discovers (Bluetooth) |
 | `NSAccessorySetupBluetoothNames` | `[String]` | Bluetooth names or substrings to match |
 | `NSAccessorySetupBluetoothCompanyIdentifiers` | `[String]` | Two-byte Bluetooth company identifiers |
@@ -38,11 +38,11 @@ Add these keys to the app's Info.plist:
 The Bluetooth-specific keys must match the values used in `ASDiscoveryDescriptor`.
 If the app uses identifiers, names, or services not declared in Info.plist, the
 app crashes during AccessorySetupKit discovery. For Wi-Fi accessories, include
-`WiFi` in `NSAccessorySetupSupports` and match the descriptor's SSID rule.
+`WiFi` in `NSAccessorySetupKitSupports` and match the descriptor's SSID rule.
 
 ### No Bluetooth Permission Required
 
-When an app declares `NSAccessorySetupSupports` with `Bluetooth`, creating a
+When an app declares `NSAccessorySetupKitSupports` with `Bluetooth`, creating a
 `CBCentralManager` no longer triggers the system Bluetooth permission dialog.
 The central manager's state transitions to `poweredOn` only when the app has
 at least one paired accessory via AccessorySetupKit.
@@ -363,7 +363,7 @@ Migration rules:
 
 ## Review Checklist
 
-- [ ] `NSAccessorySetupSupports` added to Info.plist with `Bluetooth` and/or `WiFi`
+- [ ] `NSAccessorySetupKitSupports` added to Info.plist with `Bluetooth` and/or `WiFi`
 - [ ] Session activated before calling `showPicker`
 - [ ] Event handler uses `[weak self]` to avoid retain cycles
 - [ ] All `ASAccessoryEventType` cases handled, including `@unknown default`

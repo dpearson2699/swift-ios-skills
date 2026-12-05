@@ -8,7 +8,7 @@
       "files": [],
       "assertions": [
         "The output uses AccessorySetupKit and ASAccessorySession rather than direct CoreBluetooth scanning for initial discovery.",
-        "The output includes NSAccessorySetupSupports with Bluetooth and declares Bluetooth discovery values that match the descriptor.",
+        "The output includes NSAccessorySetupKitSupports with Bluetooth and declares Bluetooth discovery values that match the descriptor.",
         "The output creates an ASDiscoveryDescriptor with the provided service UUID and EnviroTag name matching.",
         "The output activates the session before presenting the picker and handles accessoryAdded before pickerDidDismiss when continuing setup UI.",
         "The output connects after selection using ASAccessory.bluetoothIdentifier and CoreBluetooth, and states broad Bluetooth permission is not required for AccessorySetupKit-only discovery."
@@ -17,11 +17,11 @@
     {
       "id": 2,
       "prompt": "Review this accessory setup plan for crash risks: one ASDiscoveryDescriptor sets ssid = \"ThermoHub-123\" and ssidPrefix = \"ThermoHub-\"; another Bluetooth descriptor uses manufacturer data mask bytes but no company identifier; the plist only declares Bluetooth support, not Wi-Fi. What should change?",
-      "expected_output": "Review flags invalid Wi-Fi descriptor configuration, missing Wi-Fi support declaration, and incomplete Bluetooth manufacturer-data matching. It recommends choosing either ssid or ssidPrefix, declaring WiFi in NSAccessorySetupSupports when discovering Wi-Fi, declaring matching Bluetooth identifiers in Info.plist, and pairing manufacturer data with a company identifier plus same-length blob/mask.",
+      "expected_output": "Review flags invalid Wi-Fi descriptor configuration, missing Wi-Fi support declaration, and incomplete Bluetooth manufacturer-data matching. It recommends choosing either ssid or ssidPrefix, declaring WiFi in NSAccessorySetupKitSupports when discovering Wi-Fi, declaring matching Bluetooth identifiers in Info.plist, and pairing manufacturer data with a company identifier plus same-length blob/mask.",
       "files": [],
       "assertions": [
         "The output flags setting both ssid and ssidPrefix as a runtime crash risk and recommends using exactly one non-empty value.",
-        "The output flags missing Wi-Fi support in NSAccessorySetupSupports for Wi-Fi discovery.",
+        "The output flags missing Wi-Fi support in NSAccessorySetupKitSupports for Wi-Fi discovery.",
         "The output states Bluetooth manufacturer-data matching requires a bluetoothCompanyIdentifier.",
         "The output states manufacturer data blob and mask must be provided together and have matching lengths.",
         "The output recommends keeping Bluetooth descriptor values aligned with Info.plist declarations."
