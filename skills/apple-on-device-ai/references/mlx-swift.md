@@ -9,6 +9,7 @@ download weights. Keep that step separate from processing private prompts.
 - [Package setup](#package-setup)
 - [Loading and streaming](#loading-and-streaming)
 - [Foundation Models bridge on iOS 27](#foundation-models-bridge-on-ios-27)
+- [Coordinator actor](#coordinator-actor)
 - [Memory and backgrounding](#memory-and-backgrounding)
 - [llama.cpp and GGUF](#llamacpp-and-gguf)
 - [Fallback decisions](#fallback-decisions)
@@ -138,6 +139,45 @@ download with `try await model.preload()`. Show progress for `.downloading`.
 Handle load and generation errors even after a successful availability check.
 The adapter defaults to `.guidedGeneration`. Declare `.toolCalling`,
 `.reasoning` or `.vision` only for models that support them.
+
+## Coordinator actor
+
+[Swift actors can accept another call at a suspension point](https://sosumi.ai/videos/play/wwdc2021/10133/).
+Use one coordinator per resource that requires exclusive access, such as a
+shared `llama.cpp` context. If the memory budget allows only one generation
+across backends, share that coordinator across the backends.
+
+```swift
+actor ModelCoordinator {
+    enum AdmissionError: Error { case busy }
+    private var occupied = false
+
+    func withExclusiveAccess<T: Sendable>(
+        _ work: @Sendable () async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        guard !occupied else { throw AdmissionError.busy }
+        occupied = true
+        defer { occupied = false }
+        return try await work()
+    }
+}
+```
+
+Keep loading, inference, stream consumption and cleanup inside
+`withExclusiveAccess`. Return the completed result. Returning a live stream
+or starting a task that outlives the closure releases the guard too early.
+[Cancellation is cooperative](https://sosumi.ai/documentation/swift/task/cancel()).
+On cancellation or failure, stop the backend and await outstanding work
+before the closure exits. Already cancelled callers get `CancellationError`.
+Other overlapping calls get `AdmissionError.busy`.
+
+For MLX `ChatSession`, await `session.synchronize()` before teardown.
+The one-shot `streamText` example above can stop reading while generation
+continues. If the caller needs exclusive access through shutdown, use
+[`generateTask`](https://github.com/ml-explore/mlx-swift-lm/blob/3.32.3/Libraries/MLXLMCommon/Evaluate.swift#L1890-L1918)
+to retain the producer task, cancel it on early exit and await its `value`
+before releasing the guard.
 
 ## Memory and backgrounding
 
