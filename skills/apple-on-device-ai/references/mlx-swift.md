@@ -169,8 +169,15 @@ Keep loading, inference, stream consumption and cleanup inside
 or starting a task that outlives the closure releases the guard too early.
 [Cancellation is cooperative](https://sosumi.ai/documentation/swift/task/cancel()).
 On cancellation or failure, stop the backend and await outstanding work
-before the closure exits. A second call receives `AdmissionError.busy`
-until the first closure returns or throws.
+before the closure exits. Already cancelled callers get `CancellationError`.
+Other overlapping calls get `AdmissionError.busy`.
+
+For MLX `ChatSession`, await `session.synchronize()` before teardown.
+The one-shot `streamText` example above can stop reading while generation
+continues. If the caller needs exclusive access through shutdown, use
+[`generateTask`](https://github.com/ml-explore/mlx-swift-lm/blob/3.32.3/Libraries/MLXLMCommon/Evaluate.swift#L1890-L1918)
+to retain the producer task, cancel it on early exit and await its `value`
+before releasing the guard.
 
 ## Memory and backgrounding
 

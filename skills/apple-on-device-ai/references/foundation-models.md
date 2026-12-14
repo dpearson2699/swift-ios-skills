@@ -651,9 +651,9 @@ actor FoundationModelCoordinator {
 }
 ```
 
-Route all access to this session through its owner, including streaming.
-Keep the guard until generation and cleanup finish, even after requesting
-cancellation.
+Route all access to this session through its owner. Consume the stream inside
+the guarded method. Returning a live stream runs `defer` too soon. Keep the
+guard until generation and cleanup finish, even after requesting cancellation.
 
 ## Prompt Design Best Practices
 

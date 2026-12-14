@@ -220,7 +220,7 @@ func respond(to prompt: String) async throws -> String {
 An actor can accept another call at an `await`. For a stateful session, use
 [an in-flight guard](references/foundation-models.md#serialized-model-access)
 or an explicit queue. Give unrelated conversations separate sessions.
-If several sessions share a context or only one generation fits in memory,
+If sessions share a `llama.cpp` context or only one generation fits in memory,
 use one [model coordinator](references/mlx-swift.md#coordinator-actor)
 for that resource through streaming and cleanup.
 
@@ -277,7 +277,7 @@ for that resource through streaming and cleanup.
 - [ ] Measure MLX throughput and peak memory on each supported device tier
 - [ ] MLX Swift: cache limits set, caches cleared, models unloaded
 - [ ] Give each stateful session one owner and prevent overlapping turns across `await`
-- [ ] Keep exclusive access to a shared context until generation and cleanup finish
+- [ ] Keep exclusive access to shared model resources until generation and cleanup finish
 - [ ] Share only `Sendable` values across tasks and isolate mutable tool state
 - [ ] Physical device testing performed (not simulator)
 
