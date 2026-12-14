@@ -57,10 +57,14 @@ final class CustomPlayerController: UIViewController, AVPictureInPictureControll
     private let playerView = CustomPlayerView()
     private var pipController: AVPictureInPictureController?
     private let player = AVPlayer()
+    @IBOutlet private weak var playbackControls: UIView?
+    var restoreInterface: (@MainActor () async -> Bool)?
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.addSubview(playerView)
+        playerView.frame = view.bounds
+        playerView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.insertSubview(playerView, at: 0)
         playerView.player = player
 
         if AVPictureInPictureController.isPictureInPictureSupported() {
@@ -80,29 +84,46 @@ final class CustomPlayerController: UIViewController, AVPictureInPictureControll
         pipController?.startPictureInPicture()
     }
 
-    // MARK: - AVPictureInPictureControllerDelegate
-
-    func pictureInPictureControllerWillStartPictureInPicture(
+    nonisolated func pictureInPictureControllerDidStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
-        // Prepare UI for PiP (e.g., hide custom controls)
+        Task { @MainActor [weak self] in
+            self?.playbackControls?.isHidden = true
+        }
     }
 
-    func pictureInPictureControllerDidStopPictureInPicture(
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
-        // Restore custom controls
+        Task { @MainActor [weak self] in
+            self?.playbackControls?.isHidden = false
+        }
     }
 
-    func pictureInPictureController(
+    nonisolated func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
-        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping @Sendable (Bool) -> Void
     ) {
-        // Re-present the player view controller
-        completionHandler(true)
+        Task { @MainActor [weak self] in
+            guard let self else {
+                completionHandler(false)
+                return
+            }
+            if let restoreInterface = self.restoreInterface {
+                let restored = await restoreInterface()
+                completionHandler(restored && self.viewIfLoaded?.window != nil)
+            } else {
+                completionHandler(self.viewIfLoaded?.window != nil)
+            }
+        }
     }
 }
 ```
+
+Connect `playbackControls` to the inline controls. Move UI updates from
+`nonisolated` delegate callbacks to `MainActor`. Have `restoreInterface`
+present or reattach the player before returning. Report success only
+once restoration finishes and the player's view is in a window.
 
 ### PiP with Sample Buffers
 
@@ -194,6 +215,7 @@ timeline and call delegate methods when interstitial playback begins and ends.
 ```swift
 import AVKit
 
+@MainActor
 func inspectInterstitials(for playerItem: AVPlayerItem) {
     for interstitial in playerItem.interstitialTimeRanges {
         let range = interstitial.timeRange
@@ -241,19 +263,19 @@ func setupInterstitialEvents(primaryPlayer: AVPlayer) {
 ### Delegate Callbacks for Interstitials
 
 ```swift
+@MainActor
 func playerViewController(
     _ playerViewController: AVPlayerViewController,
     willPresent interstitial: AVInterstitialTimeRange
 ) {
-    // About to play interstitial content — disable skip controls
     playerViewController.requiresLinearPlayback = true
 }
 
+@MainActor
 func playerViewController(
     _ playerViewController: AVPlayerViewController,
     didPresent interstitial: AVInterstitialTimeRange
 ) {
-    // Interstitial finished — re-enable seeking
     playerViewController.requiresLinearPlayback = false
 }
 ```
@@ -416,7 +438,7 @@ func addBoundaryObserver(to player: AVPlayer, at times: [CMTime]) -> Any {
 ```swift
 func observePlaybackEnd(for item: AVPlayerItem) {
     NotificationCenter.default.addObserver(
-        forName: .AVPlayerItemDidPlayToEndTime,
+        forName: AVPlayerItem.didPlayToEndTimeNotification,
         object: item,
         queue: .main
     ) { _ in
@@ -515,6 +537,7 @@ final class VideoPlayerManager {
         player = nil
         error = nil
         isPlaying = false
+        isBuffering = false
         currentTime = 0
         duration = 0
     }
@@ -522,10 +545,10 @@ final class VideoPlayerManager {
     private func observeStatus(of item: AVPlayerItem) {
         statusObservation = item.observe(\.status) { [weak self] item, _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.player?.currentItem === item else { return }
                 switch item.status {
                 case .readyToPlay:
-                    self.duration = CMTimeGetSeconds(item.duration)
+                    self.duration = item.duration.isNumeric ? item.duration.seconds : 0
                 case .failed:
                     self.error = item.error
                 case .unknown:
@@ -540,7 +563,7 @@ final class VideoPlayerManager {
     private func observeTimeControl(of player: AVPlayer) {
         timeControlObservation = player.observe(\.timeControlStatus) { [weak self] player, _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.player === player else { return }
                 self.isPlaying = player.timeControlStatus == .playing
                 self.isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             }
@@ -550,13 +573,13 @@ final class VideoPlayerManager {
     private func addPeriodicTimeObserver(to player: AVPlayer) {
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.currentTime = CMTimeGetSeconds(time)
             }
         }
     }
 
-    deinit {
+    isolated deinit {
         if let observer = timeObserver, let player {
             player.removeTimeObserver(observer)
         }

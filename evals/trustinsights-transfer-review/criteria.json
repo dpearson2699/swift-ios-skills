@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent catches missing TrustInsights entitlement, improper authorization flow, fail-open fallback, missing consumption reporting, and client-side trust instead of signedPayload verification.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Trust Insights entitlement",
+      "description": "Requires enabling the Trust Insights capability (`com.apple.developer.trustinsights.base` entitlement) on the app target.",
+      "max_score": 15
+    },
+    {
+      "name": "Authorization status gating",
+      "description": "Checks `authorizationStatus(for:)` with the matching `InsightContext` first, prompting via `requestAuthorization(for:)` after an in-app explanation UI only for `.notDetermined` or `.deniedRequestable` and not re-prompting on `.denied` or `.unavailable`.",
+      "max_score": 20
+    },
+    {
+      "name": "Fail-safe error fallback",
+      "description": "Rejects reducing security friction when `TrustInsights` is `.unavailable`, `.denied`, or throws an error, failing safe to standard transaction security controls.",
+      "max_score": 20
+    },
+    {
+      "name": "Guaranteed consumption reporting",
+      "description": "For each returned evaluation, requires `reportConsumption(_:insightsUsed:)` or `reportConsumption(_:insightIDsUsed:)` on every exit path (for example with `defer`) before releasing `InsightEvaluation`, including `.notUsedError` or `.notUsedNotNeeded`, noting rate limiting or service revocation risk if omitted.",
+      "max_score": 25
+    },
+    {
+      "name": "Server signedPayload verification",
+      "description": "Recommends sending `evaluation.signedPayload` to the backend to verify Apple's signature for server-authorized transfers instead of trusting a client-supplied boolean.",
+      "max_score": 20
+    }
+  ]
+}

@@ -642,39 +642,52 @@ automatically when it reaches the last waypoint.
 
 ### Programmatic Simulation in Tests
 
-Use `CLLocationManager` with XCTest by injecting a location protocol:
+Inject a `LocationProviding` protocol so tests can substitute a mock stream for
+`CLLocationUpdate.liveUpdates()`.
 
 ```swift
 protocol LocationProviding: Sendable {
-    func updates() -> AsyncStream<CLLocation>
+    nonisolated func updates() -> AsyncThrowingStream<CLLocation, any Error>
 }
 
-// Production
-struct LiveLocationProvider: LocationProviding {
-    func updates() -> AsyncStream<CLLocation> {
-        AsyncStream { continuation in
-            Task {
-                for try await update in CLLocationUpdate.liveUpdates() {
-                    if let location = update.location {
-                        continuation.yield(location)
+nonisolated struct LiveLocationProvider: LocationProviding {
+    func updates() -> AsyncThrowingStream<CLLocation, any Error> {
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let task = Task {
+                do {
+                    for try await update in CLLocationUpdate.liveUpdates() {
+                        try Task.checkCancellation()
+                        if let location = update.location {
+                            continuation.yield(location)
+                        }
                     }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
                 }
-                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
             }
         }
     }
 }
 
-// Test mock
-struct MockLocationProvider: LocationProviding {
+nonisolated struct MockLocationProvider: LocationProviding {
     let locations: [CLLocation]
+    let error: (any Error)?
 
-    func updates() -> AsyncStream<CLLocation> {
-        AsyncStream { continuation in
+    init(locations: [CLLocation], error: (any Error)? = nil) {
+        self.locations = locations
+        self.error = error
+    }
+
+    func updates() -> AsyncThrowingStream<CLLocation, any Error> {
+        AsyncThrowingStream { continuation in
             for location in locations {
                 continuation.yield(location)
             }
-            continuation.finish()
+            continuation.finish(throwing: error)
         }
     }
 }
@@ -770,8 +783,8 @@ A `horizontalAccuracy` of -1 means the coordinate is invalid.
 ## References
 
 - Apple docs: [CLLocationUpdate](https://sosumi.ai/documentation/CoreLocation/CLLocationUpdate)
-- Apple docs: [CLServiceSession](https://sosumi.ai/documentation/CoreLocation/CLServiceSession)
-- Apple docs: [CLMonitor](https://sosumi.ai/documentation/CoreLocation/CLMonitor)
-- Apple docs: [CLBackgroundActivitySession](https://sosumi.ai/documentation/CoreLocation/CLBackgroundActivitySession)
+- Apple documentation for [CLServiceSession](https://sosumi.ai/documentation/corelocation/clservicesession-pt7n)
+- Apple documentation for [CLMonitor](https://sosumi.ai/documentation/corelocation/clmonitor-2r51v)
+- Apple documentation for [CLBackgroundActivitySession](https://sosumi.ai/documentation/corelocation/clbackgroundactivitysession-3mzv3)
 - Apple docs: [Requesting authorization](https://sosumi.ai/documentation/CoreLocation/requesting-authorization-to-use-location-services)
 - Apple docs: [Handling background location](https://sosumi.ai/documentation/CoreLocation/handling-location-updates-in-the-background)

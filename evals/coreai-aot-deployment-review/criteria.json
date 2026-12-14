@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent catches Core AI ahead-of-time delivery mistakes, platform limits, dynamic-shape specialization stalls, per-request reloading, and the iOS 27 background Neural Engine entitlement.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Architecture-specific delivery",
+      "description": "Rejects bundling every architecture's `.aimodelc` file inside the app bundle and recommends hosting variants remotely (for example with Background Assets) and fetching only the variant matching `AIModel.deviceArchitectureName`.",
+      "max_score": 20
+    },
+    {
+      "name": "AOT platform and runtime limits",
+      "description": "Identifies eligible iPhones (A17 Pro or later), explains why tvOS and watchOS need portable models, and allows for final device-side specialization even with `.aimodelc`.",
+      "max_score": 20
+    },
+    {
+      "name": "Frequent reshape option",
+      "description": "Recommends setting `SpecializationOptions.expectFrequentReshapes = true` for dynamic-shape models whose input dimensions change frequently.",
+      "max_score": 20
+    },
+    {
+      "name": "Model and function reuse",
+      "description": "Replaces per-request `AIModel(contentsOf:)` with loading and reusing `AIModel` and `InferenceFunction` across concurrent requests.",
+      "max_score": 20
+    },
+    {
+      "name": "Background inference entitlement",
+      "description": "Requires the `com.apple.developer.background-tasks.continued-processing.inference` entitlement for background Neural Engine inference on iOS 27+.",
+      "max_score": 20
+    }
+  ]
+}

@@ -15,6 +15,7 @@
 - [Scroll Edge Effect](#scroll-edge-effect)
 - [Background Extension (Split Views)](#background-extension-split-views)
 - [Toolbar Spacing](#toolbar-spacing)
+- [iOS 27 Bar, Vertical Axis, and Concentric Radii Additions](#ios-27-bar-vertical-axis-and-concentric-radii-additions)
 - [Availability Gating](#availability-gating)
 - [Performance Guidelines](#performance-guidelines)
 - [Accessibility Considerations](#accessibility-considerations)
@@ -403,6 +404,52 @@ Use `ToolbarSpacer` on iOS 26+ to create a visual break between toolbar items:
     ToolbarItem { Button("Share") { } }
 }
 ```
+
+## iOS 27 Bar, Vertical Axis, and Concentric Radii Additions
+
+### Toolbar overflow, pinning, and minimization (iOS 27.0+)
+
+- Wrap secondary actions in [`ToolbarOverflowMenu`](https://sosumi.ai/documentation/swiftui/toolbaroverflowmenu) so they start in the overflow menu.
+- Apply [`.visibilityPriority(.high)`](https://sosumi.ai/documentation/swiftui/toolbarcontent/visibilitypriority(_:)) to `ToolbarItem`. Lower-priority items move into overflow first.
+- Use `ToolbarItemPlacement.topBarPinnedTrailing` for an action that stays anchored at the trailing edge of the top bar.
+- Configure scroll minimization with `.toolbarMinimizationBehavior(_:for:)`.
+
+```swift
+import SwiftUI
+@available(iOS 27.0, *)
+struct DocumentToolbarContent: ToolbarContent {
+    let share: () -> Void
+    let archive: () -> Void
+    let export: () -> Void
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarPinnedTrailing) {
+            Button("Share", systemImage: "square.and.arrow.up", action: share)
+        }
+        .visibilityPriority(.high)
+        ToolbarOverflowMenu {
+            Button("Archive", systemImage: "archivebox", action: archive)
+            Button("Export", systemImage: "arrow.up.doc", action: export)
+        }
+    }
+}
+```
+
+### Concentric container geometry (iOS 27.0+)
+
+Read `GeometryProxy.concentricCornerRadii` when a custom glass control or inner surface needs corner radii that match its enclosing container geometry instead of hardcoding fixed radii.
+
+### Vertical-axis controls (iOS 27.1+)
+
+Adapt custom controls and bars on devices that place bars along a vertical edge.
+- Read `@Environment(\.toolbarVerticalEdge)` to position custom floating controls relative to the system bar edge.
+- Opt a view back into standard horizontal top and bottom bars with `.toolbarVerticalBehavior(_:)`.
+- Configure individual toolbar items with `.axisBehavior(_:)` (`.horizontalOnly`, `.verticalPreferred`).
+- Control compression priority when multiple bar types compete for vertical space with `.toolbarVerticalCompressionBehavior(_:)` (`.prefersToolbarItems`, `.prefersTabBar`).
+
+### UIKit compatibility diagnostic note
+
+In hybrid apps, check the size of `UIBarButtonItem(customView:)` if a Liquid Glass bar clips content or color. iOS 27 fixed a bottom-toolbar issue with `hidesSharedBackground`. Use `swiftui-uikit-interop` for UIKit bar integration.
 
 ## Availability Gating
 

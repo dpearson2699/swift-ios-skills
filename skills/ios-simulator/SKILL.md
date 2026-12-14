@@ -1,6 +1,6 @@
 ---
 name: ios-simulator
-description: "Manages iOS Simulator devices and app tests with xcrun simctl: lifecycle, install/launch, push and location simulation, privacy permissions, deep links, status-bar overrides, screenshots/video, log streaming, app containers, and targetEnvironment(simulator). Use when scripting Simulator workflows, debugging CoreSimulator boot failures, or deciding which hardware, performance, networking, memory-pressure, and security behaviors require a physical device."
+description: "Manage Simulator with xcrun simctl and inspect simulated and physical devices in Xcode 27 Device Hub. Use when scripting boot, install, permissions, push, location, deep links, logs or screen capture, troubleshooting CoreSimulator, or deciding which tests need a real device."
 ---
 
 # iOS Simulator
@@ -11,6 +11,7 @@ setup, or boot recovery commands.
 
 ## Contents
 
+- [Device Hub in Xcode 27](#device-hub-in-xcode-27)
 - [Device Lifecycle](#device-lifecycle)
 - [App Install and Launch](#app-install-and-launch)
 - [Testing Workflows](#testing-workflows)
@@ -21,6 +22,19 @@ setup, or boot recovery commands.
 - [Common Mistakes](#common-mistakes)
 - [Review Checklist](#review-checklist)
 - [References](#references)
+
+## Device Hub in Xcode 27
+
+Choose **Manage Devices** from Xcode’s run destination menu or open
+**Xcode > Open Developer Tool > Device Hub**. Expand the sidebar to add a
+simulator or choose **Pair Nearby Device** for a physical iPhone, iPad or
+Apple Watch running OS 27+. Earlier versions need an initial cable pairing.
+
+Use Device Hub for interactive inspection, memory warnings, slow animations
+and supported fold poses. For scripts, discover a runtime and device first.
+`simctl` manages simulators. `devicectl` also supports simulated devices in
+Xcode 27. When parsing device details from JSON v5, read `properties` in
+place of `hardwareProperties`, `deviceProperties` and `connectionProperties`.
 
 ## Device Lifecycle
 
@@ -50,7 +64,7 @@ xcrun simctl list devicetypes
 xcrun simctl list runtimes
 
 # Create a device — returns the new UDID
-xcrun simctl create "My Test Phone" "iPhone 16 Pro" "com.apple.CoreSimulator.SimRuntime.iOS-18-4"
+xcrun simctl create "My Test Phone" "iPhone 18 Pro" "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
 ```
 
 Device types and runtime identifiers in examples throughout this skill are illustrative. Run `simctl list devicetypes` and `simctl list runtimes` to find the identifiers available on your system.
@@ -65,6 +79,7 @@ xcrun simctl boot <UDID>
 
 # Boot if needed and wait until the device is ready
 xcrun simctl bootstatus <UDID> -b
+xcrun simctl reboot <UDID>
 
 # Shutdown a running device
 xcrun simctl shutdown <UDID>
@@ -74,12 +89,6 @@ xcrun simctl erase <UDID>
 
 # Delete a specific device
 xcrun simctl delete <UDID>
-
-# Delete all devices not available in the current Xcode
-xcrun simctl delete unavailable
-
-# Shutdown everything
-xcrun simctl shutdown all
 ```
 
 Use `booted` as a UDID shorthand when exactly one simulator is running:
@@ -97,36 +106,31 @@ boot-and-readiness gate before install, launch, push, or location commands.
 
 ### Installing an App
 
+Set `UDID` to the chosen simulator and use the same ID for build and install.
+
 ```bash
-# Build for simulator first
 xcodebuild build \
     -scheme MyApp \
-    -destination 'platform=iOS Simulator,name=iPhone 16 Pro' \
+    -destination "platform=iOS Simulator,id=$UDID" \
     -derivedDataPath build/
 
-# Boot and wait for SpringBoard/services before install
-xcrun simctl bootstatus <UDID> -b
+xcrun simctl bootstatus "$UDID" -b
 
-# Install the .app bundle
-xcrun simctl install <UDID> build/Build/Products/Debug-iphonesimulator/MyApp.app
+xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/MyApp.app
 ```
 
-The path must point to a `.app` directory built for the simulator architecture, not a `.ipa` file.
+Install the `.app` directory from the Simulator build products.
 
 ### Launching and Terminating
 
 ```bash
-# Launch by bundle ID
-xcrun simctl launch booted com.example.MyApp
+xcrun simctl launch "$UDID" com.example.MyApp
 
-# Launch and stream stdout/stderr to the terminal
-xcrun simctl launch --console booted com.example.MyApp
+xcrun simctl launch --console "$UDID" com.example.MyApp
 
-# Pass launch arguments
-xcrun simctl launch booted com.example.MyApp --reset-onboarding -AppleLanguages "(fr)"
+xcrun simctl launch "$UDID" com.example.MyApp --reset-onboarding -AppleLanguages "(fr)"
 
-# Terminate a running app
-xcrun simctl terminate booted com.example.MyApp
+xcrun simctl terminate "$UDID" com.example.MyApp
 ```
 
 `--console` is useful for debugging — it shows `print()` and `os_log` output directly in the terminal.
@@ -296,27 +300,19 @@ predicates.
 
 ## Compile-Time Simulator Detection
 
-Use `#if targetEnvironment(simulator)` to exclude code that cannot run in the Simulator:
+Use `#if canImport` for a module absent from the Simulator SDK, and
+`#if targetEnvironment(simulator)` for target-specific behavior. Keep unsupported
+types inside the same guard. Check runtime availability separately on devices.
 
 ```swift
-func registerForPush() {
-    #if targetEnvironment(simulator)
-    logger.info("Skipping APNs registration — running in Simulator")
-    #else
-    UIApplication.shared.registerForRemoteNotifications()
-    #endif
-}
+#if canImport(ScreenCaptureKit)
+import ScreenCaptureKit
+#endif
 ```
 
-Runtime detection via environment variables:
-
-```swift
-var isSimulator: Bool {
-    ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil
-}
-```
-
-Prefer compile-time checks (`#if targetEnvironment(simulator)`) over runtime checks. The compiler strips excluded code entirely, preventing linker errors from unavailable symbols.
+Allow APNs registration on supported simulators. [Sandbox support](https://sosumi.ai/documentation/xcode-release-notes/xcode-14-release-notes)
+started with iOS 16 Simulator on macOS 13 using Apple silicon or T2 Macs.
+The token belongs to the simulator and host combination.
 
 ## Simulator Limitations
 
@@ -325,7 +321,7 @@ does not establish real-device fidelity.
 
 | Capability | Simulator Support |
 |-----------|------------------|
-| APNs push delivery | No — use `simctl push` for local simulation |
+| APNs | Sandbox on supported hosts and runtimes. `simctl push` only injects a local payload. Verify release delivery on hardware. |
 | Performance fidelity | Relative only — Simulator is not accurate for CPU/processing performance, networking speed, graphics/Metal, memory bandwidth, frame timing, memory pressure, Jetsam, shader correctness, or thermal behavior; verify performance-sensitive work on hardware |
 | Metal GPU family parity | Partial — Simulator uses the host Mac GPU, not the device GPU; some shaders and limits differ |
 | Camera hardware | No — use photo library injection or mock `AVCaptureSession` |
@@ -337,7 +333,7 @@ does not establish real-device fidelity.
 | Barometer | No |
 | NFC (Core NFC) | No |
 | Bluetooth (Core Bluetooth) | No — use a real device for BLE testing |
-| CarPlay display simulation | Supported through Simulator's external display/CarPlay option; still verify in vehicle or device setups |
+| CarPlay | In Xcode 27.2, use Device Hub with a physical iPhone over USB. iOS Simulator cannot host this CarPlay session. |
 | Face ID / Touch ID hardware | No hardware — use Features > Face ID / Touch ID menu in Simulator |
 | Memory warnings, location changes, manual iCloud sync trigger | Supported through Simulator menus or `simctl`; manual sync can test app callback handling |
 | Automatic iCloud propagation and conflicts | Hardware required for real accounts/devices, notification-triggered sync, background delivery, conflicts, and account/device state differences |
@@ -355,7 +351,7 @@ xcrun simctl boot "A1B2C3D4-E5F6-7890-ABCD-EF1234567890"
 
 # CORRECT — look up by name and runtime
 UDID=$(xcrun simctl list -j devices available | \
-    jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-18-4"][] | select(.name == "iPhone 16 Pro") | .udid')
+    jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-2"][] | select(.name == "iPhone 18 Pro") | .udid')
 xcrun simctl boot "$UDID"
 
 # CORRECT — use "booted" when one simulator is running
@@ -381,38 +377,24 @@ xcrun simctl launch <UDID> com.example.MyApp
 Each booted simulator consumes memory and CPU. CI pipelines that create simulators without cleanup accumulate zombie devices.
 
 ```bash
-# WRONG — CI script creates and boots but never cleans up
-xcrun simctl create "CI Phone" "iPhone 16 Pro" "com.apple.CoreSimulator.SimRuntime.iOS-18-4"
-xcrun simctl boot "$UDID"
-# ... tests run, pipeline exits ...
-
-# CORRECT — always clean up in CI teardown
-cleanup() {
-    xcrun simctl shutdown all
+set -eu
+UDID=$(xcrun simctl create "CI Phone" "iPhone 18 Pro" "com.apple.CoreSimulator.SimRuntime.iOS-27-2")
+cleanup_ci_phone() {
+    xcrun simctl shutdown "$UDID" || true
     xcrun simctl delete "$UDID"
 }
-trap cleanup EXIT
+trap cleanup_ci_phone EXIT
+xcrun simctl bootstatus "$UDID" -b
+xcodebuild test -scheme MyApp -destination "platform=iOS Simulator,id=$UDID"
 ```
 
-### DON'T: Keep retrying boot on a stuck simulator
+### Recover a stuck boot
 
-A simulator stuck in the "Booting" state will not recover by retrying `boot`. The underlying CoreSimulator state is corrupted.
-
-```bash
-# WRONG — retry loop on a stuck device
-xcrun simctl boot "$UDID"  # "Unable to boot device in current state: Booting"
-xcrun simctl boot "$UDID"  # same error, forever
-
-# CORRECT — shut down, erase, and retry
-xcrun simctl shutdown "$UDID"
-xcrun simctl erase "$UDID"
-xcrun simctl boot "$UDID"
-
-# If that fails, reset CoreSimulator entirely
-xcrun simctl shutdown all
-xcrun simctl erase all
-# Last resort: rm -rf ~/Library/Developer/CoreSimulator/Caches
-```
+Inspect `simctl list devices` and `simctl list runtimes` before retrying.
+Wait for `bootstatus`. If startup is stuck, shut down that UDID and boot it
+once. Preserve logs and app data before any erase. Prefer a new disposable
+device for comparison. Load [troubleshooting](references/simctl-commands.md#troubleshooting)
+for missing runtimes and failed starts.
 
 ## Review Checklist
 
@@ -430,9 +412,9 @@ xcrun simctl erase all
 
 ## References
 
-- [Running your app in Simulator or on a device](https://sosumi.ai/documentation/xcode/running-your-app-in-simulator-or-on-a-device)
-- [Downloading and installing additional Xcode components](https://sosumi.ai/documentation/xcode/installing-additional-simulator-runtimes)
-- [Testing in Simulator versus testing on hardware devices](https://sosumi.ai/documentation/xcode/testing-in-simulator-versus-testing-on-hardware-devices)
-- [Testing complex hardware device scenarios in Simulator](https://sosumi.ai/documentation/xcode/testing-complex-hardware-device-scenarios-in-simulator)
-- [Simulating an external display or CarPlay](https://sosumi.ai/documentation/xcode/simulating-an-external-display-or-carplay)
-- simctl command reference: [references/simctl-commands.md](references/simctl-commands.md)
+- [Running your app on simulated or physical devices](https://sosumi.ai/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
+- [Downloading and installing additional Xcode components](https://sosumi.ai/documentation/xcode/downloading-and-installing-additional-xcode-components)
+- [Device Hub](https://sosumi.ai/documentation/xcode/device-hub)
+- [Configuring the environment of a simulated device](https://sosumi.ai/documentation/xcode/configuring-the-environment-of-a-simulated-device)
+- [Testing your app in CarPlay Simulator](https://sosumi.ai/documentation/carplay/testing-your-app-in-carplay-simulator)
+- [Look up simctl commands, privacy service names, log filters and JSON examples](references/simctl-commands.md)

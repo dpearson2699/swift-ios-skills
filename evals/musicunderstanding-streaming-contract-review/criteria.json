@@ -1,0 +1,36 @@
+{
+  "context": "Evaluates whether the agent catches AVReadOnlyAudioPCMBuffer and Failure == Never constraints, emptyAnalysisSet, post-analyze loudnessResults ordering, sessionInProgress on overlapping calls, single-use session limits after completion or cancellation, and BPM optionality with PaceResult.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Provider element and Failure == Never",
+      "description": "Flags `AsyncThrowingStream<AVAudioPCMBuffer, Error>` as invalid for `init(audioProvider:)`, requiring `Element == AVReadOnlyAudioPCMBuffer` and `Failure == Never` (such as `AsyncStream<AVReadOnlyAudioPCMBuffer>`).",
+      "max_score": 20
+    },
+    {
+      "name": "Empty analysis set error",
+      "description": "Flags `analyze(for: [])` as throwing `MusicUnderstandingError.emptyAnalysisSet` and requires a non-empty `Set<AnalysisType>` (or `analyze()`).",
+      "max_score": 15
+    },
+    {
+      "name": "Concurrent loudnessResults iteration",
+      "description": "Explains that iterating `session.loudnessResults` after `analyze` misses progressive live updates, and notes that streamed `LoudnessResult` updates provide single-element `momentary` and `shortTerm` values while full-track `integrated` and `peak` loudness belong to the final `SessionResult`.",
+      "max_score": 20
+    },
+    {
+      "name": "Overlapping analyze error",
+      "description": "Flags calling `analyze(for:)` while another analysis is already running on the same `MusicUnderstandingSession` as throwing `MusicUnderstandingError.sessionInProgress`, and notes combining required `AnalysisType` values into one call.",
+      "max_score": 15
+    },
+    {
+      "name": "Single-use session lifecycle",
+      "description": "Requires one analysis per session across both overloads. Starts a new session with fresh input for another pass after completion or cancellation. Avoids predicting an undocumented error for sequential reuse.",
+      "max_score": 15
+    },
+    {
+      "name": "Optional BPM and PaceResult",
+      "description": "Flags force-unwrapping `beatsPerMinute` (it can be `nil` for ambient or beatless audio) and distinguishes `PaceResult` (perceptual events-per-minute energy and momentum) from fixed BPM tempo.",
+      "max_score": 15
+    }
+  ]
+}

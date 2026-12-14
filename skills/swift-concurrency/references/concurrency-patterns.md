@@ -161,16 +161,16 @@ Use for latency-sensitive work where enqueue delay is unacceptable.
 
 ## Swift 6.4 Cleanup APIs
 
-Swift 6.4 adds async `defer` (SE-0493) and cancellation shields (SE-0504).
-Gate both behind Swift 6.4 / Xcode 27 beta and the platform availability of
-`withTaskCancellationShield` (iOS 27+ beta).
+Swift 6.4 (Xcode 27+) adds async `defer` (SE-0493) and task cancellation shields (SE-0504) with distinct gating rules.
 
-Use async `defer` when cleanup itself must call async APIs. The defer body
-inherits surrounding isolation and is implicitly awaited at scope exit, but it
-does not hide cancellation from cleanup code.
+| API | Compiler requirement | OS runtime requirement | Compatibility guard |
+|---|---|---|---|
+| `defer { await ... }` (SE-0493) | Swift 6.4+ | None (back-deploys to iOS 26 and earlier) | `#if compiler(>=6.4)` only if source must also build on Swift 6.3 |
+| `withTaskCancellationShield` / `Task.hasActiveCancellationShield` (SE-0504) | Swift 6.4+ | iOS/iPadOS/macOS/tvOS/watchOS/visionOS 27.0+ | `if #available(iOS 27.0, *)` when deployment target < iOS 27.0 |
 
-Use `withTaskCancellationShield` only for short cleanup or rollback that must
-finish after cancellation. Do not wrap normal user-cancelable work in a shield.
+Use async `defer` when cleanup must call async APIs. The defer body inherits surrounding isolation and is implicitly awaited at scope exit, but it does not suppress cancellation.
+
+On iOS 27+, use `withTaskCancellationShield` only for short cleanup or rollback that must finish despite cancellation. Inside the shield `Task.isCancelled` reads false and `Task.checkCancellation()` does not throw. Cancellation becomes observable again when the shield exits.
 
 ## Isolated Conformances
 

@@ -8,7 +8,7 @@ description: "Build alternative browser engines using BrowserEngineKit. Use when
 Framework for building web browsers with alternative (non-WebKit) rendering
 engines on iOS and iPadOS. Provides process isolation, XPC communication,
 capability management, and system integration for browser apps that implement
-their own HTML/CSS/JavaScript engine. Examples target Swift 6.3 and current
+their own HTML/CSS/JavaScript engine. Examples target Swift 6.4 and current
 Apple SDKs.
 
 BrowserEngineKit is a specialized framework. Alternative browser engines are
@@ -104,10 +104,12 @@ use different entitlements:
 | `com.apple.developer.embedded-web-browser-engine` | Enable embedded engine |
 | `com.apple.developer.embedded-web-browser-engine.engine-association` | Declare engine ownership |
 
-`engine-association` is available starting iOS/iPadOS/Mac Catalyst 26.2 and is
-set to `first-party` when you own the engine or `third-party` when another
-developer owns it. Embedded engines use `arm64` only (not `arm64e`), cannot
-include browser extensions, and cannot use JIT compilation.
+[`engine-association`](https://sosumi.ai/documentation/bundleresources/entitlements/com.apple.developer.embedded-web-browser-engine.engine-association)
+is available on iOS 26.2+ and iPadOS 26.2+. Set it to `first-party` when you own
+the engine or `third-party` when another developer owns it. Apps set to
+`third-party` can install only on devices in the EU, and `first-party` apps can
+install on devices in the EU and Japan. Embedded engines require `arm64` and
+exclude `arm64e`, browser extensions and JIT compilation.
 
 ### Japan-Specific Requirements
 
@@ -212,6 +214,7 @@ and DOM. Conform to `WebContentExtension` to handle incoming XPC connections:
 
 ```swift
 import BrowserEngineKit
+import ExtensionFoundation
 
 @main
 struct MyWebContentExtension: WebContentExtension {
@@ -231,6 +234,7 @@ serves all tabs:
 
 ```swift
 import BrowserEngineKit
+import ExtensionFoundation
 
 @main
 struct MyNetworkingExtension: NetworkingExtension {
@@ -249,6 +253,7 @@ rendering. One instance typically serves the entire browser:
 
 ```swift
 import BrowserEngineKit
+import ExtensionFoundation
 
 @main
 struct MyRenderingExtension: RenderingExtension {
@@ -288,19 +293,23 @@ grant.invalidate()
 | `.background` | Background tasks, prefetching |
 | `.suspended` | Minimal activity, pending cleanup |
 | `.mediaPlaybackAndCapture(environment:)` | Audio/video playback, camera/mic capture |
+| `.screenCapture(environment:)` | Screen capture in a media environment (iOS 27+) |
 
 ### Media Environment
 
-For media capabilities, create a `MediaEnvironment` tied to a page URL.
-The environment supports `AVCaptureSession` for camera/mic access and is
-XPC-serializable for cross-process transport:
+Grant the process a capability for the page’s media environment. Retain
+the grant while using it. On iOS 27+, call `capability.suspend()` when
+done. On iOS 26, call `mediaEnv.suspend()`. Invalidate the grant on teardown.
 
 ```swift
 let mediaEnv = MediaEnvironment(webPage: pageURL)
-let grant = try contentProcess.grantCapability(
-    .mediaPlaybackAndCapture(environment: mediaEnv)
-)
-try mediaEnv.activate()
+let capability = ProcessCapability.mediaPlaybackAndCapture(environment: mediaEnv)
+let grant = try contentProcess.grantCapability(capability)
+if #available(iOS 27, *) {
+    try capability.activate()
+} else {
+    try mediaEnv.activate()
+}
 let captureSession = try mediaEnv.makeCaptureSession()
 ```
 

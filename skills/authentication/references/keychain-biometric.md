@@ -23,11 +23,16 @@ sharing, storage-hardening strategy, and OWASP MASVS/MASTG mapping to
 
 ## Storing Tokens in Keychain
 
-The Keychain is the ONLY correct place to store tokens, passwords, API keys, or
-secrets. Never store these in UserDefaults, files, or Core Data.
+Store local user tokens in the Keychain. Keep private vendor keys on the
+server. Run these blocking helpers off the main actor. They assume the
+app has only its own access group. With Keychain Sharing or App Groups,
+set the exact [`kSecAttrAccessGroup`](https://sosumi.ai/documentation/security/ksecattraccessgroup)
+on every operation. Otherwise adds use the first group and reads, updates
+and deletes search all groups. Keep `kSecAttrSynchronizable` false for
+local sessions.
 
 ```swift
-func saveToKeychain(account: String, data: Data, service: String) throws {
+nonisolated func saveToKeychain(account: String, data: Data, service: String) throws {
     let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrAccount as String: account,
@@ -58,7 +63,7 @@ func saveToKeychain(account: String, data: Data, service: String) throws {
 ## Reading Tokens from Keychain
 
 ```swift
-func readFromKeychain(account: String, service: String) throws -> Data {
+nonisolated func readFromKeychain(account: String, service: String) throws -> Data {
     let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrAccount as String: account,
@@ -70,9 +75,8 @@ func readFromKeychain(account: String, service: String) throws -> Data {
     var result: AnyObject?
     let status = SecItemCopyMatching(query as CFDictionary, &result)
 
-    guard status == errSecSuccess, let data = result as? Data else {
-        throw KeychainError.readFailed(status)
-    }
+    guard status == errSecSuccess else { throw KeychainError.readFailed(status) }
+    guard let data = result as? Data else { throw KeychainError.unexpectedData }
     return data
 }
 ```
@@ -80,7 +84,7 @@ func readFromKeychain(account: String, service: String) throws -> Data {
 ## Deleting Tokens from Keychain
 
 ```swift
-func deleteFromKeychain(account: String, service: String) throws {
+nonisolated func deleteFromKeychain(account: String, service: String) throws {
     let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrAccount as String: account,
@@ -153,75 +157,142 @@ Missing this key causes a crash on Face ID devices.
 ### LAContext Configuration
 
 ```swift
-let context = LAContext()
-context.localizedFallbackTitle = "Use Passcode"
-context.touchIDAuthenticationAllowableReuseDuration = 30
-let currentState = context.evaluatedPolicyDomainState // Compare to detect enrollment changes
-```
-
-## Biometric-Protected Keychain Items
-
-Protect keychain items so they require biometric authentication to read:
-
-```swift
-let access = SecAccessControlCreateWithFlags(
-    nil,
-    kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
-    .biometryCurrentSet,
-    nil
-)!
-
-let query: [String: Any] = [
-    kSecClass as String: kSecClassGenericPassword,
-    kSecAttrAccount as String: "auth-token",
-    kSecValueData as String: tokenData,
-    kSecAttrAccessControl as String: access
-]
-```
-
-Read the protected item with an authentication context so Keychain, not app
-logic, controls release of the secret:
-
-```swift
-let context = LAContext()
-context.localizedReason = "Authenticate to access your account"
-
-let query: [String: Any] = [
-    kSecClass as String: kSecClassGenericPassword,
-    kSecAttrAccount as String: "auth-token",
-    kSecReturnData as String: true,
-    kSecMatchLimit as String: kSecMatchLimitOne,
-    kSecUseAuthenticationContext as String: context
-]
-
-var result: AnyObject?
-let status = SecItemCopyMatching(query as CFDictionary, &result)
-guard status == errSecSuccess, let tokenData = result as? Data else {
-    throw KeychainError.readFailed(status)
+func currentBiometricStateHash() -> Data? {
+    let context = LAContext()
+    guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else {
+        return nil
+    }
+    return context.domainState.biometry.stateHash
 }
 ```
 
-Use `.biometryCurrentSet` when an auth token must be invalidated after biometric
-enrollment changes. Route broader SecAccessControl flag selection and policy
-tradeoffs to `swift-security`.
+On iOS 18+, `context.domainState.biometry.stateHash` is `nil` when no biometrics are enrolled. A change may reflect new enrollment or a major OS upgrade. Use it to prompt account verification. Protect credentials with a Keychain access control such as `.biometryCurrentSet`.
 
+## Biometric-Protected Keychain Items
+
+Protect Keychain items with `SecAccessControl` so the system requires biometric
+authentication before releasing the secret. Include exact `kSecAttrService` and
+`kSecAttrAccount` values (plus exact `kSecAttrAccessGroup` in multi-group apps)
+and check `SecAccessControlCreateWithFlags` without force unwrapping.
+
+```swift
+nonisolated func saveBiometricToken(
+    _ tokenData: Data,
+    account: String,
+    service: String
+) throws {
+    var error: Unmanaged<CFError>?
+    guard let access = SecAccessControlCreateWithFlags(
+        nil,
+        kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+        .biometryCurrentSet,
+        &error
+    ) else {
+        throw KeychainError.accessControlCreationFailed(error?.takeRetainedValue() as Error?)
+    }
+
+    let identityQuery: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrAccount as String: account,
+        kSecAttrService as String: service,
+        kSecAttrSynchronizable as String: false
+    ]
+
+    var addQuery = identityQuery
+    addQuery[kSecValueData as String] = tokenData
+    addQuery[kSecAttrAccessControl as String] = access
+
+    let status = SecItemAdd(addQuery as CFDictionary, nil)
+    guard status == errSecSuccess else { throw KeychainError.saveFailed(status) }
+}
+```
+
+Read the protected item with the same exact `kSecAttrService` and
+`kSecAttrAccount` alongside an `LAContext` so Keychain enforces biometric
+authentication directly and handles missing items and failed reads explicitly.
+
+```swift
+nonisolated func readBiometricToken(
+    account: String,
+    service: String,
+    reason: String
+) throws -> Data? {
+    let context = LAContext()
+    context.localizedReason = reason
+
+    let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrAccount as String: account,
+        kSecAttrService as String: service,
+        kSecAttrSynchronizable as String: false,
+        kSecReturnData as String: true,
+        kSecMatchLimit as String: kSecMatchLimitOne,
+        kSecUseAuthenticationContext as String: context
+    ]
+
+    var result: AnyObject?
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    switch status {
+    case errSecSuccess:
+        guard let tokenData = result as? Data else {
+            throw KeychainError.unexpectedData
+        }
+        return tokenData
+    case errSecItemNotFound:
+        return nil
+    case errSecUserCanceled:
+        throw KeychainError.userCanceled
+    case errSecAuthFailed:
+        throw KeychainError.authenticationFailed
+    case errSecInteractionNotAllowed:
+        throw KeychainError.interactionNotAllowed
+    default:
+        throw KeychainError.readFailed(status)
+    }
+}
+```
+
+This is a create-only operation. A duplicate does not establish that an
+existing item has the requested biometric policy. Verify ownership and
+policy before updating the value or migrate to a new versioned account.
+
+`.biometryCurrentSet` invalidates the item when enrollment changes.
+Require sign-in for a missing or invalidated credential. Preserve it
+when the user cancels or authentication fails. Defer a read that needs
+interaction until the user can authenticate. See `swift-security` for
+access policy changes and sharing.
 
 ## Keychain Error Handling
 
 ```swift
-enum KeychainError: Error {
+nonisolated enum KeychainError: LocalizedError {
+    case accessControlCreationFailed((any Error)?)
     case saveFailed(OSStatus)
     case updateFailed(OSStatus)
     case readFailed(OSStatus)
     case deleteFailed(OSStatus)
+    case unexpectedData
+    case userCanceled
+    case authenticationFailed
+    case interactionNotAllowed
 
-    var localizedDescription: String {
+    var errorDescription: String? {
         switch self {
+        case .accessControlCreationFailed(let error):
+            return error?.localizedDescription ?? "Unable to create access control"
         case .saveFailed(let status),
              .updateFailed(let status),
              .readFailed(let status),
              .deleteFailed(let status):
             return SecCopyErrorMessageString(status, nil) as String? ?? "Unknown error"
+        case .unexpectedData:
+            return "Unexpected Keychain data format"
+        case .userCanceled:
+            return "Authentication canceled"
+        case .authenticationFailed:
+            return "Biometric authentication failed"
+        case .interactionNotAllowed:
+            return "Keychain interaction is unavailable"
         }
     }
 }
@@ -229,6 +300,7 @@ enum KeychainError: Error {
 
 ## References
 
+- [kSecAttrAccessGroup](https://sosumi.ai/documentation/security/ksecattraccessgroup)
 - [Restricting keychain item accessibility](https://sosumi.ai/documentation/security/restricting-keychain-item-accessibility)
 - [Accessing Keychain Items with Face ID or Touch ID](https://sosumi.ai/documentation/localauthentication/accessing-keychain-items-with-face-id-or-touch-id)
 - [LAContext](https://sosumi.ai/documentation/localauthentication/lacontext)

@@ -41,6 +41,18 @@
         "For mirroring, starts mirroring from the watchOS session and assigns workoutSessionMirroringStartHandler early on the iOS app.",
         "Mentions lock-screen or locked-device workout data access considerations when showing live iPhone metrics."
       ]
+    },
+    {
+      "id": 3,
+      "prompt": "Our iOS 27 HealthKit dashboard treats an empty history-permission dictionary as denial and fills earlier days with zero steps. A sleep sample starts before the returned date and ends after it. How should our query and chart behave?",
+      "expected_output": "Describe limited-history boundaries and privacy-preserving chart behavior.",
+      "files": [],
+      "assertions": [
+        "Uses earliestAuthorizedSampleDate(for:) after requesting authorization and interprets each type independently.",
+        "Explains that full and denied access are indistinguishable when the dictionary omits a type.",
+        "Applies the boundary to sample end dates and allows crossing intervals.",
+        "Treats inaccessible history as unknown and labels partial trends instead of zero-filling."
+      ]
     }
   ]
 }

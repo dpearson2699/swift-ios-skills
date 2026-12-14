@@ -1,0 +1,26 @@
+{
+  "context": "Evaluates whether the agent routes standard AirPlay to AVKit, external-speaker Lock Screen controls to NowPlaying, scopes MediaDevice and AVSystemRouting to third-party route-picker extensions, and states iOS/iPadOS-only availability.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "AirPlay stays in AVKit",
+      "description": "Routes standard AirPlay playback and `AVPlayerViewController` UI (plus `AVRoutePickerView` if a standalone picker button is needed) to `AVKit` rather than `AVSystemRouting`.",
+      "max_score": 25
+    },
+    {
+      "name": "Remote controls in NowPlaying",
+      "description": "Uses `NowPlaying` (`RemoteMediaSession` and `RemoteMediaSessionExtension`) for remote speaker controls on iOS. Identifies the Mac Catalyst restriction in the 27.2 SDK.",
+      "max_score": 25
+    },
+    {
+      "name": "MediaDevice and AVSystemRouting scope",
+      "description": "Clarifies that `MediaDevice` is only for hardware or protocol vendors exposing non-AirPlay third-party devices in the system route picker, and `AVSystemRouting` is only for media apps routing to those third-party extensions.",
+      "max_score": 25
+    },
+    {
+      "name": "iOS and iPadOS only availability",
+      "description": "States that both `MediaDevice` and `AVSystemRouting` are iOS/iPadOS 27.0+ only and explicitly unavailable on Mac Catalyst, macOS, tvOS, watchOS, and visionOS.",
+      "max_score": 25
+    }
+  ]
+}

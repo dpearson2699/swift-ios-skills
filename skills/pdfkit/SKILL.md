@@ -378,7 +378,8 @@ coordinator patterns, see [references/pdfkit-patterns.md](references/pdfkit-patt
 for interactive controls or custom rendering beyond standard annotations.
 
 ```swift
-class OverlayProvider: NSObject, PDFPageOverlayViewProvider {
+@MainActor
+final class OverlayProvider: NSObject, @MainActor PDFPageOverlayViewProvider {
     func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> UIView? {
         let overlay = UIView()
         // Add custom subviews

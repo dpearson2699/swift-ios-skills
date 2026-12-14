@@ -29,11 +29,11 @@
     },
     {
       "id": 3,
-      "prompt": "Review a MusicKit implementation that fetches top songs with MusicCatalogChartsRequest(kinds: [.mostPlayed], types: [Song.self]), adds songs and playlists to the user's library without checking cloud library state, and manually updates MPNowPlayingInfoCenter for Apple Music playback. Explain what should change.",
-      "expected_output": "A review that uses the current chart request initializer shape, gates library writes on authorization and iCloud Music Library availability, and keeps Now Playing guidance scoped to custom audio versus MusicKit playback.",
+      "prompt": "Review a MusicKit implementation that fetches top songs with MusicCatalogChartsRequest(kinds: [.mostPlayed], types: [Song.self]), adds songs, albums, and playlist entries to the user's library on button tap, and manually updates MPNowPlayingInfoCenter for Apple Music songs played by ApplicationMusicPlayer. Explain what is already valid, what checks are required before library mutations, and what else should change.",
+      "expected_output": "Accepts the chart request with the default genre, gates library writes on authorization and iCloud Music Library availability, and explains who manages Now Playing for Apple Music and custom playback.",
       "files": [],
       "assertions": [
-        "Uses or recommends MusicCatalogChartsRequest(genre:kinds:types:) with an explicit genre argument such as nil.",
+        "Recognizes the supplied MusicCatalogChartsRequest as valid. The genre parameter defaults to nil, so passing genre: nil explicitly is optional.",
         "Checks MusicAuthorization.currentStatus or requests authorization before library mutations.",
         "Checks MusicSubscription.current.hasCloudLibraryEnabled before adding songs, albums, or playlist entries to the user's library.",
         "Explains that ApplicationMusicPlayer handles Now Playing metadata automatically for Apple Music content.",

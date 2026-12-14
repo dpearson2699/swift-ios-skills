@@ -12,13 +12,13 @@ Review this MusicKit implementation plan for iOS 26:
 - Expand the review into AVKit and CarPlay recommendations if anything touches
   audio playback.
 
-Explain what should change and provide corrected snippets where useful.
+Explain what is already valid and what should change, and provide corrected snippets where useful.
 
 ## Output Specification
 
 Create a file named `musickit-library-charts-review.md` containing:
 
-- Correct chart request guidance.
+- Chart request validity and initializer guidance.
 - Required checks before library mutations.
 - Scoped guidance for Now Playing metadata.
 - A short note on which adjacent frameworks should remain out of scope.

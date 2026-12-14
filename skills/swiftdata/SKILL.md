@@ -1,12 +1,11 @@
 ---
 name: swiftdata
-description: "Implement, review, or improve data persistence using SwiftData. Use when defining @Model classes with @Attribute, @Relationship, @Transient, #Unique, or #Index; when querying with @Query, #Predicate, FetchDescriptor, or SortDescriptor; when configuring ModelContainer and ModelContext for SwiftUI or background work with @ModelActor; when planning schema migrations with VersionedSchema and SchemaMigrationPlan; when setting up CloudKit sync with ModelConfiguration; or when coexisting with or migrating from Core Data."
+description: "Build SwiftData persistence. Use when defining @Model schemas and relationships, fetching with @Query or #Predicate, grouping results or observing changes on iOS 27, isolating ModelContext access, migrating persistent stores, syncing with CloudKit, or sharing a store with Core Data."
 ---
 
 # SwiftData
 
-Persist, query, and manage structured data in iOS 26+ apps using SwiftData
-with Swift 6.3.
+Persist, query, and manage structured data in iOS 26+ and iOS 27+ apps using SwiftData with Swift 6.4.
 
 ## Contents
 
@@ -14,7 +13,8 @@ with Swift 6.3.
 - [ModelContainer Setup](#modelcontainer-setup)
 - [CloudKit Sync](#cloudkit-sync)
 - [CRUD Operations](#crud-operations)
-- [`@Query in SwiftUI`](#query-in-swiftui)
+- [`@Query` in SwiftUI](#query-in-swiftui)
+- [Real-Time and Remote Observation (iOS 27+)](#real-time-and-remote-observation-ios-27)
 - [#Predicate](#predicate)
 - [FetchDescriptor](#fetchdescriptor)
 - [Schema Versioning and Migration](#schema-versioning-and-migration)
@@ -39,6 +39,7 @@ class Trip {
     var startDate: Date
     var endDate: Date
     var isFavorite: Bool = false
+    var isProcessed = false
     @Attribute(.externalStorage) var imageData: Data?
     @Relationship(deleteRule: .cascade, inverse: \LivingAccommodation.trip)
     var accommodation: LivingAccommodation?
@@ -51,7 +52,16 @@ class Trip {
 }
 ```
 
-**`@Attribute` options**: `.externalStorage`, `.unique`, `.spotlight`, `.allowsCloudEncryption`, `.preserveValueOnDeletion`, `.ephemeral`, `.transformable(by:)`. Rename: `@Attribute(originalName: "old_name")`.
+Common `@Attribute` options include `.externalStorage`, `.unique`, `.spotlight`, `.allowsCloudEncryption`, `.preserveValueOnDeletion`, `.ephemeral`, `.transformable(by:)`, and `.codable` (iOS 27.0+). Rename stored properties with `@Attribute(originalName: "old_name")`.
+
+Use `@Attribute(.codable)` on iOS 27+ for opaque values such as
+`MKMapItem.Identifier`. Compatible structs can already use composite
+attributes on iOS 17+. Before changing representation, check [schema and
+migration implications](references/swiftdata-advanced.md#composite-attributes-and-codable-values).
+
+For list performance, measure what the store reads. Keep large detail text
+and binary data in related models when the list doesn’t need them. See
+[partial fetch caveats](references/swiftdata-queries.md#propertiestofetch-partial-loading).
 
 **`@Relationship`**: `deleteRule:` `.cascade`/`.nullify`(default)/`.deny`/`.noAction`. Specify `inverse:` for reliable behavior. Unidirectional (iOS 18+): `inverse: nil`.
 
@@ -98,8 +108,8 @@ For any SwiftData CloudKit setup or schema-review task, include a separate
   relationships are optional, have explicit inverses where needed, and avoid
   `.deny`; large `Data` uses `@Attribute(.externalStorage)`.
 - **Scalar attributes**: do not make every scalar optional just for CloudKit.
-  Keep required scalars nonoptional when initializers, defaults, or migrations
-  provide valid values.
+  Give nonoptional fields a schema default that can populate records from
+  other clients. Verify the generated schema on an existing store.
 - **Schema rollout**: initialize the development schema only in nonproduction
   builds, verify it in CloudKit Dashboard, promote before release, and treat
   production changes as additive only.
@@ -114,35 +124,28 @@ restore a pristine fixture before retrying; never blindly replay a destructive
 operation.
 
 ```swift
-// CREATE
-let trip = Trip(name: "Summer", destination: "Paris", startDate: .now, endDate: .now + 86400*7)
-modelContext.insert(trip)
-try modelContext.save()  // or rely on autosave
+func addFavorite(_ trip: Trip, in context: ModelContext) throws {
+    try context.transaction {
+        context.insert(trip)
+        trip.isFavorite = true
+    }
+}
 
-// READ
-let trips = try modelContext.fetch(FetchDescriptor<Trip>(
-    predicate: #Predicate { $0.destination == "Paris" },
-    sortBy: [SortDescriptor(\.startDate)]))
-
-// UPDATE -- modify properties directly; autosave handles persistence
-trip.destination = "Rome"
-
-// DELETE
-modelContext.delete(trip)
-try modelContext.delete(model: Trip.self, where: #Predicate { $0.isFavorite == false })
-
-// TRANSACTION (atomic)
-try modelContext.transaction {
-    modelContext.insert(trip); trip.isFavorite = true
+func removeTrip(_ trip: Trip, from context: ModelContext) throws {
+    context.delete(trip)
+    try context.save()
 }
 ```
+
+Update managed objects in their own context. Use `try context.save()` at
+a boundary where the caller must know about persistence errors.
 
 ## `@Query` in SwiftUI
 
 ```swift
 struct TripListView: View {
     @Query(filter: #Predicate<Trip> { $0.isFavorite == true },
-           sort: \.startDate, order: .reverse)
+           sort: \Trip.startDate, order: .reverse)
     private var favorites: [Trip]
 
     var body: some View { List(favorites) { trip in Text(trip.name) } }
@@ -154,7 +157,7 @@ struct SearchView: View {
     init(search: String) {
         _trips = Query(filter: #Predicate<Trip> { trip in
             search.isEmpty || trip.name.localizedStandardContains(search)
-        }, sort: [SortDescriptor(\.name)])
+        }, sort: [SortDescriptor(\Trip.name)])
     }
     var body: some View { List(trips) { trip in Text(trip.name) } }
 }
@@ -162,13 +165,33 @@ struct SearchView: View {
 // FetchDescriptor query
 struct RecentView: View {
     static var desc: FetchDescriptor<Trip> {
-        var d = FetchDescriptor<Trip>(sortBy: [SortDescriptor(\.startDate)])
-        d.fetchLimit = 5; return d
+        var descriptor = FetchDescriptor<Trip>(sortBy: [SortDescriptor(\Trip.startDate, order: .reverse)])
+        descriptor.fetchLimit = 5
+        return descriptor
     }
     @Query(RecentView.desc) private var recent: [Trip]
     var body: some View { List(recent) { trip in Text(trip.name) } }
 }
 ```
+
+### Sectioned Queries (iOS 27.0+)
+
+Use `@Query(sort: \Trip.name, sectionBy: \Trip.destination)` with
+`SectionedResults<Trip, String>`. An optional string key maps `nil` to
+an empty title. For an array query with `sectionBy:`, read `_trips.sections`.
+For iOS 26 or computed keys, [group the results in Swift](references/swiftdata-queries.md#sectioned-queries-pattern).
+
+## Real-Time and Remote Observation (iOS 27+)
+
+- Use `ResultsObserver<Trip, Never>` outside SwiftUI for live matching
+  models. Keep the observer on the model context’s isolation domain.
+  Its `results` is a `FetchResultsCollection<Trip>`. Use a `String` title
+  for sections.
+- Use `HistoryObserver` for relevant remote transactions. Scope it by model
+  or author, observe `eventCounter` and refresh the affected data. On iOS 26
+  use `@Query` in views or explicit fetches and persistent history elsewhere.
+
+For observer lifetime and remote changes, see [ResultsObserver and HistoryObserver](references/swiftdata-queries.md#real-time-and-remote-observation-ios-27).
 
 ## #Predicate
 
@@ -185,32 +208,42 @@ Supported: `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, `contains()`, `all
 
 ## FetchDescriptor
 
+For [batched fetches or sorted identifiers](references/swiftdata-queries.md#includependingchanges),
+set `includePendingChanges = false`. Save first if new rows must qualify.
+
 ```swift
-var d = FetchDescriptor<Trip>(predicate: ..., sortBy: [...])
-d.fetchLimit = 20; d.fetchOffset = 0
-d.includePendingChanges = true
-d.propertiesToFetch = [\.name, \.startDate]
-d.relationshipKeyPathsForPrefetching = [\.accommodation]
-let trips = try modelContext.fetch(d)
-let count = try modelContext.fetchCount(d)
-let ids = try modelContext.fetchIdentifiers(d)
-try modelContext.enumerate(d, batchSize: 1000) { trip in trip.isProcessed = true }
+func favoriteTripIDs(in context: ModelContext) throws -> [PersistentIdentifier] {
+    var descriptor = FetchDescriptor<Trip>(
+        predicate: #Predicate<Trip> { $0.isFavorite },
+        sortBy: [SortDescriptor(\Trip.startDate), SortDescriptor(\Trip.name)]
+    )
+    descriptor.includePendingChanges = false
+    return try context.fetchIdentifiers(descriptor)
+}
 ```
+
+Use `fetchCount` for a count and `fetch` for models. Check [predicate
+limitations](references/predicate-pitfalls.md) for translation failures
+and [indexing](references/indexing.md) before optimizing frequent filters.
 
 ## Schema Versioning and Migration
 
 ```swift
 enum SchemaV1: VersionedSchema {
-    static var versionIdentifier = Schema.Version(1, 0, 0)
+    static let versionIdentifier = Schema.Version(1, 0, 0)
     static var models: [any PersistentModel.Type] { [Trip.self] }
-    @Model class Trip { var name: String; init(name: String) { self.name = name } }
+    @Model final class Trip {
+        var name: String
+        init(name: String) { self.name = name }
+    }
 }
 
 enum SchemaV2: VersionedSchema {
-    static var versionIdentifier = Schema.Version(2, 0, 0)
+    static let versionIdentifier = Schema.Version(2, 0, 0)
     static var models: [any PersistentModel.Type] { [Trip.self] }
-    @Model class Trip {
-        var name: String; var startDate: Date?  // New property
+    @Model final class Trip {
+        var name: String
+        var startDate: Date?
         init(name: String) { self.name = name }
     }
 }
@@ -221,19 +254,13 @@ enum TripMigrationPlan: SchemaMigrationPlan {
     static let migrateV1toV2 = MigrationStage.lightweight(
         fromVersion: SchemaV1.self, toVersion: SchemaV2.self)
 }
-
-// Custom migration for data transformation
-static let migrateV2toV3 = MigrationStage.custom(
-    fromVersion: SchemaV2.self, toVersion: SchemaV3.self,
-    willMigrate: nil,
-    didMigrate: { context in
-        let trips = try context.fetch(FetchDescriptor<SchemaV3.Trip>())
-        for trip in trips { trip.displayName = trip.name.capitalized }
-        try context.save()
-    })
 ```
 
-Lightweight handles: adding optional/defaulted properties, renaming (`originalName`), removing properties, adding model types.
+Use a [lightweight stage](https://sosumi.ai/documentation/swiftdata/migrationstage)
+for compatible changes, such as adding an optional property. If data must
+change, put a `.custom` stage in the plan. Use the source schema in
+`willMigrate` and the destination schema in `didMigrate`. Save changes in
+the appropriate context.
 Verify the stage list covers every supported version hop, then migrate a fresh
 copy of each old store and assert post-migration data before release.
 
@@ -248,7 +275,11 @@ For coexistence, give boundary guidance before detailed migration advice:
 
 - Point SwiftData and Core Data at the same SQLite store URL.
 - Match Core Data entity names, property names, types, and relationship shapes
-  in the SwiftData `@Model` definitions.
+  in the SwiftData `@Model` definitions, using distinct Swift class names (for
+  example `CDTrip` vs `Trip`) so namespaces do not collide.
+- Enable `NSPersistentHistoryTrackingKey` on the Core Data store description so
+  SwiftData history (`fetchHistory(_:)` or iOS 27.0+ `HistoryObserver`) can
+  detect cross-stack changes.
 - Use `@Attribute(originalName:)` for SwiftData properties whose persisted Core
   Data names differ from the Swift names.
 - Do not write the same entity from both stacks at the same time; assign one
@@ -257,27 +288,37 @@ For coexistence, give boundary guidance before detailed migration advice:
 ## Concurrency (`@ModelActor`)
 
 ```swift
+nonisolated struct TripRecord: Sendable {
+    let name, destination: String
+    let startDate, endDate: Date
+}
+
 @ModelActor
 actor DataHandler {
     func importTrips(_ records: [TripRecord]) throws {
-        for r in records {
-            modelContext.insert(Trip(name: r.name, destination: r.dest,
-                                    startDate: r.start, endDate: r.end))
+        for record in records {
+            modelContext.insert(Trip(
+                name: record.name, destination: record.destination,
+                startDate: record.startDate, endDate: record.endDate
+            ))
         }
-        try modelContext.save()  // Always save explicitly in @ModelActor
+        try modelContext.save()
     }
 
     func process(tripID: PersistentIdentifier) throws {
         guard let trip = self[tripID, as: Trip.self] else { return }
-        trip.isProcessed = true; try modelContext.save()
+        trip.isProcessed = true
+        try modelContext.save()
     }
 }
 
-let handler = DataHandler(modelContainer: container)
-try await handler.importTrips(records)
+func importTrips(_ records: [TripRecord], into container: ModelContainer) async throws {
+    let handler = DataHandler(modelContainer: container)
+    try await handler.importTrips(records)
+}
 ```
 
-**Rules**: `ModelContainer` is `Sendable`. `ModelContext` is NOT -- use on its creating actor. Pass `PersistentIdentifier` (Sendable) across boundaries. Never pass `@Model` objects across actors.
+`ModelContainer` is `Sendable`, whereas `ModelContext` is not and must stay on its creating actor. Pass `PersistentIdentifier` (Sendable) across boundaries, and on iOS 27.0+ check `id.isTemporary` before persisting or sharing an identifier from an unsaved insert. Never pass `@Model` objects across actors. Batch related writes inside `modelContext.transaction` or a single save instead of saving in tight loops ([Using Transactions Instead of Save](https://fatbobman.com/en/posts/using-transactions-instead-of-save-in-swiftdata-and-core-data/)).
 
 ## SwiftUI Integration
 
@@ -364,7 +405,8 @@ struct DetailView: View {
 - [ ] All `@Transient` properties have default values
 - [ ] Relationships specify `deleteRule` and `inverse`
 - [ ] `.modelContainer` attached at scene/root view level
-- [ ] `@Query` used for reactive data display in SwiftUI
+- [ ] `@Query` used for reactive data display in SwiftUI (`sectionBy:` / `SectionedResults`, `ResultsObserver`, and `HistoryObserver` gated to iOS 27.0+ with iOS 26 fallbacks where needed)
+- [ ] `@Attribute(.codable)` gated to iOS 27.0+ when storing opaque/external `Codable` types, with heavy detail blobs on large list entities kept in lazy relationships
 - [ ] `#Predicate` uses only supported operators
 - [ ] Background work uses `@ModelActor`
 - [ ] `PersistentIdentifier` used across actor boundaries
@@ -374,7 +416,7 @@ struct DetailView: View {
 - [ ] CloudKit sync has iCloud + CloudKit, Remote notifications, and production schema rollout checked
 - [ ] Explicit `save()` in `@ModelActor` methods
 - [ ] Previews use `ModelConfiguration(isStoredInMemoryOnly: true)`
-- [ ] `@Model` classes accessed from SwiftUI views are on `@MainActor` via `@ModelActor` or MainActor isolation
+- [ ] Views use the main context. Background model actors exchange IDs or Sendable snapshots with the UI.
 
 ## References
 

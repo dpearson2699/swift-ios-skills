@@ -1,6 +1,6 @@
 ---
 name: mapkit
-description: "Implement, review, or improve maps and location features in iOS/macOS apps using MapKit and CoreLocation. Use when working with Map views, annotations, markers, polylines, user location tracking, geocoding, reverse geocoding, search/autocomplete, directions and routes, geofencing, region monitoring, CLLocationUpdate async streams, or location authorization flows. Also use when working with maps, coordinates, addresses, places, directions, distance calculations, or location-based features in Swift apps."
+description: "Implement and review maps and location features in Apple apps using MapKit and Core Location. Use when building SwiftUI Map views with markers, annotations, or overlays, running place search, geocoding, or directions, tracking live location with CLLocationUpdate, configuring geofencing or CLMonitor regions, or managing location authorization."
 ---
 
 # MapKit
@@ -132,27 +132,15 @@ Map {
 `MapCameraPosition` controls what the map displays. Bind it to let the user
 interact and to programmatically move the camera.
 
-```swift
-// Center on a region
-@State private var position: MapCameraPosition = .region(
-    MKCoordinateRegion(
-        center: CLLocationCoordinate2D(latitude: 37.334, longitude: -122.009),
-        span: MKCoordinateSpan(latitudeDelta: 0.05, longitudeDelta: 0.05)
-    )
-)
+Set one starting position in `@State`. Update the binding to switch modes.
 
-// Follow user location
-@State private var position: MapCameraPosition = .userLocation(fallback: .automatic)
-
-// Specific camera angle (3D perspective)
-@State private var position: MapCameraPosition = .camera(
-    MapCamera(centerCoordinate: applePark, distance: 1000, heading: 90, pitch: 60)
-)
-
-// Frame specific items
-position = .item(MKMapItem.forCurrentLocation())
-position = .rect(MKMapRect(...))
-```
+| Camera goal | Position |
+|---|---|
+| Frame a region | `.region(region)` |
+| Follow the user | `.userLocation(fallback: .automatic)` |
+| Use a pitched camera | `.camera(MapCamera(centerCoordinate: applePark, distance: 1000, heading: 90, pitch: 60))` |
+| Frame a place | `.item(mapItem)` |
+| Fit projected bounds | `.rect(MKMapRect(origin: MKMapPoint(applePark), size: MKMapSize(width: 20_000, height: 20_000)))` |
 
 ### Map Style
 
@@ -277,31 +265,10 @@ struct LocationPermissionView: View {
 
 ## Geocoding
 
-### CLGeocoder (iOS 8+)
-
-```swift
-let geocoder = CLGeocoder()
-
-// Forward geocoding: address string -> coordinates
-let placemarks = try await geocoder.geocodeAddressString("1 Apple Park Way, Cupertino")
-if let location = placemarks.first?.location {
-    print(location.coordinate) // CLLocationCoordinate2D
-}
-
-// Reverse geocoding: coordinates -> placemark
-let location = CLLocation(latitude: 37.3349, longitude: -122.0090)
-let placemarks = try await geocoder.reverseGeocodeLocation(location)
-if let placemark = placemarks.first {
-    let address = [placemark.name, placemark.locality, placemark.administrativeArea]
-        .compactMap { $0 }
-        .joined(separator: ", ")
-}
-```
-
-### MKGeocodingRequest and MKReverseGeocodingRequest (iOS 26+)
-
-New MapKit-native geocoding that returns `MKMapItem` with richer data and
-`MKAddress` / `MKAddressRepresentations` for flexible address formatting.
+On iOS 26+, migrate `CLGeocoder` calls to `MKGeocodingRequest` for
+addresses and `MKReverseGeocodingRequest` for coordinates. Both yield map
+items. Use `item.location` for coordinates and `item.addressRepresentations`
+for localized display. Distinguish an empty result from a thrown request error.
 
 ```swift
 @available(iOS 26, *)
@@ -456,8 +423,8 @@ need system relaunch after termination.
 **DON'T:** Let `liveUpdates()` run from an unowned task after the map/view is gone.
 **DO:** Store the `Task`, cancel it when the feature stops, and filter invalid, inaccurate, stale, or impossible movement fixes.
 
-**DON'T:** Force-unwrap `CLPlacemark` properties — they are all optional.
-**DO:** Use nil-coalescing: `placemark.locality ?? "Unknown"`.
+Do not assume each map item has a formatted address.
+Fall back to `item.address?.fullAddress` or the place name when a representation is missing.
 
 **DON'T:** Fire `MKLocalSearchCompleter` queries on every keystroke.
 **DO:** Debounce with `.task(id: searchText)` + `Task.sleep(for: .milliseconds(300))`.

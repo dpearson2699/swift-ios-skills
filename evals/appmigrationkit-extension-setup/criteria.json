@@ -34,7 +34,7 @@
     },
     {
       "name": "Availability split",
-      "description": "Separates core framework availability from data-container entitlement availability.",
+      "description": "Distinguishes iOS/iPadOS 26.0+ individual API declarations from the iOS/iPadOS 26.1+ AppMigrationKit framework and data-container entitlement on iPhone and iPad, and explicitly excludes Mac Catalyst because AppMigrationKit ignores calls from Mac Catalyst apps.",
       "max_score": 10
     },
     {

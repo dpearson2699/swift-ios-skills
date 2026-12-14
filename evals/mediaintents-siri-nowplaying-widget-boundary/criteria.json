@@ -1,0 +1,26 @@
+{
+  "context": "Evaluates whether the agent separates MediaIntents voice search/playback, NowPlaying Lock Screen controls, the appEntityIdentifiers bridge, and WidgetKit WidgetConfigurationIntent.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "MediaIntents for Siri playback",
+      "description": "Assigns Siri voice search and playback initiation to `MediaIntents` (`AudioSearch` + `IntentValueQuery`) and App Intents `.audio` playback schemas (`.audio.playAudio` and optional `.audio.addToLibrary`).",
+      "max_score": 25
+    },
+    {
+      "name": "NowPlaying for Lock Screen",
+      "description": "Routes Lock Screen and Control Center metadata, artwork, and transport commands to `NowPlaying` (`MediaSession` / `MediaSessionRepresentable`).",
+      "max_score": 25
+    },
+    {
+      "name": "Entity identifier bridge",
+      "description": "Connects currently playing tracks to Siri follow-up actions by setting `MediaContentRepresentable.appEntityIdentifiers` (using `EntityIdentifier` in the main app with `NowPlaying` and `AppIntents` imported).",
+      "max_score": 25
+    },
+    {
+      "name": "WidgetKit configuration boundary",
+      "description": "Routes the configurable Home Screen playlist widget to `WidgetKit` and `WidgetConfigurationIntent` (general App Intents) rather than `MediaIntents`.",
+      "max_score": 25
+    }
+  ]
+}

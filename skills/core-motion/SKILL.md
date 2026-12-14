@@ -1,12 +1,12 @@
 ---
 name: core-motion
-description: "Access Core Motion accelerometer, gyroscope, magnetometer, device-motion, pedometer, activity-recognition, altitude, headphone motion, batched high-frequency workout motion, and water-submersion/depth data. Use when reading device sensors, counting steps, detecting walking/running/driving/cycling, tracking altitude, building motion interactions, handling AirPods head tracking, or implementing watchOS dive/depth features."
+description: "Access motion, fitness, altitude, and submersion sensors with Core Motion. Use when reading accelerometer, gyroscope, magnetometer, or device-motion data, counting steps with CMPedometer, detecting activities, tracking altitude, using batched high-frequency workout sensors, handling AirPods headphone motion, or building watchOS depth features."
 ---
 
 # CoreMotion
 
 Read device motion, pedometer/activity, altitude, headphone, batched-workout,
-and submersion sensors with Core Motion. Scope: Swift 6.3, iOS 26+.
+and submersion sensors with Core Motion. Examples use Swift 6.4 and target iOS 26 or later.
 
 ## Contents
 

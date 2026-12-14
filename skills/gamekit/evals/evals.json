@@ -17,8 +17,8 @@
     },
     {
       "id": 1,
-      "prompt": "I'm adding advanced GameKit matchmaking and social features. Show how to use rule-based matchmaking with queueName, properties, recipientProperties, playerAttributes for roles, achievement progress updates, and a challenge compose controller. Include availability and gotchas that would keep this from shipping with stale GameKit assumptions.",
-      "expected_output": "A modern GameKit implementation outline that scopes rule-based matchmaking to supported OS versions and property constraints, avoids stale playerAttributes role masks, reports integer achievement progress, and presents challenge compose UI with the current return shape.",
+      "prompt": "I'm adding advanced GameKit matchmaking and social features. Show how to use rule-based matchmaking with queueName, properties, recipientProperties, playerAttributes for roles, achievement progress updates, and invitations to friends. We still present a challenge compose controller and are moving to iOS 26+. Include availability and gotchas that would keep this from shipping with stale GameKit assumptions.",
+      "expected_output": "A modern GameKit implementation outline that scopes rule-based matchmaking to supported OS versions and property constraints, avoids stale playerAttributes role masks, reports integer achievement progress, and migrates legacy challenge composition to developer-defined challenges.",
       "files": [],
       "expectations": [
         "Marks `queueName`, request properties, recipient properties, and match/player properties as iOS 17.2+ or equivalent platform release features.",
@@ -26,19 +26,19 @@
         "Explains that nonzero `playerAttributes` must combine across players with bitwise OR equal to `0xFFFFFFFF`, or recommends rule-based matchmaking for modern role logic.",
         "States that `queueName` causes `playerGroup` and `playerAttributes` to be ignored.",
         "Reports achievement progress as an integer value in the 0...100 range even though `percentComplete` is a `Double` property.",
-        "Treats `challengeComposeController(withMessage:players:completion:)` as returning a view controller to present, not an optional to unwrap."
+        "Uses GKChallengeDefinition and GKAccessPoint for iOS 26+ challenges. Identifies the legacy challengeComposeController(withMessage:players:completion:) as deprecated with a nonoptional return value."
       ]
     },
     {
       "id": 2,
-      "prompt": "I want one iOS game architecture note covering Game Center authentication, leaderboards, real-time and turn-based matches, SpriteKit rendering, SceneKit 3D board scenes, TabletopKit rules, SharePlay party chat, and old GameKit voice chat. What belongs in GameKit, what should be handed to sibling frameworks, and what legacy caveats matter?",
-      "expected_output": "A boundary-aware GameKit architecture note that keeps GameKit focused on Game Center services, routes rendering and table/game-session domains to sibling frameworks, prefers SharePlay for new social audio, and documents legacy `GKVoiceChat` requirements accurately.",
+      "prompt": "Write an iOS game architecture note. Map Game Center sign-in, restrictions, dashboard, access point, leaderboards, achievements, matchmaking, turns, invites, challenges, saved games and server identity checks to their owners. Where do SpriteKit rendering, SceneKit scenes and TabletopKit board rules fit? Explain safe real-time match data delivery, the checks before multiplayer or communication, and how to migrate old `GKVoiceChat` channels to SharePlay.",
+      "expected_output": "A boundary-aware GameKit architecture note that keeps GameKit focused on Game Center services, checks player restrictions, protects real-time match data, routes rendering and table/game-session domains to sibling frameworks, prefers SharePlay for new social audio, and explains how to migrate off unsupported `GKVoiceChat` on iOS using `GKMatchmakerViewController` or `GKMatchmaker.shared().startGroupActivity(playerHandler:)`.",
       "files": [],
       "expectations": [
         "Keeps GameKit ownership to Game Center authentication, restrictions, access point/dashboard, leaderboards, achievements, matchmaking, match data, turns, invites, challenges, saved games, and server identity verification.",
         "Routes SpriteKit rendering, SceneKit 3D scenes, TabletopKit board/rules logic, and full GroupActivities session design to sibling framework guidance instead of expanding GameKit scope.",
         "Marks `GKVoiceChat` as deprecated and recommends SharePlay for new voice or social audio work.",
-        "For legacy `GKVoiceChat`, includes microphone usage description, audio session activation, `GKVoiceChat.isVoIPAllowed()`, channel start, and `isActive` microphone control.",
+        "Explains how to migrate off unsupported `GKVoiceChat` on iOS using `GKMatchmakerViewController` for standard SharePlay invites or `GKMatchmaker.shared().startGroupActivity(playerHandler:)` (and `stopGroupActivity()`) for custom match UI.",
         "Checks local player restrictions before multiplayer or personalized communication features.",
         "Treats received `GKMatch` data as untrusted input and chooses reliable versus unreliable data modes by message criticality."
       ]

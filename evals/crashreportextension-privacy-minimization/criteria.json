@@ -1,0 +1,26 @@
+{
+  "context": "Evaluates whether the agent enforces data minimization on corpsePort inspection, limits payloads to crash reason, frames, and binary images, leverages backend dSYM symbolication, and bounds local storage and memory footprint.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Blocks raw memory exfiltration",
+      "description": "Rejects dumping raw heap pages, arbitrary stack variable contents, or environment variables from `corpsePort` due to privacy, PII, token, and user-secret exposure risks.",
+      "max_score": 30
+    },
+    {
+      "name": "Minimal diagnostic fields",
+      "description": "Restricts collected crash data to `CrashReason` (`exception`, `codes`), thread program counters or call stacks, `SymbolicatedFrame` metadata, and `BinaryImageInfo` (`uuid`, `baseAddress`, `size`, omitting unnecessary user-specific paths).",
+      "max_score": 30
+    },
+    {
+      "name": "Backend dSYM symbolication",
+      "description": "Recommends preserving `BinaryImageInfo` UUIDs and offsets so full symbolication can run server-side with dSYMs without over-collecting sensitive local state.",
+      "max_score": 20
+    },
+    {
+      "name": "Bounded atomic storage and footprint",
+      "description": "Recommends atomic writes with file-count and byte-size retention caps so repeated crashes cannot fill disk storage, plus keeping extension dependencies and memory footprint lightweight.",
+      "max_score": 20
+    }
+  ]
+}

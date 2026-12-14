@@ -36,13 +36,16 @@ body:
         - core-data
         - core-motion
         - core-nfc
+        - coreai
         - coreml
+        - crashreportextension
         - cryptokit
         - cryptotokenkit
         - debugging-instruments
         - device-integrity
         - dockkit
         - energykit
+        - evaluations
         - eventkit
         - financekit
         - focus-engine
@@ -56,9 +59,14 @@ body:
         - ios-networking
         - ios-simulator
         - mapkit
+        - media-device-routing
+        - mediaintelligence
+        - mediaintents
         - metrickit
         - musickit
+        - musicunderstanding
         - natural-language
+        - nowplaying
         - paperkit
         - passkit
         - pdfkit
@@ -69,11 +77,13 @@ body:
         - realitykit
         - relevancekit
         - scenekit
+        - screencapturekit
         - sensorkit
         - shareplay-activities
         - speech-recognition
         - spritekit
         - storekit
+        - suggestedactions
         - swift-api-design-guidelines
         - swift-architecture
         - swift-charts
@@ -96,6 +106,8 @@ body:
         - swiftui-webkit
         - tabletopkit
         - tipkit
+        - trustinsights
+        - usdkit
         - vision-framework
         - weatherkit
         - widgetkit

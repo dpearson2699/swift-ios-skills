@@ -78,31 +78,45 @@ Use the async sequence returned by a `load` call when you need to track that spe
 
 ```swift
 struct ReaderView: View {
+    let url: URL
     @State private var page = WebPage()
+    @State private var failed = false
+
+    private var navigationTitle: String {
+        if page.isLoading {
+            return "Loading"
+        }
+        return page.title.isEmpty ? "Document" : page.title
+    }
 
     var body: some View {
         WebView(page)
-            .navigationTitle(page.title ?? "Loading")
+            .navigationTitle(navigationTitle)
             .overlay(alignment: .top) {
                 if page.isLoading {
                     ProgressView(value: page.estimatedProgress)
                         .padding()
                 }
             }
-            .task {
+            .task(id: url) {
+                failed = false
                 do {
-                    for try await _ in page.load(URLRequest(url: URL(string: "https://example.com/docs")!)) {
+                    for try await _ in page.load(URLRequest(url: url)) {
+                        try Task.checkCancellation()
                     }
                 } catch {
-                    // Handle load failure.
+                    if !Task.isCancelled { failed = true }
                 }
+            }
+            .alert("Page unavailable", isPresented: $failed) {
+                Button("OK", role: .cancel) {}
             }
     }
 }
 ```
 
 Useful properties:
-- `title`
+- `title` (a `String` that can be empty)
 - `url`
 - `isLoading`
 - `estimatedProgress`

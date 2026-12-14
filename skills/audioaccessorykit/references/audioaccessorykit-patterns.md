@@ -18,13 +18,14 @@ strategies.
 ### Pairing Through Registration
 
 The container app owns AccessorySetupKit pairing and AudioAccessoryKit
-registration. Keep app-extension updates in separate types.
+registration. Keep app-extension updates in separate types. Reserve an accessory before awaiting registration so activation and pairing events cannot register it twice. Remove the reservation on failure or unpairing.
 
 ```swift
 import AccessorySetupKit
 import AudioAccessoryKit
 import CoreBluetooth
 
+@MainActor
 final class AudioAccessoryRegistrar {
     private let session = ASAccessorySession()
     private var registeredAccessories = Set<ASAccessory>()
@@ -55,7 +56,7 @@ final class AudioAccessoryRegistrar {
     }
 
     private func registerIfNeeded(_ accessory: ASAccessory) async {
-        guard !registeredAccessories.contains(accessory) else { return }
+        guard registeredAccessories.insert(accessory).inserted else { return }
 
         do {
             let configuration = AccessoryControlDevice.Configuration(
@@ -63,8 +64,8 @@ final class AudioAccessoryRegistrar {
                 deviceCapabilities: [.audioSwitching, .placement]
             )
             try await AccessoryControlDevice.register(accessory, configuration)
-            registeredAccessories.insert(accessory)
         } catch {
+            registeredAccessories.remove(accessory)
             print("Registration failed: \(error)")
         }
     }
@@ -167,6 +168,7 @@ enum AccessoryHardwareType {
 Avoid rapid placement toggles from noisy sensor data:
 
 ```swift
+@MainActor
 final class DebouncedPlacementMonitor {
     private let accessory: ASAccessory
     private var pendingPlacement: AccessoryControlDevice.Placement?
@@ -324,6 +326,7 @@ import AccessorySetupKit
 import AudioAccessoryKit
 import CoreBluetooth
 
+@MainActor
 final class AccessorySetupCoordinator {
     private let session = ASAccessorySession()
     private var pendingAccessory: ASAccessory?

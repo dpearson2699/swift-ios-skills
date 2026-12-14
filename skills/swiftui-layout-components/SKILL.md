@@ -1,15 +1,16 @@
 ---
 name: swiftui-layout-components
-description: "Build SwiftUI layouts using stacks, grids, lists, scroll views, forms, and controls. Covers VStack/HStack/ZStack, LazyVGrid/LazyHGrid, List with sections and swipe actions, ScrollView with ScrollPosition and scroll-driven reveal surfaces, Form with validation, Toggle/Picker/Slider, .searchable, and overlay patterns. Use when building data-driven layouts, collection views, paged detail reveals, settings screens, search interfaces, or transient overlay UI."
+description: "Build SwiftUI layouts with stacks, grids, lists, scroll views, adaptive arrangements, forms, and controls. Use when constructing LazyVGrid or LazyHGrid collections, sectioned Lists, ScrollView with ScrollPosition, iOS 27+ reorderContainer or swipeActionsContainer flows, iOS 27.1+ ArrangementView and ReservedRegion foldable layouts, validated Forms, searchable views, or overlays."
 ---
 
 # SwiftUI Layout & Components
 
-Layout and component patterns for SwiftUI apps targeting iOS 26+ with Swift 6.3. Covers stack and grid layouts, list patterns, scroll views, forms, controls, search, and overlays. Patterns are backward-compatible to iOS 17 unless noted.
+Layout and component patterns for SwiftUI apps targeting iOS 26+ and iOS 27+ with Swift 6.4. Covers stack, adaptive arrangement, and grid layouts, list patterns, scroll views, reordering and swipe containers, forms, controls, search, and overlays. Patterns are backward-compatible to iOS 17 unless noted.
 
 ## Contents
 
 - [Layout Fundamentals](#layout-fundamentals)
+- [Adaptive Arrangement and Reserved Regions (iOS 27.1+)](#adaptive-arrangement-and-reserved-regions-ios-271)
 - [Grid Layouts](#grid-layouts)
 - [List Patterns](#list-patterns)
 - [ScrollView](#scrollview)
@@ -52,6 +53,28 @@ ScrollView {
 - **Non-lazy stacks:** Small, fixed content (headers, toolbars, forms with few fields)
 - **Lazy stacks:** Large or unknown-size collections, feeds, chat messages
 
+On iOS 27+ resizable iPhone and iPad windows, treat `horizontalSizeClass` as coarse host trait semantics instead of a direct proxy for window width. Drive width-sensitive layouts from available space (`containerRelativeFrame`, `.adaptive` grids, `ViewThatFits`, or measured geometry), as explained in [From Size Class to Available Space](https://fatbobman.com/en/posts/from-size-class-to-available-space/).
+
+## Adaptive Arrangement and Reserved Regions (iOS 27.1+)
+
+Use [`ArrangementView`](https://sosumi.ai/documentation/swiftui/arrangementview) (iOS 27.1+) to lay out a related primary and secondary view that adapt to size classes, orientation, and reserved regions such as the iPhone Duo fold.
+
+```swift
+ArrangementView {
+    PlayerControls()
+} secondary: {
+    VideoPlayer()
+}
+.arrangementViewStyle(.overlay)
+```
+
+- **`.arrangementViewStyle(.split)`** keeps primary and secondary side by side (landscape) or stacked (portrait), collapsing to primary only when constrained (for example, closed iPhone Duo in landscape). Tune split geometry with `.axes(_:)`, `.splitArrangementLayoutRatio(...)`, `.splitArrangementLayoutSize(...)`, and `.splitArrangementFixedLayoutSize(...)`.
+- **`.arrangementViewStyle(.overlay)`** layers primary over secondary on flat displays and separates them around an active fold. Anchor with `.overlayArrangementEdge(_:)` and constrain separation axes with `.axes(_:)`.
+- Keep `ArrangementView` out of `ScrollView`, `List`, `NavigationSplitView`, and grids, and avoid placing `NavigationSplitView` or `TabView` inside an `ArrangementView`.
+- Keep secondary content reachable in constrained splits, because the secondary view may hide temporarily and `splitArrangementAxis` / `overlayArrangementZIndex` expose partial layout signals instead of one resolved state enum ([ArrangementView: Think Before You Arrange](https://fatbobman.com/en/posts/arrangementview-think-before-you-arrange/)).
+- Rely on system containers for standard fold and camera avoidance, and use `ReservedRegion` or `DeviceHinge` (iOS 27.1+) only in custom overlays or custom `Layout`s by querying `proxy.reservedRegions(kind: .occlusion)` or `.division` (optionally `options: .includeInactive`) via `GeometryReader` or observing hinge state with `.onHingeChange(isEnabled:_:)`.
+- For iOS 26 fallbacks, gate `ArrangementView` and `ReservedRegion` with `#available(iOS 27.1, *)` and fall back to adaptive stacks, `ViewThatFits`, or `NavigationSplitView`.
+
 ## Grid Layouts
 
 Use `LazyVGrid` for icon pickers, media galleries, and dense visual selections. Use `.adaptive` columns for layouts that scale across device sizes, or `.flexible` columns for a fixed column count.
@@ -81,7 +104,7 @@ LazyVGrid(columns: columns, spacing: 4) {
 
 Use `.aspectRatio` for cell sizing. Never place `GeometryReader` inside lazy containers -- it forces eager measurement and defeats lazy loading. Use `.onGeometryChange` (iOS 16+) if you need to read dimensions.
 
-See [references/grids.md](references/grids.md) for full grid patterns and design choices.
+Use the [grid sizing recipes](references/grids.md) for adaptive columns, aspect ratios and selection.
 
 ## List Patterns
 
@@ -110,9 +133,9 @@ List {
 - Use `.contentShape(Rectangle())` on rows that should be tappable end-to-end
 - For layout review or migration guidance, lead with container choice and constraints; keep code snippets tiny, and defer spring, transition, and timing choices to `swiftui-animation`
 
-**iOS 26:** Apply `.scrollEdgeEffectStyle(.soft, for: .top)` for modern scroll edge effects.
+On iOS 26+, apply `.scrollEdgeEffectStyle(.soft, for: .top)` for modern scroll edge effects. On iOS 27.0+, drag-to-reorder and coordinated swipe actions also work outside `List` via `.reorderable()` + `.reorderContainer(for:isEnabled:move:)` and `.swipeActionsContainer()`. Keep `.onMove` / `EditButton` for iOS 26 and edit-mode `List` workflows.
 
-See [references/list.md](references/list.md) for full list patterns including feed lists with scroll-to-top.
+See [references/list.md](references/list.md) for full list patterns, row-height diagnostics, and `List` vs `LazyVStack` tradeoffs.
 
 ## ScrollView
 
@@ -149,14 +172,14 @@ ScrollView {
 
 **`safeAreaInset(edge:)`** pins content (input bars, toolbars) above the keyboard without affecting scroll layout.
 
-**iOS 26 additions:**
-- `.scrollEdgeEffectStyle(.soft, for: .top)` -- fading edge effect
-- `.backgroundExtensionEffect()` -- mirror/blur at safe area edges (use sparingly, one per screen)
-- `.safeAreaBar(edge:)` -- attach bar views that integrate with scroll effects
+- `.scrollEdgeEffectStyle(.soft, for: .top)` (iOS 26+) -- fading edge effect
+- `.backgroundExtensionEffect()` (iOS 26+) -- mirror/blur at safe area edges (use sparingly, one per screen)
+- `.safeAreaBar(edge:)` (iOS 26+) -- attach bar views that integrate with scroll effects
+- Reorder items in stacks, grids, and custom layouts (iOS 27.0+, tvOS unavailable) by attaching `.reorderable()` (or `.reorderable(collectionID:)` for multi-section collections) to `ForEach` and `.reorderContainer(for:isEnabled:move:)` (or `for:in:isEnabled:move:`) to the enclosing container, applying the `ReorderDifference` in `move`. Combine with `.dragContainer` and `.dropDestination` for external drag/drop.
+- Coordinate swipe actions outside `List` (iOS 27.0+, tvOS unavailable) by attaching `.swipeActionsContainer()` to a `ScrollView` or lazy stack holding rows with `.swipeActions(edge:allowsFullSwipe:content:onPresentationChanged:)` so only one row opens at a time and scrolling or tapping outside dismisses open actions.
+- Account for lazy stack sizing because `LazyVStack` ideal width and `LazyHStack` ideal height come from the first subview (fix cross-axis heights in `LazyHStack` so variable text is not clipped), and prefer `onScrollTargetVisibilityChange` over absolute `contentOffset` in lazy stacks. On iOS 27.0+, status-bar scroll-to-top updates bound `scrollPosition`, and `containerRelativeFrame` accounts for non-scrollable-axis safe-area insets correctly.
 
-See [references/scrollview.md](references/scrollview.md) for full
-`ScrollPosition`, paged reveal, zoom/crop conflict, and iOS 26 edge-effect
-patterns.
+See [references/scrollview.md](references/scrollview.md) for full `ScrollPosition`, iOS 27 reordering and swipe container recipes, paged reveal, zoom/crop conflict, and edge-effect patterns.
 
 ## Form and Controls
 
@@ -188,16 +211,16 @@ Use `@FocusState` to manage keyboard focus in input-heavy forms. Wrap in `Naviga
 | Control | Usage |
 |---------|-------|
 | `Toggle` | Boolean preferences |
-| `Picker` | Discrete choices; `.segmented` for 2-4 options |
+| `Picker` | Discrete choices, using `.segmented` for 2-4 value options and `.tabs` (`TabsPickerStyle`, iOS 27.0+) for tab-style navigation/content selection |
 | `Slider` | Numeric ranges with visible value label |
 | `DatePicker` | Date/time selection |
-| `TextField` | Text input with `.keyboardType`, `.textInputAutocapitalization` |
+| `TextField` | Text input with `.keyboardType` and `.textInputAutocapitalization`. On iOS 27.0+, prefer `.textFieldStyle(.bordered)` + `.textInputBorderShape(_:)` over soft-deprecated `.roundedBorder`/`.squareBorder` |
 
 Bind controls directly to `@State`, `@Binding`, or `@AppStorage`. Group related controls in `Form` sections. Use `.disabled(...)` to reflect locked or inherited settings. Use `Label` inside toggles to combine icon + text when it adds clarity.
 
 Avoid `.pickerStyle(.segmented)` for large sets; use menu or inline styles. Don't hide labels for sliders; always show context.
 
-See [references/form.md](references/form.md) for full form examples.
+For modal validation or submit state, see [form recipes](references/form.md).
 
 ## Searchable
 
@@ -291,6 +314,8 @@ For modal routing, sheet detents, and full-screen presentation policy, hand off 
 6. Omit stack/grid `spacing:` for platform-adaptive defaults unless a specific gap is intentional.
 7. Drive a scroll reveal from one normalized progress value, not parallel booleans or a duplicate drag gesture.
 8. Keep per-frame scroll geometry local and avoid changing the geometry used to calculate progress.
+9. Nesting `ArrangementView` inside `ScrollView`/`List`/`NavigationSplitView`, or assuming `horizontalSizeClass` tracks window width on resizable iPhone/iPad scenes.
+10. Placing `.swipeActions` on `ScrollView`/`LazyVStack` rows without `.swipeActionsContainer()` (iOS 27.0+), leaving multiple rows open simultaneously.
 
 ## Review Checklist
 
@@ -307,12 +332,14 @@ For modal routing, sheet detents, and full-screen presentation policy, hand off 
 - [ ] Stack/grid `spacing:` omitted unless a specific value is required
 - [ ] Scroll-driven reveals use one normalized progress value and keep geometry updates in a narrow subtree
 - [ ] Conflicting zoom/crop interactions disable scrolling, and discrete visibility effects do not drive continuous animation
+- [ ] `ArrangementView` and `ReservedRegion` are gated to iOS 27.1+ with fallbacks and respect container nesting limits
+- [ ] Reordering (`reorderable()`/`reorderContainer`) and non-`List` swipe coordination (`swipeActionsContainer()`) are gated to iOS 27.0+ where needed
 
 ## References
 
-- Grid patterns: [references/grids.md](references/grids.md)
-- List and section patterns: [references/list.md](references/list.md)
-- ScrollView and lazy stacks: [references/scrollview.md](references/scrollview.md)
-- Form patterns: [references/form.md](references/form.md)
+- [Size cells and choose eager or lazy grids](references/grids.md)
+- [Diagnose list row sizing and customize sections](references/list.md)
+- [Manage scroll position, paging and horizontal rows](references/scrollview.md)
+- [Validate modal and settings forms](references/form.md)
 - Architecture and state management: see `swiftui-patterns` skill
 - Navigation patterns: see `swiftui-navigation` skill

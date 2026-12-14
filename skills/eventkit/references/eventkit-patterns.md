@@ -14,55 +14,105 @@ Overflow reference for the `eventkit` skill. Contains advanced patterns that exc
 
 ## SwiftUI Calendar Integration
 
-Prerequisite: pass the main skill's full-access authorization gate before using
-this read/write integration. Keep the iOS 17+ request and older-system fallback
-in that single authorization path.
+This view needs read access. Request full calendar access only when the
+person opens this feature. For an editor that only adds events, follow
+the narrower access path in the main skill.
 
 ### Observable Event Manager
+
+Pass the visible `DateInterval` from the caller, require `.fullAccess` before
+reading, clear cached events when access is absent, and observe
+`EKEventStore.EventStoreChanged` with a retained token bound to the view task
+as shown in [Typed Change Notifications](#typed-change-notifications).
 
 ```swift
 import EventKit
 import SwiftUI
 
+@available(iOS 26.0, *)
 @Observable
 @MainActor
 final class CalendarManager {
     let eventStore = EKEventStore()
-    var events: [EKEvent] = []
-    var authorizationStatus: EKAuthorizationStatus = .notDetermined
+    private let notificationCenter: NotificationCenter
+    private(set) var events: [EKEvent] = []
+    private(set) var authorizationStatus: EKAuthorizationStatus = .notDetermined
+    private(set) var accessError: String?
+
+    init(notificationCenter: NotificationCenter = .default) {
+        self.notificationCenter = notificationCenter
+    }
 
     func requestAccess() async {
-        do {
-            let granted = try await eventStore.requestFullAccessToEvents()
-            authorizationStatus = granted ? .fullAccess : .denied
-            if granted { fetchThisWeekEvents() }
-        } catch {
-            authorizationStatus = .denied
+        accessError = nil
+        let currentStatus = EKEventStore.authorizationStatus(for: .event)
+        if currentStatus == .notDetermined {
+            do {
+                _ = try await eventStore.requestFullAccessToEvents()
+            } catch {
+                accessError = error.localizedDescription
+                resetDeniedState()
+                return
+            }
+        }
+        let status = EKEventStore.authorizationStatus(for: .event)
+        authorizationStatus = status
+        if status != .fullAccess {
+            resetDeniedState()
         }
     }
 
-    func fetchThisWeekEvents() {
-        let calendar = Calendar.current
-        let start = calendar.startOfDay(for: Date())
-        let end = calendar.date(byAdding: .day, value: 7, to: start)!
+    func refreshEvents(in range: DateInterval) {
+        let status = EKEventStore.authorizationStatus(for: .event)
+        authorizationStatus = status
+        guard status == .fullAccess else {
+            resetDeniedState()
+            return
+        }
 
         let predicate = eventStore.predicateForEvents(
-            withStart: start,
-            end: end,
+            withStart: range.start,
+            end: range.end,
             calendars: nil
         )
         events = eventStore.events(matching: predicate)
             .sorted { $0.startDate < $1.startDate }
     }
 
-    func observeChanges() {
-        NotificationCenter.default.addObserver(
-            forName: .EKEventStoreChanged,
-            object: eventStore,
-            queue: .main
-        ) { [weak self] _ in
-            self?.fetchThisWeekEvents()
+    func observeChanges(for range: DateInterval) async {
+        guard !Task.isCancelled else { return }
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
+            resetDeniedState()
+            return
         }
+
+        let (stream, continuation) = AsyncStream<Void>.makeStream(
+            bufferingPolicy: .bufferingNewest(1)
+        )
+        let token = notificationCenter.addObserver(
+            of: eventStore,
+            for: .changed
+        ) { _ in
+            continuation.yield()
+        }
+        defer {
+            notificationCenter.removeObserver(token)
+            continuation.finish()
+        }
+
+        refreshEvents(in: range)
+        guard authorizationStatus == .fullAccess else { return }
+
+        for await _ in stream {
+            guard !Task.isCancelled else { return }
+            refreshEvents(in: range)
+            guard authorizationStatus == .fullAccess else { return }
+        }
+    }
+
+    private func resetDeniedState() {
+        authorizationStatus = EKEventStore.authorizationStatus(for: .event)
+        events = []
     }
 }
 ```
@@ -70,29 +120,39 @@ final class CalendarManager {
 ### SwiftUI View with Calendar Events
 
 ```swift
+@available(iOS 26.0, *)
 struct CalendarEventsView: View {
+    let visibleRange: DateInterval
+    @Environment(\.scenePhase) private var scenePhase
     @State private var manager = CalendarManager()
 
     var body: some View {
         List(manager.events, id: \.eventIdentifier) { event in
             VStack(alignment: .leading) {
-                Text(event.title)
+                Text(event.title ?? "")
                     .font(.headline)
                 Text(event.startDate, style: .date)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
-        .task {
+        .task(id: scenePhase == .active ? visibleRange : nil) {
+            guard scenePhase == .active else { return }
             await manager.requestAccess()
-            manager.observeChanges()
+            await manager.observeChanges(for: visibleRange)
         }
         .overlay {
-            if manager.events.isEmpty {
+            if let error = manager.accessError {
+                ContentUnavailableView(error, systemImage: "exclamationmark.triangle")
+            } else if manager.authorizationStatus == .notDetermined {
+                ProgressView()
+            } else if manager.authorizationStatus != .fullAccess {
+                ContentUnavailableView("Calendar access required", systemImage: "calendar.badge.exclamationmark")
+            } else if manager.events.isEmpty {
                 ContentUnavailableView(
                     "No Events",
                     systemImage: "calendar",
-                    description: Text("No events this week.")
+                    description: Text("No events in the selected range.")
                 )
             }
         }
@@ -342,14 +402,17 @@ struct EventEditView: UIViewControllerRepresentable {
     func updateUIViewController(
         _ uiViewController: EKEventEditViewController,
         context: Context
-    ) {}
+    ) {
+        context.coordinator.parent = self
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
-    class Coordinator: NSObject, EKEventEditViewDelegate {
-        let parent: EventEditView
+    @MainActor
+    final class Coordinator: NSObject, @MainActor EKEventEditViewDelegate {
+        var parent: EventEditView
 
         init(_ parent: EventEditView) {
             self.parent = parent
@@ -390,16 +453,11 @@ struct CalendarView: View {
 
 ## Typed Change Notifications
 
-Use `.EKEventStoreChanged` for broad compatibility. On iOS 26+, the typed
-notification message is available when you want Foundation's message API:
-
-```swift
-if #available(iOS 26.0, *) {
-    let observation = NotificationCenter.default.addObserver(
-        of: eventStore,
-        for: .changed
-    ) { _ in
-        fetchThisWeekEvents()
-    }
-}
-```
+The [typed message](https://sosumi.ai/documentation/eventkit/ekeventstore/eventstorechanged)
+arrives on the main actor from iOS 26. Keep the observation token for the
+duration of the view task and remove it in `defer`. The
+[calendar manager](#observable-event-manager) buffers one invalidation
+because each fetch refreshes the entire visible range. Register before
+the initial fetch to cover changes during setup. Recheck access on return
+to the foreground. Before iOS 26, use `.EKEventStoreChanged` and remove
+the observer when its owner stops observing.

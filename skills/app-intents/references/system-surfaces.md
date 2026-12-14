@@ -29,27 +29,41 @@ Conform to `PredictableIntent` for Siri prediction of upcoming actions.
 
 ## Interactive Widget Intents
 
-Use `AppIntent` with `Button`/`Toggle` in widgets. Use
-`WidgetConfigurationIntent` for configurable widget parameters.
-Treat configuration intents as parameter contracts; put mutations in a separate
-action intent. For sensitive actions such as smart-home control, payments, or
-deletion, use an appropriate `authenticationPolicy` and/or
-`requestConfirmation(...)` before changing state.
+Use `WidgetConfigurationIntent` for configuration. Put mutations in a
+separate `AppIntent` for the widget’s `Button` or `Toggle`. Provide both
+the runtime’s `init()` and the initializer the widget calls.
+
+Have `FavoriteStore` persist changes to shared storage, such as an App Group
+container, before `perform()` returns. WidgetKit can then reload the timeline
+with the new value. Authenticate and confirm sensitive changes first.
 
 ```swift
 struct ToggleFavoriteIntent: AppIntent {
-    static var title: LocalizedStringResource = "Toggle Favorite"
-    @Parameter(title: "Item ID") var itemID: String
+    static let title: LocalizedStringResource = "Toggle Favorite"
+
+    @Parameter(title: "Item ID")
+    var itemID: String
+
+    init() {}
+
+    init(itemID: String) {
+        self.itemID = itemID
+    }
 
     func perform() async throws -> some IntentResult {
-        FavoriteStore.shared.toggle(itemID)
+        try await FavoriteStore.shared.toggle(itemID)
         return .result()
     }
 }
 
-// In widget view:
-Button(intent: ToggleFavoriteIntent(itemID: entry.id)) {
-    Image(systemName: entry.isFavorite ? "heart.fill" : "heart")
+struct FavoriteButton: View {
+    let entry: FavoriteEntry
+
+    var body: some View {
+        Button(intent: ToggleFavoriteIntent(itemID: entry.id)) {
+            Image(systemName: entry.isFavorite ? "heart.fill" : "heart")
+        }
+    }
 }
 ```
 
@@ -57,7 +71,7 @@ Button(intent: ToggleFavoriteIntent(itemID: entry.id)) {
 
 ```swift
 struct BookWidgetConfig: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "Favorite Book"
+    static let title: LocalizedStringResource = "Favorite Book"
     @Parameter(title: "Book", default: "The Swift Programming Language") var bookTitle: String
 }
 
@@ -81,13 +95,13 @@ for control buttons and `SetValueIntent` for control toggles.
 
 ```swift
 struct LightControlConfig: ControlConfigurationIntent {
-    static var title: LocalizedStringResource = "Light Control"
+    static let title: LocalizedStringResource = "Light Control"
     @Parameter(title: "Light", default: .livingRoom) var light: LightEntity
 }
 
 struct SetLightIntent: SetValueIntent {
-    static var title: LocalizedStringResource = "Set Light"
-    static var authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+    static let title: LocalizedStringResource = "Set Light"
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     init() {}
 
@@ -107,7 +121,13 @@ struct SetLightIntent: SetValueIntent {
 struct LightControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         AppIntentControlConfiguration(kind: "LightControl", intent: LightControlConfig.self) { config in
-            ControlWidgetToggle(config.light.name, isOn: config.light.isOn, action: SetLightIntent(light: config.light))
+            ControlWidgetToggle(
+                config.light.name,
+                isOn: config.light.isOn,
+                action: SetLightIntent(light: config.light)
+            ) { isOn in
+                Label(isOn ? "On" : "Off", systemImage: isOn ? "lightbulb.fill" : "lightbulb")
+            }
         }
     }
 }
@@ -116,6 +136,9 @@ struct LightControl: ControlWidget {
 The system supplies `SetValueIntent.value` with the toggle's requested new state.
 Do not derive or invert that value yourself. Persist the new state before
 `perform()` returns so WidgetKit reloads the control consistently.
+This example uses the configured entity’s snapshot. For a light that can
+change elsewhere, use [`AppIntentControlValueProvider`](https://sosumi.ai/documentation/widgetkit/appintentcontrolvalueprovider)
+to fetch its current state in `currentValue(configuration:)`.
 
 Apple reference: [Creating controls to perform actions across the system](https://sosumi.ai/documentation/widgetkit/creating-controls-to-perform-actions-across-the-system)
 
@@ -127,7 +150,7 @@ for structured metadata:
 ```swift
 struct RecipeEntity: IndexedEntity {
     static let defaultQuery = RecipeQuery()
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Recipe"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Recipe"
     var id: String  // Stable recipe UUID or slug; do not use recycled row IDs
 
     @Property(title: "Name", indexingKey: \.title) var name: String  // iOS 26+
@@ -154,7 +177,7 @@ struct RecipeQuery: EntityQuery {
 }
 
 struct OpenRecipeIntent: OpenIntent {
-    static var title: LocalizedStringResource = "Open Recipe"
+    static let title: LocalizedStringResource = "Open Recipe"
     @Parameter(title: "Recipe") var target: RecipeEntity
 }
 ```

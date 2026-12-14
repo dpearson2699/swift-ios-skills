@@ -611,15 +611,10 @@ let program = SCNProgram()
 program.vertexFunctionName = "myVertex"
 program.fragmentFunctionName = "myFragment"
 
-// Map SceneKit semantics to shader inputs
-program.setSemantic(.modelViewProjectionTransform, forSymbol: "mvpTransform", options: nil)
-program.setSemantic(.modelViewTransform, forSymbol: "mvTransform", options: nil)
-program.setSemantic(.normalTransform, forSymbol: "normalTransform", options: nil)
-
 material.program = program
 ```
 
-Metal shader example:
+Bind `SCNSceneBuffer` at buffer 0 and the node transforms at buffer 1 in the Metal vertex function. `setSemantic(_:forSymbol:options:)` is for GLSL.
 
 ```metal
 #include <metal_stdlib>

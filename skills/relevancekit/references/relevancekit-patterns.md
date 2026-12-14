@@ -81,8 +81,8 @@ struct MeetingRelevanceEntry: RelevanceEntry {
 // MARK: - Configuration Intent
 
 struct MeetingWidgetIntent: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "Meeting"
-    static var description: IntentDescription = "Shows an upcoming meeting."
+    static let title: LocalizedStringResource = "Meeting"
+    static let description: IntentDescription? = "Shows an upcoming meeting."
 
     @Parameter(title: "Meeting ID")
     var meetingID: String
@@ -103,11 +103,12 @@ struct MeetingRelevanceProvider: RelevanceEntriesProvider {
     func relevance() async -> WidgetRelevance<MeetingWidgetIntent> {
         let meetings = await MeetingStore.shared.upcomingMeetings()
 
-        let attributes = meetings.map { meeting in
-            // Show the widget 15 minutes before through the meeting end
+        let upcoming = meetings.filter { $0.startDate <= $0.endDate }
+        let attributes = upcoming.map { meeting in
+            let reminder = meeting.startDate.addingTimeInterval(-900)
             let context = RelevantContext.date(
-                from: meeting.startDate.addingTimeInterval(-900),
-                to: meeting.endDate
+                range: reminder...meeting.endDate,
+                kind: .scheduled
             )
             return WidgetRelevanceAttribute(
                 configuration: MeetingWidgetIntent(meetingID: meeting.id),
@@ -209,8 +210,8 @@ struct TaskEntry: TimelineEntry {
 }
 
 struct TaskWidgetIntent: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "Task"
-    static var description: IntentDescription = "Shows a task."
+    static let title: LocalizedStringResource = "Task"
+    static let description: IntentDescription? = "Shows a task."
 
     @Parameter(title: "Task ID")
     var taskID: String
@@ -267,7 +268,7 @@ struct TaskTimelineProvider: AppIntentTimelineProvider {
         return WidgetRelevance(attributes)
     }
 
-    private func updateTaskRelevantIntents() async {
+    private nonisolated func updateTaskRelevantIntents() async {
         let tasks = await TaskStore.shared.dueSoonTasks()
 
         let intents = tasks.map { task in
@@ -453,9 +454,6 @@ RelevantContext.date(someDate)
 RelevantContext.date(someDate, kind: .scheduled)
 RelevantContext.date(someDate, kind: .informational)
 RelevantContext.date(someDate, kind: .default)
-
-// Between two dates
-RelevantContext.date(from: startDate, to: endDate)
 
 // Using DateInterval
 RelevantContext.date(interval: dateInterval, kind: .scheduled)
@@ -730,7 +728,7 @@ func locationRelevanceForCategory(
 }
 
 // Usage
-let categories: [MKPointOfInterestCategory] = [.cafe, .restaurant, .grocery]
+let categories: [MKPointOfInterestCategory] = [.cafe, .restaurant, .foodMarket]
 let attributes = categories.compactMap { category in
     locationRelevanceForCategory(category, intent: FoodIntent())
 }
@@ -745,21 +743,16 @@ between timeline refreshes. Update `RelevantIntentManager` whenever
 underlying data changes.
 
 ```swift
-// In the main app, after data changes
-func onEventsUpdated(_ events: [Event]) async {
-    let intents = events.map { event in
+nonisolated func onEventsUpdated(_ events: [Event]) async {
+    let intents = events.filter { $0.start <= $0.end }.map { event in
         RelevantIntent(
             EventWidgetIntent(eventID: event.id),
             widgetKind: "com.example.events",
-            relevance: RelevantContext.date(
-                from: event.start,
-                to: event.end
-            )
+            relevance: RelevantContext.date(range: event.start...event.end, kind: .scheduled)
         )
     }
     try? await RelevantIntentManager.shared.updateRelevantIntents(intents)
 
-    // Also reload the timeline
     WidgetCenter.shared.reloadTimelines(ofKind: "com.example.events")
 }
 ```

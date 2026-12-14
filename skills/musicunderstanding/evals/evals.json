@@ -1,0 +1,44 @@
+{
+  "skill_name": "musicunderstanding",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Build an iOS 27 Swift 6.4 helper that analyzes a local user-imported audio file for BPM, beat timestamps, musical key, and song sections using MusicUnderstanding, and caches the result. Also show how to stream live loudness meters from an AVAudioEngine microphone tap. Include the permission and session setup for each source.",
+      "expected_output": "Code using MusicUnderstandingSession(asset: AVURLAsset(url:)) with analyze(for: [.rhythm, .key, .structure]), unwrapping optional beatsPerMinute, encoding Codable SessionResult, handling MusicUnderstandingError cases including .hasProtectedContent, and a streaming helper using AsyncStream<AVReadOnlyAudioPCMBuffer> (Failure == Never) with AVAudioNode.installAudioTap and concurrent consumption of session.loudnessResults.",
+      "files": [],
+      "assertions": [
+        "Initializes MusicUnderstandingSession(asset:) with a Sendable AVAsset such as AVURLAsset and calls analyze(for:) with a targeted Set<AnalysisType>.",
+        "Handles RhythmResult.beatsPerMinute as optional Float?, KeyResult.ranges with KeySignature (tonic and mode), and StructureResult.sections.",
+        "Uses a non-throwing AsyncSequence (Failure == Never) of AVReadOnlyAudioPCMBuffer (such as AsyncStream) with installAudioTap for streaming analysis.",
+        "Consumes session.loudnessResults concurrently with analyze(for:) and accounts for each streamed LoudnessResult carrying single-element momentary/shortTerm updates.",
+        "Handles .hasProtectedContent, supplies NSMicrophoneUsageDescription and recording authorization for microphone input, and keeps file analysis independent of microphone and MusicKit authorization."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Our iOS 27 meter passes AsyncThrowingStream<AVAudioPCMBuffer, Error> to MusicUnderstandingSession, calls try await session.analyze(for: []) and then loops over session.loudnessResults. A tempo button calls analyze() while metering is still active. Could we reuse that session after the first analysis finishes or after await session.cancel()? Explain the bugs and show the fixes.",
+      "expected_output": "Use a nonthrowing read-only PCM stream and consume loudness while one nonempty analysis runs. Explain emptyAnalysisSet and sessionInProgress. Start a new session for any further analysis, including after cancellation.",
+      "files": [],
+      "assertions": [
+        "Flags that AsyncThrowingStream<AVAudioPCMBuffer, Error> violates init(audioProvider:) requirements for Element == AVReadOnlyAudioPCMBuffer and Failure == Never, recommending a non-throwing sequence such as AsyncStream<AVReadOnlyAudioPCMBuffer>.",
+        "Flags analyze(for: []) as throwing MusicUnderstandingError.emptyAnalysisSet and requires a non-empty AnalysisType set or analyze().",
+        "Explains that session.loudnessResults must be iterated concurrently with analyze(for:), because waiting until after analyze completes misses progressive streaming updates.",
+        "Flags an overlapping analyze call while the same MusicUnderstandingSession is already running as throwing MusicUnderstandingError.sessionInProgress.",
+        "Limits each session to one analysis across both overloads and requires a fresh session for another pass after completion or cancellation.",
+        "Avoids guessing an undocumented error case or trap for sequential reuse after completion or cancellation."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Our Apple Music companion app wants to let subscribers search the Apple Music catalog, play songs via ApplicationMusicPlayer, and run MusicUnderstanding on those FairPlay-protected Apple Music streams to display beat-synced visuals. What works, where are the framework boundaries, and does MusicUnderstanding itself require any Apple Music capability or usage description?",
+      "expected_output": "A clear boundary answer routing Apple Music catalog search, subscription checks, and ApplicationMusicPlayer playback to MusicKit, while explaining that MusicUnderstanding is independent of MusicKit and cannot decode DRM/FairPlay-protected Apple Music assets (throwing MusicUnderstandingError.hasProtectedContent) — it can only analyze non-DRM local assets or app-owned PCM streams.",
+      "files": [],
+      "assertions": [
+        "Separates MusicKit (Apple Music catalog search, subscription gating, ApplicationMusicPlayer) from MusicUnderstanding (on-device audio analysis).",
+        "States that MusicUnderstanding rejects DRM-protected content such as FairPlay Apple Music tracks with MusicUnderstandingError.hasProtectedContent.",
+        "Clarifies that MusicUnderstanding requires no MusicKit App Service or NSAppleMusicUsageDescription and works only on non-DRM AVAsset files or app-owned AVReadOnlyAudioPCMBuffer streams.",
+        "Does not pull full MusicKit catalog/subscription implementation details into MusicUnderstanding guidance."
+      ]
+    }
+  ]
+}

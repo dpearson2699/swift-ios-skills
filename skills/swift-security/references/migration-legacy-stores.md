@@ -1,747 +1,249 @@
-# Migration & Legacy Stores
+# Migration and legacy stores
 
-> **Scope:** Migrating sensitive data from UserDefaults, plists, NSCoding archives, and other insecure storage to Apple Keychain Services. Covers secure deletion of legacy data, first-launch keychain cleanup, versioned migration patterns, and the Team ID transfer edge case.
->
-> **Applies to:** iOS 15+ (actor support, pre-warming), iOS 17+ (recommended deployment target)
->
-> **Cross-references:** `keychain-fundamentals.md` (SecItem CRUD), `keychain-access-control.md` (accessibility classes), `common-anti-patterns.md` (UserDefaults secrets anti-pattern), `credential-storage-patterns.md` (token lifecycle post-migration), `testing-security-code.md` (protocol-based mocking)
-
----
+Move credentials out of `UserDefaults`, property lists and NSCoding archives.
+The example covers a device-local session token on iOS. Keep the old data
+available until the new item is readable and verified. Restoring a session
+is a separate decision from copying its bytes.
 
 ## Contents
 
-- [Why Migrate — The Risk of Legacy Storage](#why-migrate-the-risk-of-legacy-storage)
-- [The Five Correctness Traps](#the-five-correctness-traps)
-- [First-Launch Keychain Cleanup](#first-launch-keychain-cleanup)
-- [Atomic Migration: Read → Write → Verify → Delete](#atomic-migration-read-write-verify-delete)
-- [Versioned Migration with Schema Tracking](#versioned-migration-with-schema-tracking)
-- [Orphaned Items: Why You Must Never Rename kSecAttrService](#orphaned-items-why-you-must-never-rename-ksecattrservice)
-- [Background Launch and the Locked-Device Trap](#background-launch-and-the-locked-device-trap)
-- [The Phantom Mismatch Bug](#the-phantom-mismatch-bug)
-- [Team ID Change: The App Transfer Edge Case](#team-id-change-the-app-transfer-edge-case)
-- [Deferred Legacy Cleanup with Rollback Window](#deferred-legacy-cleanup-with-rollback-window)
-- [Complete App Launch Sequence](#complete-app-launch-sequence)
-- [Thread Safety Note](#thread-safety-note)
-- [Testing Migration Paths](#testing-migration-paths)
-- [Handling Very Old Versions and Collapse Strategy](#handling-very-old-versions-and-collapse-strategy)
-- [Secure Deletion: Trust Cryptographic Erasure](#secure-deletion-trust-cryptographic-erasure)
-- [Conclusion](#conclusion)
-- [Summary Checklist](#summary-checklist)
+- [Startup and reinstall](#startup-and-reinstall)
+- [One local credential](#one-local-credential)
+- [Retryable migration](#retryable-migration)
+- [Schema changes and app transfers](#schema-changes-and-app-transfers)
+- [Testing recovery](#testing-recovery)
+- [References](#references)
 
-## Why Migrate — The Risk of Legacy Storage
+## Startup and reinstall
 
-UserDefaults, `.plist` files, and NSCoding archives store data as unencrypted plaintext within the app sandbox. This data is readable on jailbroken devices and included in unencrypted iTunes/Finder backups — anyone with backup access can extract tokens, passwords, and PII. OWASP ranks insecure data storage as a top-10 mobile risk (M9).
+A missing `UserDefaults` flag can mean a new installation, a reset or a
+changed preference key. Apple makes no general promise about Keychain
+persistence after uninstall. Handle both surviving and missing items.
 
-| Store             | Encrypted at rest | In backups                         | Survives app uninstall | Suitable for secrets |
-| ----------------- | ----------------- | ---------------------------------- | ---------------------- | -------------------- |
-| UserDefaults      | No                | Yes                                | No                     | **No**               |
-| .plist files      | No (default)      | Yes                                | No                     | **No**               |
-| NSCoding archives | No (default)      | Yes                                | No                     | **No**               |
-| Keychain          | Yes (AES-256-GCM) | `ThisDeviceOnly` variants excluded | **Yes**                | **Yes**              |
+1. Hold back SDKs that restore sessions. A launch callback returning
+   successfully says nothing about the outcome of asynchronous checks.
+2. Before reading the marker or legacy files, check
+   `UIApplication.shared.isProtectedDataAvailable`. This is a file-protection
+   signal. Inspect the actual status of every Keychain operation separately.
+3. With no marker, require sign-in. A different design can validate the
+   stored session with the server and confirm the account with the person
+   before resuming it. Record the marker only after successful sign-in or
+   validation and successful credential storage.
+4. With a marker, look up the account's token. Only `errSecItemNotFound`
+   means no match. Validate a candidate token with the server. A timeout
+   leaves the session unresolved. A definitive rejection requires sign-in.
+5. Defer on `errSecInteractionNotAllowed`. It can mean that interaction is
+   prohibited even when protected files are accessible. Keep the credential.
+   Retry on unlock or when the scene becomes active and UI is allowed.
 
-Keychain items are managed by the `securityd` daemon, encrypted with per-row keys protected by the Secure Enclave, and isolated from the app sandbox. This is the only appropriate location for tokens, passwords, API keys, and PII on Apple platforms.
-
----
-
-## The Five Correctness Traps
-
-Most AI-generated migration code contains at least one of these errors. Each passes testing but fails catastrophically in production.
-
-**Trap 1 — Legacy data survives after migration.** Calling `UserDefaults.standard.removeObject(forKey:)` removes the key-value pair from the in-memory cache and plist file, but does not securely overwrite NAND flash. However, iOS achieves secure deletion through _cryptographic erasure_: every file has a per-file AES-256 key, and standard deletion APIs destroy that key via Effaceable Storage, rendering physical bits permanently inaccessible. The real risk vector is **unencrypted backups** created before migration completes — the plist stays on disk until the filesystem reclaims space. **Always delete all legacy keys explicitly after verified keychain writes.**
-
-**Trap 2 — Keychain items survive app deletion.** When a user uninstalls your app, UserDefaults and sandbox files are wiped, but keychain items persist indefinitely. Apple attempted to change this in iOS 10.3 betas but reverted due to compatibility issues. On reinstall, stale keychain items (old tokens, expired credentials, outdated schemas) cause silent authentication failures or — worse — restore a _previous user's_ session.
-
-**Trap 3 — Migration runs on every launch.** Checking UserDefaults for legacy data on every launch wastes cycles and risks data loss during iOS 15+ app pre-warming. When the system pre-warms your process before the device is unlocked, `UserDefaults` may return empty values (the encrypted plist is inaccessible). A migration that interprets empty results as "nothing to migrate" will skip real data or overwrite valid keychain entries with nil.
-
-**Trap 4 — Non-atomic migration leaves data in limbo.** Writing to keychain then deleting from UserDefaults as two independent operations creates a failure window. If the app is killed between write and delete — or the keychain write silently fails — users lose their data entirely.
-
-**Trap 5 — Changing `kSecAttrService` or `kSecAttrAccount` orphans existing items.** These attributes form the primary key for `kSecClassGenericPassword`. Changing either in a new version doesn't update existing items — it creates new ones. The old items become invisible orphans that waste keychain space and cause `errSecDuplicateItem` in unexpected contexts. Critically, `SecItemUpdate` **cannot change primary key attributes** — the call will error. You must perform a full rekey migration: read old → write new → verify → delete old.
-
----
-
-## First-Launch Keychain Cleanup
-
-The persistence asymmetry (UserDefaults deleted on uninstall, keychain not) enables a reliable reinstall detector. This pattern **must run before any other keychain or SDK initialization** — Firebase, analytics, and auth libraries all read keychain items during setup.
+Use one lifecycle owner. Subscribe to
+`UIApplication.protectedDataDidBecomeAvailableNotification` before checking
+availability, then recheck on each event while deferred. Coalesce overlapping
+attempts, remove the observer on teardown and ignore late results after sign-out
+or an account switch. Recheck the marker and account on each retry.
 
 ```swift
-// ✅ CORRECT: First-launch cleanup with protected data guard
-// iOS 15+ required for isProtectedDataAvailable / pre-warming behavior
+import Foundation
+import Security
 
-actor FirstLaunchGuard {
-    static let shared = FirstLaunchGuard()
-    private let hasRunKey = "com.myapp.hasCompletedFirstLaunch"
+nonisolated enum CredentialError: Error, Equatable {
+    case status(OSStatus)
+    case malformedValue
+    case conflictingValue
+}
 
-    /// Call at the very start of app lifecycle, before SDK initialization.
-    func performCleanupIfNeeded() async {
-        let isSubsequentRun = UserDefaults.standard.bool(forKey: hasRunKey)
-        guard !isSubsequentRun else { return }
+nonisolated enum StartupDecision: Equatable, Sendable {
+    case deferred
+    case signIn
+    case validateWithServer(Data)
+}
 
-        // iOS 15+ pre-warming guard: device may still be locked
-        guard await isProtectedDataAvailable() else {
-            await waitForProtectedData()
-            return
-        }
-
-        // Wipe stale keychain items from a previous installation
-        deleteAllKeychainItems()
-
-        // Set flag so this only runs once per install
-        UserDefaults.standard.set(true, forKey: hasRunKey)
+nonisolated func startupDecision(
+    protectedDataAvailable: Bool,
+    hasMarker: () throws -> Bool,
+    readToken: () throws -> Data?
+) throws -> StartupDecision {
+    guard protectedDataAvailable else { return .deferred }
+    guard try hasMarker() else { return .signIn }
+    do {
+        guard let token = try readToken() else { return .signIn }
+        guard !token.isEmpty else { throw CredentialError.malformedValue }
+        return .validateWithServer(token)
+    } catch CredentialError.status(errSecInteractionNotAllowed) {
+        return .deferred
     }
+}
+```
 
-    private func deleteAllKeychainItems() {
-        let classes: [CFString] = [
-            kSecClassGenericPassword, kSecClassInternetPassword,
-            kSecClassCertificate, kSecClassKey, kSecClassIdentity
+## One local credential
+
+Omitting `kSecAttrAccessGroup` lets reads, updates and deletes search all
+the app's groups. Adds default to the first group. In apps with multiple
+groups, supply the exact authorized group from the signed entitlements.
+Choose the app's private group if a companion or extension must keep its own
+session. Even an exact delete in a shared group affects every app using that item.
+
+Keep a device-local credential non-synchronizable. `kSecAttrSynchronizableAny`
+matches local and synced items. Deleting a synced item affects copies on
+other devices. Never perform a class-wide or launch-triggered deletion.
+
+```swift
+nonisolated struct OwnedKeychainItem: Sendable {
+    let service: String
+    let account: String
+    let accessGroup: String
+
+    var identityQuery: [CFString: Any] {
+        [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecAttrAccount: account,
+            kSecAttrAccessGroup: accessGroup,
+            kSecAttrSynchronizable: false
         ]
-        for itemClass in classes {
-            let query: NSDictionary = [
-                kSecClass: itemClass,
-                kSecAttrSynchronizable: kSecAttrSynchronizableAny
-            ]
-            SecItemDelete(query)
-        }
-    }
-
-    private func isProtectedDataAvailable() async -> Bool {
-        await MainActor.run {
-            UIApplication.shared.isProtectedDataAvailable
-        }
-    }
-
-    private func waitForProtectedData() async {
-        await withCheckedContinuation { continuation in
-            NotificationCenter.default.addObserver(
-                forName: UIApplication.protectedDataDidBecomeAvailableNotification,
-                object: nil, queue: .main
-            ) { _ in
-                Task {
-                    self.deleteAllKeychainItems()
-                    UserDefaults.standard.set(true, forKey: self.hasRunKey)
-                    continuation.resume()
-                }
-            }
-        }
-    }
-}
-```
-
-```swift
-// ❌ INCORRECT: No first-launch cleanup — stale keychain from previous install
-@main
-struct BrokenApp: App {
-    init() {
-        // Reads keychain without checking for stale data
-        if let token = try? keychainRead(service: "com.myapp", account: "authToken") {
-            // This token might be from a PREVIOUS user who deleted the app.
-            // The new user inherits someone else's session.
-            AuthManager.shared.restoreSession(token: token)
-        }
-    }
-    var body: some Scene { WindowGroup { ContentView() } }
-}
-```
-
-The `isProtectedDataAvailable` check is critical. iOS 15 introduced app pre-warming — the system can launch your process before the user unlocks the device. During pre-warming, both UserDefaults and keychain items with `kSecAttrAccessibleWhenUnlocked` are unavailable. Multiple high-profile apps (including Twitter) suffered mass user logouts on iOS 15 because their startup code interpreted empty data during pre-warm as "no credentials" and wiped sessions.
-
-> **Include `kSecAttrSynchronizableAny`** in cleanup queries. Without it, `SecItemDelete` skips iCloud-synced items, leaving them as invisible ghosts.
-
----
-
-## Atomic Migration: Read → Write → Verify → Delete
-
-The most dangerous pattern is deleting legacy data before confirming the keychain write succeeded. The correct sequence is always: **read → write → verify → delete**.
-
-```swift
-// ✅ CORRECT: Atomic per-key migration with verification and rollback
-actor AtomicMigrator {
-    struct MigrationResult {
-        let key: String
-        let succeeded: Bool
-        let error: Error?
-    }
-
-    private let keychain: any MigrationKeychainProtocol
-
-    init(keychain: any MigrationKeychainProtocol) {
-        self.keychain = keychain
-    }
-
-    /// Failed keys remain in UserDefaults for retry on next launch.
-    func migrateUserDefaultsKeys(
-        _ keys: [String],
-        service: String,
-        accessible: CFString = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    ) async -> [MigrationResult] {
-        var results: [MigrationResult] = []
-
-        for key in keys {
-            do {
-                // STEP 1: Read from legacy storage
-                guard let legacyValue = UserDefaults.standard.string(forKey: key),
-                      let data = legacyValue.data(using: .utf8) else {
-                    results.append(.init(key: key, succeeded: true, error: nil))
-                    continue
-                }
-
-                // STEP 2: Write to keychain (add-or-update handles duplicates)
-                try await keychain.save(data, service: service,
-                                        account: key, accessible: accessible)
-
-                // STEP 3: Verify by reading back
-                let readBack = try await keychain.read(service: service, account: key)
-                guard readBack == data else {
-                    throw MigrationError.verificationFailed(key: key)
-                }
-
-                // STEP 4: Delete from UserDefaults ONLY after verified write
-                UserDefaults.standard.removeObject(forKey: key)
-                results.append(.init(key: key, succeeded: true, error: nil))
-
-            } catch {
-                // ROLLBACK: Leave UserDefaults intact for this key
-                results.append(.init(key: key, succeeded: false, error: error))
-            }
-        }
-        return results
-    }
-
-    enum MigrationError: Error {
-        case verificationFailed(key: String)
-        case corruptArchive(path: String)
-    }
-}
-```
-
-```swift
-// ❌ INCORRECT: Deletes legacy data BEFORE verifying keychain write
-func dangerousMigration() {
-    let keys = ["authToken", "refreshToken"]
-    for key in keys {
-        guard let value = UserDefaults.standard.string(forKey: key) else { continue }
-
-        // Deletes FIRST — if keychain write fails, data is gone forever
-        UserDefaults.standard.removeObject(forKey: key) // ← CATASTROPHIC
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.myapp",
-            kSecAttrAccount as String: key,
-            kSecValueData as String: value.data(using: .utf8)!
-        ]
-        let status = SecItemAdd(query as CFDictionary, nil)
-        // If status != errSecSuccess, the token is permanently lost.
-    }
-}
-```
-
-The migration is **idempotent by design**: already-migrated keys return `nil` from UserDefaults in Step 1 and are skipped. Failed keys retain their original values, ready for retry. This makes it safe to re-run after crash, app kill, or OOM termination.
-
----
-
-## Versioned Migration with Schema Tracking
-
-A production system needs version tracking to avoid re-running completed migrations and to handle users who skip versions. The schema version belongs in the **keychain** (survives reinstalls), not UserDefaults.
-
-```swift
-// ✅ CORRECT: Versioned chain migration with schema version in keychain
-actor MigrationCoordinator {
-    static let shared = MigrationCoordinator()
-
-    private let serviceName = "com.myapp.credentials"
-    private let schemaVersionAccount = "com.myapp.schema.version"
-    private static let currentSchemaVersion: Int = 3
-
-    enum MigrationState {
-        case upToDate
-        case migrated(from: Int, to: Int)
-        case deferred(reason: String)
-        case failed(Error)
-    }
-
-    func migrateIfNeeded() async -> MigrationState {
-        // Guard: protected data must be available (pre-warming defense)
-        let dataAvailable = await MainActor.run {
-            UIApplication.shared.isProtectedDataAvailable
-        }
-        guard dataAvailable else {
-            return .deferred(reason: "Device locked — protected data unavailable")
-        }
-
-        let storedVersion = readSchemaVersion()
-        guard storedVersion < Self.currentSchemaVersion else { return .upToDate }
-
-        do {
-            // Chain migration: each step runs sequentially
-            if storedVersion < 1 {
-                try await migrateV0toV1_UserDefaultsToKeychain()
-            }
-            if storedVersion < 2 {
-                try await migrateV1toV2_NSCodingArchivesToKeychain()
-            }
-            if storedVersion < 3 {
-                try await migrateV2toV3_UpgradeAccessibilityClass()
-            }
-
-            // Update version ONLY after all steps succeed
-            try saveSchemaVersion(Self.currentSchemaVersion)
-            return .migrated(from: storedVersion, to: Self.currentSchemaVersion)
-        } catch {
-            // Do NOT update schema version — retry on next launch
-            os_log(.error, log: .migration,
-                   "Migration failed: %{public}@", error.localizedDescription)
-            return .failed(error)
-        }
-    }
-
-    // MARK: - Schema Version (stored in keychain, survives reinstall)
-
-    private func readSchemaVersion() -> Int {
-        guard let data = try? keychainRead(
-                  service: serviceName, account: schemaVersionAccount),
-              let str = String(data: data, encoding: .utf8),
-              let version = Int(str) else { return 0 }
-        return version
-    }
-
-    private func saveSchemaVersion(_ version: Int) throws {
-        let data = "\(version)".data(using: .utf8)!
-        try keychainSave(data, service: serviceName,
-                         account: schemaVersionAccount)
-    }
-
-    // MARK: - V1: UserDefaults → Keychain
-
-    private func migrateV0toV1_UserDefaultsToKeychain() async throws {
-        let migrator = AtomicMigrator(keychain: KeychainManager.shared)
-        let results = await migrator.migrateUserDefaultsKeys(
-            ["authToken", "refreshToken", "apiSecret"],
-            service: serviceName
-        )
-        // Check for critical failures (non-nil keys that didn't migrate)
-        let failures = results.filter { !$0.succeeded }
-        if !failures.isEmpty {
-            os_log(.error, log: .migration,
-                   "V1 migration: %d keys failed", failures.count)
-        }
-        // Force-sync UserDefaults deletions to disk
-        UserDefaults.standard.synchronize()
-    }
-
-    // MARK: - V2: NSCoding Archives → Keychain
-
-    private func migrateV1toV2_NSCodingArchivesToKeychain() async throws {
-        let documentsURL = FileManager.default.urls(
-            for: .documentDirectory, in: .userDomainMask).first!
-        let archiveURL = documentsURL.appendingPathComponent("UserSession.archive")
-
-        guard FileManager.default.fileExists(atPath: archiveURL.path) else { return }
-
-        let archiveData = try Data(contentsOf: archiveURL)
-        guard let session = try NSKeyedUnarchiver.unarchivedObject(
-            ofClass: LegacySession.self, from: archiveData) else {
-            throw AtomicMigrator.MigrationError.corruptArchive(path: archiveURL.path)
-        }
-
-        let sessionData = try JSONEncoder().encode(session.toModernSession())
-        try keychainSave(sessionData, service: serviceName, account: "userSession")
-
-        // Verify before deleting archive file
-        let verified = try keychainRead(service: serviceName, account: "userSession")
-        guard verified == sessionData else {
-            throw AtomicMigrator.MigrationError.verificationFailed(key: "userSession")
-        }
-        try FileManager.default.removeItem(at: archiveURL)
-    }
-
-    // MARK: - V3: Upgrade accessibility class on existing items
-
-    private func migrateV2toV3_UpgradeAccessibilityClass() async throws {
-        let accounts = ["authToken", "refreshToken", "apiSecret", "userSession"]
-        for account in accounts {
-            guard let data = try? keychainRead(
-                      service: serviceName, account: account) else { continue }
-            // Re-save with updated accessibility — add-or-update pattern
-            // updates the accessibility class via SecItemUpdate
-            try keychainSave(data, service: serviceName, account: account,
-                             accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
-        }
     }
 }
 
-private extension OSLog {
-    static let migration = OSLog(
-        subsystem: Bundle.main.bundleIdentifier ?? "com.myapp",
-        category: "KeychainMigration"
-    )
-}
-```
+actor LocalCredentialStore {
+    let item: OwnedKeychainItem
 
-```swift
-// ❌ INCORRECT: Runs every launch, no version check, no verification, no legacy delete
-func brokenMigration() {
-    // No version check — runs every single launch
-    // No isProtectedDataAvailable check — fails during pre-warm
-    if let token = UserDefaults.standard.string(forKey: "authToken") {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.myapp",
-            kSecAttrAccount as String: "authToken",
-            kSecValueData as String: token.data(using: .utf8)!
-        ]
-        // No errSecDuplicateItem handling — crashes on second launch
-        SecItemAdd(query as CFDictionary, nil)
-        // Never deletes from UserDefaults — plaintext secret persists
-        // No verification that write succeeded
-    }
-}
-```
-
-The chain migration approach (v1 → v2 → v3 sequentially) is deliberately chosen over direct migration because it reuses tested migration logic from each version. For users upgrading from v1.0 directly to v3.0, all three steps run. The schema version only advances after all steps succeed — a crash mid-migration leaves the version at the old number for clean retry.
-
----
-
-## Orphaned Items: Why You Must Never Rename kSecAttrService
-
-```swift
-// ❌ INCORRECT: SecItemUpdate CANNOT change primary key attributes
-let query: [String: Any] = [
-    kSecClass as String: kSecClassGenericPassword,
-    kSecAttrService as String: "OldServiceName",
-    kSecAttrAccount as String: "authToken"
-]
-let update: [String: Any] = [
-    kSecAttrService as String: "com.mycompany.myapp" // ERROR: primary key
-]
-// SecItemUpdate returns an error — primary keys are immutable via Update
-SecItemUpdate(query as CFDictionary, update as CFDictionary)
-```
-
-```swift
-// ✅ CORRECT: Full rekey migration when service name must change
-func migrateServiceName() async throws {
-    let oldService = "OldServiceName"
-    let newService = "com.mycompany.myapp"
-    let accounts = ["authToken", "refreshToken"]
-
-    for account in accounts {
-        let oldData: Data
-        do {
-            oldData = try keychainRead(service: oldService, account: account)
-        } catch { continue } // Already migrated or never existed
-
-        try keychainSave(oldData, service: newService, account: account)
-
-        // Verify new location before deleting old
-        let verified = try keychainRead(service: newService, account: account)
-        guard verified == oldData else {
-            throw AtomicMigrator.MigrationError.verificationFailed(key: account)
-        }
-        try keychainDelete(service: oldService, account: account)
-    }
-}
-```
-
-**Lock down your `kSecAttrService` value early and never change it.** Use your bundle identifier (e.g., `com.mycompany.myapp`) — it's unique, stable, and conventional.
-
----
-
-## Background Launch and the Locked-Device Trap
-
-iOS 15+ pre-warming and background execution (push notifications, background fetch, Live Activities) can launch your app while the device is locked. The `kSecAttrAccessible` value you choose determines whether keychain operations succeed in these contexts.
-
-> For the complete accessibility constant selection matrix with data protection tiers and security trade-offs, see `keychain-access-control.md` § The "When" Layer: Seven Accessibility Constants. The table below summarizes the four constants most relevant to background migration scenarios.
-
-| Accessibility constant                             | Available when locked | Background safe | Notes                                                |
-| -------------------------------------------------- | --------------------- | --------------- | ---------------------------------------------------- |
-| `kSecAttrAccessibleWhenUnlocked` (default)         | No                    | No              | Foreground only                                      |
-| `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` | After first unlock    | Yes             | **Recommended** — background + device-bound          |
-| `kSecAttrAccessibleAfterFirstUnlock`               | After first unlock    | Yes             | Background + backup migration (use only when needed) |
-| `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`  | No                    | No              | Biometric-gated items                                |
-| `kSecAttrAccessibleAlways`                         | Yes                   | Yes             | **Deprecated iOS 12** — do not use                   |
-
-**Recommended default for migrated credentials:** `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` — background-safe, not synced to iCloud, not included in backups. Apple uses `AfterFirstUnlock` for Wi-Fi passwords and mail account credentials.
-
-A critical trap: **`SecItemDelete` does NOT require the item's protection-class key material** — it succeeds even when the item's data is unreadable due to lock state. This enables a devastating anti-pattern:
-
-```swift
-// ❌ DANGEROUS: Delete-on-read-failure destroys data during background launch
-func dangerousTokenRefresh() {
-    var result: AnyObject?
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
-
-    if status != errSecSuccess {
-        // "Can't read? Must be corrupted. Delete and start fresh."
-        SecItemDelete(query as CFDictionary) // ← DESTROYS VALID TOKEN
-        // During background launch with WhenUnlocked, the read fails
-        // with -25308 (interaction not allowed), but delete succeeds.
-    }
-}
-
-// ✅ CORRECT: Distinguish "not found" from "device locked"
-func safeTokenRead() throws -> Data? {
-    var result: AnyObject?
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
-
-    switch status {
-    case errSecSuccess:
-        return result as? Data
-    case errSecItemNotFound:
-        return nil // Genuinely absent
-    case errSecInteractionNotAllowed:
-        // Device locked — item exists but unreadable right now.
-        // Do NOT delete. Do NOT treat as missing. Retry later.
-        throw KeychainError.interactionNotAllowed
-    default:
-        throw KeychainError.unexpectedStatus(status)
-    }
-}
-```
-
-**Migration rule:** Always guard migration behind `UIApplication.shared.isProtectedDataAvailable`. If the device is locked, defer using `protectedDataDidBecomeAvailableNotification`. Never interpret an empty read during a locked state as "nothing to migrate."
-
----
-
-## The Phantom Mismatch Bug
-
-Including `kSecAttrAccessible` in a search query causes a "not-found then duplicate" paradox. The search filters by accessibility class, but the item was stored with a different class — so `SecItemCopyMatching` returns `errSecItemNotFound` while `SecItemAdd` sees the item via primary key and returns `errSecDuplicateItem`.
-
-```swift
-// ❌ INCORRECT: kSecAttrAccessible in search query causes phantom mismatches
-let query: [String: Any] = [
-    kSecClass as String: kSecClassGenericPassword,
-    kSecAttrService as String: service,
-    kSecAttrAccount as String: account,
-    kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked, // ← BUG
-    kSecReturnData as String: kCFBooleanTrue as Any
-]
-// If stored with AfterFirstUnlock, query returns errSecItemNotFound.
-// But SecItemAdd sees the item via primary key → errSecDuplicateItem. Deadlock.
-```
-
-**Rule:** Use **only primary key attributes** (`kSecClass`, `kSecAttrService`, `kSecAttrAccount`) in search queries. Set `kSecAttrAccessible` only during `SecItemAdd` or in the update dictionary of `SecItemUpdate`.
-
-```swift
-// ✅ CORRECT: search by primary key only
-let query: [String: Any] = [
-    kSecClass as String: kSecClassGenericPassword,
-    kSecAttrService as String: service,
-    kSecAttrAccount as String: account,
-    kSecReturnData as String: kCFBooleanTrue as Any
-]
-```
-
----
-
-## Team ID Change: The App Transfer Edge Case
-
-When an app is transferred to a different Apple Developer account, the Team ID changes. Keychain access is permanently tied to the original Team ID — all existing keychain items become inaccessible under the new signing identity. Users are effectively logged out and lose all locally stored secrets on the first launch after updating.
-
-**If a Team ID change is unavoidable**, you must release a "bridge" update under the **old** Team ID before the transfer:
-
-1. Bridge update reads all keychain items and exports them to a temporary, app-group-shared container (or encrypted file in the app sandbox)
-2. Transfer the app to the new developer account
-3. First release under the new Team ID reads from the temporary store, writes to the new keychain, verifies, and deletes the temporary data
-
-This is a one-way operation and must be planned well in advance. There is no way to recover keychain items after a Team ID change without the bridge update.
-
----
-
-## Deferred Legacy Cleanup with Rollback Window
-
-The safest approach keeps legacy data as backup for one release cycle after migration. Track a migration timestamp in keychain:
-
-```swift
-// ✅ CORRECT: Deferred cleanup with 30-day rollback window
-actor DeferredCleanup {
-    private let cleanupDelayDays = 30
-    private let timestampAccount = "com.myapp.migration.timestamp"
-    private let serviceName = "com.myapp.credentials"
-
-    func cleanupIfExpired() async {
-        guard let data = try? keychainRead(
-                  service: serviceName, account: timestampAccount),
-              let str = String(data: data, encoding: .utf8),
-              let migrationDate = ISO8601DateFormatter().date(from: str) else { return }
-
-        let days = Calendar.current.dateComponents(
-            [.day], from: migrationDate, to: Date()).day ?? 0
-        guard days >= cleanupDelayDays else { return }
-
-        // Past rollback window — safe to permanently delete legacy files
-        let documentsURL = FileManager.default.urls(
-            for: .documentDirectory, in: .userDomainMask).first!
-        for file in ["UserSession.archive", "Credentials.plist", "TokenCache.dat"] {
-            try? FileManager.default.removeItem(
-                at: documentsURL.appendingPathComponent(file))
-        }
-        if let bundleID = Bundle.main.bundleIdentifier {
-            UserDefaults.standard.removePersistentDomain(forName: bundleID)
-        }
-    }
-}
-```
-
----
-
-## Complete App Launch Sequence
-
-The correct ordering at app startup is critical. Keychain cleanup must happen before SDK initialization, migration must wait for protected data, and schema version gates all logic.
-
-```swift
-// ✅ CORRECT: Complete launch sequence with migration
-@main
-struct MyApp: App {
-    @UIApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    var body: some Scene { WindowGroup { ContentView() } }
-}
-
-class AppDelegate: NSObject, UIApplicationDelegate {
-    func application(
-        _ application: UIApplication,
-        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
-    ) -> Bool {
-        Task {
-            // 1. First-launch cleanup (stale keychain from previous install)
-            await FirstLaunchGuard.shared.performCleanupIfNeeded()
-
-            // 2. Versioned migration
-            let state = await MigrationCoordinator.shared.migrateIfNeeded()
-            switch state {
-            case .upToDate: break
-            case .migrated(let from, let to):
-                os_log(.info, "Migrated schema v%d → v%d", from, to)
-            case .deferred(let reason):
-                os_log(.info, "Migration deferred: %{public}@", reason)
-            case .failed(let error):
-                os_log(.error, "Migration failed: %{public}@",
-                       error.localizedDescription)
-            }
-
-            // 3. Deferred cleanup of legacy files past rollback window
-            await DeferredCleanup().cleanupIfExpired()
-
-            // 4. NOW initialize Firebase, analytics, auth SDKs
-            // Stale data cleared, migration complete or safely deferred
-        }
-        return true
-    }
-}
-```
-
----
-
-## Thread Safety Note
-
-`SecItem*` functions are safe to call from concurrent code, but your wrapper's mutable state (caches, migration flags, version tracking) still needs synchronization. An `actor` provides this naturally in modern Swift concurrency; prefer actors over serial queues for new code when the deployment target allows it.
-
----
-
-## Testing Migration Paths
-
-Keychain behavior differs between Simulator and real devices:
-
-| Aspect                        | Simulator                | Real device                            |
-| ----------------------------- | ------------------------ | -------------------------------------- |
-| Data Protection enforcement   | Not enforced             | Fully enforced (hardware)              |
-| Keychain entitlements         | Loosely enforced         | Strictly enforced                      |
-| `errSecInteractionNotAllowed` | Rarely triggered         | Triggered when locked                  |
-| Lock state testing            | Cannot meaningfully test | Essential for accessibility validation |
-
-Use **protocol-based abstraction** for unit tests (runs in CI on simulators) and real-device integration tests for accessibility-class validation:
-
-```swift
-// ✅ Protocol-based keychain abstraction for testable migrations
-protocol MigrationKeychainProtocol: Actor {
-    func save(_ data: Data, service: String, account: String,
-              accessible: CFString) throws
-    func read(service: String, account: String) throws -> Data
-    func delete(service: String, account: String) throws
-    func deleteAll()
-}
-
-// In-memory mock for unit tests
-actor MockMigrationKeychain: MigrationKeychainProtocol {
-    var store: [String: [String: Data]] = [:]
-    var simulatedError: KeychainError?
-
-    func save(_ data: Data, service: String, account: String,
-              accessible: CFString) throws {
-        if let error = simulatedError { throw error }
-        store[service, default: [:]][account] = data
+    init(item: OwnedKeychainItem) {
+        self.item = item
     }
 
-    func read(service: String, account: String) throws -> Data {
-        if let error = simulatedError { throw error }
-        guard let data = store[service]?[account] else {
-            throw KeychainError.itemNotFound
+    func read() throws -> Data? {
+        var query = item.identityQuery
+        query[kSecReturnData] = true
+        query[kSecMatchLimit] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw CredentialError.status(status) }
+        guard let data = result as? Data, !data.isEmpty else {
+            throw CredentialError.malformedValue
         }
         return data
     }
 
-    func delete(service: String, account: String) throws {
-        store[service]?[account] = nil
+    func signOutLocally() throws {
+        let status = SecItemDelete(item.identityQuery as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw CredentialError.status(status)
+        }
     }
-
-    func deleteAll() { store.removeAll() }
 }
 ```
+
+The actor keeps blocking calls off the main actor. For explicit local sign-out,
+stop session use and pending refreshes first. Serialize deletion with credential
+writes. A missing item already satisfies the delete. Defer a blocked delete
+and keep the account signed out while it is pending. Surface other failures.
+Never let a delayed delete remove a replacement session. For server rejection,
+confirm the rejected token still belongs to the current session before cleanup.
+
+## Retryable migration
+
+Keychain and preferences have no shared transaction. Stop concurrent writers,
+including extensions, while migrating. First confirm access to the source.
+Use a source adapter that throws on a failed read or decode and returns `nil`
+only for known absence. If the store cannot distinguish the two, defer or
+require sign-in before making a destructive decision.
 
 ```swift
-// ✅ Example: verify atomic behavior — legacy data preserved on failure
-@Test func migrationPreservesLegacyDataOnKeychainFailure() async {
-    let mock = MockMigrationKeychain()
-    mock.simulatedError = .unexpectedStatus(-25308) // Simulate locked device
+nonisolated func migrateToken(
+    readLegacy: () throws -> Data?,
+    addDestination: (Data) throws -> OSStatus,
+    readDestination: () throws -> Data?,
+    removeLegacy: () throws -> Void
+) throws {
+    guard let original = try readLegacy() else { return }
+    guard !original.isEmpty else { throw CredentialError.malformedValue }
+    let status = try addDestination(original)
+    guard status == errSecSuccess || status == errSecDuplicateItem else {
+        throw CredentialError.status(status)
+    }
+    guard try readDestination() == original else {
+        throw CredentialError.conflictingValue
+    }
+    try removeLegacy()
+}
 
-    let defaults = UserDefaults(suiteName: "test")!
-    defaults.set("secret-token", forKey: "authToken")
-
-    let migrator = AtomicMigrator(keychain: mock)
-    let results = await migrator.migrateUserDefaultsKeys(
-        ["authToken"], service: "com.myapp"
-    )
-
-    #expect(results.contains(where: { !$0.succeeded }))
-    #expect(defaults.string(forKey: "authToken") == "secret-token") // Still intact
+extension LocalCredentialStore {
+    func migrate(
+        readLegacy: @Sendable () throws -> Data?,
+        removeLegacy: @Sendable () throws -> Void
+    ) throws {
+        try migrateToken(
+            readLegacy: readLegacy,
+            addDestination: { data in
+                var query = item.identityQuery
+                query[kSecValueData] = data
+                query[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+                return SecItemAdd(query as CFDictionary, nil)
+            },
+            readDestination: read,
+            removeLegacy: removeLegacy
+        )
+    }
 }
 ```
 
-Always clean up keychain items in `setUp()`/`tearDown()` — items persist between test runs on the same simulator. For integration tests hitting real keychain, create a Test Host app target with the Keychain capability enabled.
+Use a new versioned account dedicated to this migration with a known access
+policy. If the destination may come from another writer or policy, verify
+its protection attributes too. A duplicate can be a previous interrupted
+copy. If the bytes differ, preserve both and reconcile with the server or
+require reauthentication. Never overwrite a newer credential from a stale
+legacy copy.
 
----
+Remove only the verified key with `removeObject(forKey:)` or the specific
+legacy file. Confirm removal when the source supports it. Preserve unrelated
+preferences and report cleanup failures. A crash after a write can leave
+both copies, so repeat the verification on retry. Removing a preference
+does not guarantee physical erasure or remove old backups. Rotate any token
+that may have been exposed.
 
-## Handling Very Old Versions and Collapse Strategy
+Keep `kSecAttrAccessible` out of lookup and delete queries. A protection
+filter can hide an existing item and turn the next add into a duplicate.
+Only choose `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` if background
+access after first unlock is required.
 
-The App Store always delivers the latest binary — a user jumping from v1.0 to v3.0 never installs v2.0. Your v3.0 binary must contain migration logic for every historical schema version.
+## Schema changes and app transfers
 
-Pragmatically, after sufficient time (when analytics show <1% of users on legacy versions), **collapse old migrations into a single mega-migration** from v0 to current, reducing code maintenance. For users on versions so old that the legacy format is unknown or corrupted, the migration should **fail gracefully** and prompt a fresh login rather than crashing.
+- Store the schema version under a distinct, app-owned identity. Only
+  `errSecItemNotFound` on that lookup starts at version zero. Reject
+  malformed or unknown future versions. On lock or failure leave the
+  version and source intact for retry.
+- Run required steps in order for every supported upgrade path. Advance
+  the version only when each required item is verified and its cleanup
+  succeeds. If recording the version fails, retry idempotently. Keep the
+  schema version separate from the sign-in marker.
+- Keep service and account names stable. If they must change, migrate
+  using the old and new identities. For a rollback window, retain only
+  what the rollback actually needs and set an explicit removal deadline.
+  Avoid retaining plaintext as a rollback mechanism.
+- On an app transfer, compare signed access groups in both builds. For
+  [apps using Keychain Sharing](keychain-sharing.md#app-transfers-between-teams),
+  plan for sign-in again after the update. Never export credentials into
+  shared containers or sandbox files.
 
----
+## Testing recovery
 
-## Secure Deletion: Trust Cryptographic Erasure
+Run the [migration and startup tests](testing-security-code.md#advanced-patterns)
+with synthetic tokens. Simulate a lock during read-back, interrupted cleanup,
+a duplicate with different bytes, a server timeout and an account switch.
+Check that failed migrations preserve the source and the old schema version.
+Verify the signed entitlement and real lock behavior separately on a device
+using dedicated test items.
 
-Do **not** attempt to manually overwrite files with zeros or random bytes before deletion — NAND flash wear-leveling makes this ineffective and wastes write cycles. iOS handles secure deletion through cryptographic erasure: every file has a per-file AES-256 key, and when the file is deleted via standard APIs (`FileManager.removeItem`, `UserDefaults.removeObject`), iOS destroys the per-file key through Effaceable Storage, rendering the physical bits permanently unrecoverable.
+## References
 
-Standard deletion APIs are sufficient. The residual risk is unencrypted backups created _before_ migration — encourage users to use encrypted backups, and delete legacy data promptly after verified migration.
-
----
-
-## Conclusion
-
-The core insight of safe keychain migration: **deletion is the irreversible step, not the write**. Every pattern in this file follows from that principle — verify before deleting, defer when uncertain, and treat keychain persistence across reinstalls as a feature to plan for rather than a bug to fight. The five most impactful decisions are: using `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` for background-safe encrypted storage, implementing first-launch cleanup before SDK initialization, storing schema versions in keychain rather than UserDefaults, gating all migration behind `isProtectedDataAvailable`, and never changing `kSecAttrService` after shipping.
-
----
-
-## Summary Checklist
-
-1. **First-launch cleanup runs before any SDK initialization** — uses UserDefaults flag to detect reinstall, wipes stale keychain items, includes `kSecAttrSynchronizableAny` to catch iCloud-synced items
-2. **Migration is atomic: read → write → verify → delete** — legacy data is never deleted until keychain write is confirmed by read-back; failed keys remain intact for retry
-3. **Schema version stored in keychain, not UserDefaults** — survives app reinstall; version only advances after all migration steps succeed
-4. **Protected data availability checked before any migration** — guards against iOS 15+ pre-warming and locked-device scenarios; defers via `protectedDataDidBecomeAvailableNotification`
-5. **`errSecInteractionNotAllowed` (-25308) is never treated as "item missing"** — distinguishes locked-device failures from genuine absence; never deletes on read failure without checking status code
-6. **`kSecAttrService` and `kSecAttrAccount` are immutable after shipping** — changing either orphans existing items; `SecItemUpdate` cannot modify primary keys; use full rekey migration if change is unavoidable
-7. **`kSecAttrAccessible` is never included in search queries** — causes phantom "not-found then duplicate" mismatches; set only during add or in update dictionary
-8. **Default accessibility is `AfterFirstUnlockThisDeviceOnly`** — background-safe, not synced, not backed up; matches Apple's own credential storage patterns
-9. **Deferred legacy cleanup with rollback window** — keep legacy data for 30 days post-migration as safety net; timestamp stored in keychain
-10. **Team ID changes sever all keychain access** — must release bridge update under old Team ID before app transfer; no recovery possible after transfer without bridge
-11. **Migration tested via protocol-based abstraction** — mock keychain in unit tests; real-device integration tests for accessibility class validation; clean up items in setUp/tearDown
+- [`SecItemDelete(_:)`](https://sosumi.ai/documentation/security/secitemdelete(_:)) — query matching, deletion scope, and blocking-thread guidance
+- [`SecItemUpdate(_:_:)`](https://sosumi.ai/documentation/security/secitemupdate(_:_:)) — search query, update attributes, and blocking-thread guidance
+- [`kSecAttrAccessGroup`](https://sosumi.ai/documentation/security/ksecattraccessgroup) — access-group defaults and scoping searches or deletes to one group
+- [`kSecAttrSynchronizable`](https://sosumi.ai/documentation/security/ksecattrsynchronizable) — `kCFBooleanFalse` local scope and cross-device deletion caveat
+- [`Updating and deleting keychain items`](https://sosumi.ai/documentation/security/updating-and-deleting-keychain-items) — status checking for `errSecSuccess` and `errSecItemNotFound`
+- [`Restricting keychain item accessibility`](https://sosumi.ai/documentation/security/restricting-keychain-item-accessibility) — `ThisDeviceOnly` backup restore rules and accessibility tiers
+- [`errSecInteractionNotAllowed`](https://sosumi.ai/documentation/security/errsecinteractionnotallowed) — locked or unavailable Security Server interaction status
+- [`errSecItemNotFound`](https://sosumi.ai/documentation/security/errsecitemnotfound) — genuine item absence status
+- [`isProtectedDataAvailable`](https://sosumi.ai/documentation/uikit/uiapplication/isprotecteddataavailable) — `nonisolated` file data protection hint for `.complete` and `.completeUnlessOpen` files
+- [`protectedDataDidBecomeAvailableNotification`](https://sosumi.ai/documentation/uikit/uiapplication/protecteddatadidbecomeavailablenotification) — notification for retrying protected-data access

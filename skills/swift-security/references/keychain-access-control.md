@@ -20,10 +20,10 @@ Sources: Apple Platform Security Guide (2024–2026 editions), Apple Keychain Se
   - [Composing Constraints](#composing-constraints)
 - [The Cardinal Rule: Never Set Both Attributes](#the-cardinal-rule-never-set-both-attributes)
 - [Decision Matrix: Choosing the Right Accessibility Level](#decision-matrix-choosing-the-right-accessibility-level)
-  - [`WhenPasscodeSetThisDeviceOnly` — Data that should self-destruct](#whenpasscodesetthisdeviceonly-data-that-should-self-destruct)
-  - [`WhenUnlockedThisDeviceOnly` — Standard device-bound credentials](#whenunlockedthisdeviceonly-standard-device-bound-credentials)
-  - [`AfterFirstUnlockThisDeviceOnly` — Background operations (most common for services)](#afterfirstunlockthisdeviceonly-background-operations-most-common-for-services)
-  - [`AfterFirstUnlock` — Background + backup migration](#afterfirstunlock-background-backup-migration)
+  - [`WhenPasscodeSetThisDeviceOnly` — Data that should self-destruct](#whenpasscodesetthisdeviceonly--data-that-should-self-destruct)
+  - [`WhenUnlockedThisDeviceOnly` — Standard device-bound credentials](#whenunlockedthisdeviceonly--standard-device-bound-credentials)
+  - [`AfterFirstUnlockThisDeviceOnly` — Background operations (most common for services)](#afterfirstunlockthisdeviceonly--background-operations-most-common-for-services)
+  - [`AfterFirstUnlock` — Background + backup migration](#afterfirstunlock--background--backup-migration)
   - [Dual-Item Strategy for Mixed Contexts](#dual-item-strategy-for-mixed-contexts)
 - [Common AI-Generated Mistakes](#common-ai-generated-mistakes)
   - [Mistake 1: Omitting `kSecAttrAccessible` (inheriting the wrong default)](#mistake-1-omitting-ksecattraccessible-inheriting-the-wrong-default)
@@ -32,7 +32,7 @@ Sources: Apple Platform Security Guide (2024–2026 editions), Apple Keychain Se
   - [Mistake 4: Biometric flags on background-accessible protection levels](#mistake-4-biometric-flags-on-background-accessible-protection-levels)
   - [Mistake 5: Conflicting flags without logical operator](#mistake-5-conflicting-flags-without-logical-operator)
 - [Code Patterns](#code-patterns)
-  - [Biometric protection with highest security](#biometric-protection-with-highest-security)
+  - [Biometrics with passcode fallback](#biometrics-with-passcode-fallback)
   - [Background-accessible token (push notifications, VPN, widgets)](#background-accessible-token-push-notifications-vpn-widgets)
   - [Accessing a `WhenUnlocked` item from a background extension](#accessing-a-whenunlocked-item-from-a-background-extension)
 - [macOS: `kSecUseDataProtectionKeychain`](#macos-ksecusedataprotectionkeychain)
@@ -310,10 +310,15 @@ let access = SecAccessControlCreateWithFlags(
 
 ✅ The first two examples are correct patterns for foreground and background access. The third example is intentionally incorrect.
 
-### Biometric protection with highest security
+### Biometrics with passcode fallback
 
 ```swift
-func saveBiometricProtectedItem(data: Data, account: String, service: String) throws {
+nonisolated func addBiometricProtectedItem(
+    data: Data,
+    account: String,
+    service: String,
+    accessGroup: String? = nil
+) throws {
     var error: Unmanaged<CFError>?
     guard let accessControl = SecAccessControlCreateWithFlags(
         nil,
@@ -321,42 +326,45 @@ func saveBiometricProtectedItem(data: Data, account: String, service: String) th
         [.biometryCurrentSet, .or, .devicePasscode],
         &error
     ) else {
-        throw KeychainError.accessControlCreationFailed(error?.takeRetainedValue())
+        throw KeychainError.accessControlCreationFailed(error?.takeRetainedValue() as Error?)
     }
 
-    let query: [String: Any] = [
+    var query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrAccount as String: account,
         kSecAttrService as String: service,
+        kSecAttrSynchronizable as String: false,
         kSecAttrAccessControl as String: accessControl,
         kSecValueData as String: data
     ]
+    if let accessGroup {
+        query[kSecAttrAccessGroup as String] = accessGroup
+    }
 
     let status = SecItemAdd(query as CFDictionary, nil)
     switch status {
-    case errSecSuccess: return
+    case errSecSuccess:
+        return
     case errSecDuplicateItem:
-        // Must delete + re-add: SecItemUpdate cannot change SecAccessControl
-        let searchQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: account,
-            kSecAttrService as String: service
-        ]
-        let deleteStatus = SecItemDelete(searchQuery as CFDictionary)
-        guard deleteStatus == errSecSuccess else {
-            throw KeychainError.fromStatus(deleteStatus)
-        }
-        let readdStatus = SecItemAdd(query as CFDictionary, nil)
-        guard readdStatus == errSecSuccess else {
-            throw KeychainError.fromStatus(readdStatus)
-        }
+        throw KeychainError.duplicateItem
     default:
         throw KeychainError.fromStatus(status)
     }
 }
 ```
 
-> **Important:** `SecItemUpdate` **cannot** change a `SecAccessControl` attribute on an existing item. To change access control, you must delete and re-add. Both sources confirm this.
+This example accepts either current biometrics or the device passcode.
+Use `.biometryCurrentSet` alone when a passcode fallback would violate the
+policy. Supply the exact access group if more than one is available.
+Run the blocking add off the main actor. A duplicate is a conflict.
+For a known item under the same policy, update just `kSecValueData` with
+[`SecItemUpdate(_:_:)`](https://sosumi.ai/documentation/security/secitemupdate(_:_:)).
+
+For a new [access policy](https://sosumi.ai/documentation/security/ksecattraccesscontrol),
+use a [versioned account](credential-storage-patterns.md#versioned-keychain-items-for-migration).
+Verify the new value under the new policy before deleting the old account.
+Retry interrupted cleanup after verifying the destination again.
+Defer `errSecInteractionNotAllowed` and preserve both items.
 
 ### Background-accessible token (push notifications, VPN, widgets)
 
@@ -538,6 +546,6 @@ All data protection testing **must** use physical devices with passcodes enabled
 6. **Set `kSecUseDataProtectionKeychain: true`** on all macOS keychain queries to target the modern Data Protection keychain
 7. **Implement re-authentication flows** for `ThisDeviceOnly` items that will be absent after device migration or backup restore
 8. **Check `isProtectedDataAvailable`** before keychain access in app launch paths — iOS 15+ pre-warming can start your process before first unlock
-9. **Delete and re-add** (not update) when changing `SecAccessControl` on an existing item — `SecItemUpdate` cannot modify access control attributes
+9. **Migrate `SecAccessControl` policies with versioned accounts** — store the new policy under a distinct `kSecAttrAccount`, verify read-back, handle duplicate conflicts and interrupted migrations, and remove the old account only after verification succeeds
 10. **Test on physical devices** across lock/unlock, reboot, passcode removal, and biometric enrollment change scenarios — the Simulator does not enforce data protection
 11. **Block deprecated `kSecAttrAccessibleAlways` constants** in CI/CD linting and migrate existing items to `AfterFirstUnlock` on next foreground authentication

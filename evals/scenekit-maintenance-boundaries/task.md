@@ -18,16 +18,19 @@ node.physicsBody = SCNPhysicsBody(
 The same change list also proposes rewriting gameplay scoring with GameKit
 while touching the 3D scene graph.
 
-Audit the snippets and proposal. Explain what should change and where related
-work should be handed off.
+Audit the snippets and proposal. Address what should change, which real
+`SCNScene.Attribute` metadata keys exist, whether the
+`SCNPhysicsShape(geometry:)` spelling is accepted in Swift, what resulting shape
+it produces, whether that setup suits a dynamic body, and where related work
+should be handed off.
 
 ## Output Specification
 
-Create a file named `scenekit-maintenance-audit.md` containing:
+Create a file named `scenekit-maintenance-audit.md` with the items below.
 
-- corrections for the scene attribute/unit handling;
-- a corrected physics-shape snippet;
-- a short note on GameKit scope and handoff;
-- any SceneKit maintenance caveats needed for the review.
+- Corrections for the scene attribute and unit handling, plus the real `SCNScene.Attribute` metadata keys.
+- An assessment of the `SCNPhysicsShape(geometry:)` spelling, the resulting collision shape, dynamic body suitability, and a recommended physics-shape snippet.
+- A short note on GameKit scope and handoff.
+- Any SceneKit maintenance caveats needed for the review.
 
 Do not create a full game architecture document.

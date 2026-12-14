@@ -1,6 +1,6 @@
 ---
 name: app-store-optimization
-description: "Optimize App Store product pages for search visibility and conversion. Use for App Store Optimization (ASO), keyword research, app name/subtitle/keyword-field strategy, conversion-focused descriptions and promotional text, screenshot captions and ordering, Custom Product Pages with assigned search keywords, In-App Events, Product Page Optimization tests, localized metadata, ratings/review strategy, and in-app review prompt timing with RequestReviewAction or AppStore.requestReview. Also use when routing ASO vs App Store review, privacy/ATT, or StoreKit implementation boundaries."
+description: "Optimize App Store product pages for search visibility and conversion. Use when conducting keyword research, refining app names, subtitles, descriptions, or screenshot sequences, setting up Custom Product Pages, In-App Events, or Product Page Optimization tests, localizing metadata, or timing RequestReviewAction review prompts. Use app-store-review for submission compliance."
 ---
 
 # App Store Optimization (ASO)

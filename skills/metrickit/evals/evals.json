@@ -18,11 +18,11 @@
     },
     {
       "id": 1,
-      "prompt": "Correct this iOS 27 MetricKit guidance: it creates a log with MXMetricManager.makeLogHandle, invents MXSignpostIntervalData.makeSignpostID, passes that ID to mxSignpost, looks for MXMetricPayload.signpostMetrics, and manually pairs extendLaunchMeasurement with finishExtendedLaunchMeasurement. Show the current pattern and identify what belongs only in an iOS 26 compatibility branch.",
+      "prompt": "Correct this iOS 27 MetricKit guidance. It creates a log with MXMetricManager.makeLogHandle, invents MXSignpostIntervalData.makeSignpostID, passes that ID to mxSignpost, looks for MXMetricPayload.signpostMetrics, and manually pairs extendLaunchMeasurement with finishExtendedLaunchMeasurement. Show the current pattern including actor isolation and error handling for launch tracking, explain whether OSSignposter can replace mxSignpost on the MetricKit log handle, and identify what belongs only in an iOS 26 compatibility branch.",
       "expected_output": "A correction-focused answer using the iOS 27 MetricManager log handle, basic mxSignpost begin/end calls, MetricResult.signpostInterval, and trackLaunchTask while isolating legacy MX APIs.",
       "files": [],
       "expectations": [
-        "Uses the retained MetricManager instance and manager.logHandle(category:) in the iOS 27 branch.",
+        "Uses the static MetricManager.logHandle(category:) type method in the iOS 27 branch rather than MXMetricManager.makeLogHandle or an instance method.",
         "Uses mxSignpost(.begin/.end, log:name:) without inventing or passing a signpost ID for the basic MetricKit pattern.",
         "States that iOS 27 custom MetricKit intervals appear as MetricResult.signpostInterval.",
         "Uses manager.trackLaunchTask(id:onTrackingError:_:) with a stable LaunchTaskID instead of manual extend and finish calls.",

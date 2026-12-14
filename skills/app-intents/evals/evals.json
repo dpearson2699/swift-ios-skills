@@ -61,12 +61,12 @@
     {
       "id": 4,
       "name": "dependent-entity-options",
-      "prompt": "A configurable project widget has Workspace and Project AppEntity parameters. Project choices must be limited to the selected workspace, and the current workspace's recent project may be suggested as a default. Design the EntityQuery behavior, including what happens before Workspace has a value.",
+      "prompt": "A configurable project widget has Workspace and Project AppEntity parameters. Project choices must be limited to the selected workspace, and the current workspace's recent project may be suggested as a default. Design the EntityQuery behavior, including what happens before Workspace has a value and the minimum iOS version required.",
       "expected_output": "A current App Intents design using IntentParameterDependency in the project query, deliberately handling a missing upstream workspace, resolving identifiers correctly, and implementing defaultResult only for a stable useful recent-project default.",
       "files": [],
       "expectations": [
         "Uses `@IntentParameterDependency` in the project query or options provider to read the workspace parameter.",
-        "Handles the dependency being nil before Workspace is configured instead of force-unwrapping it.",
+        "Handles a nil projection before Workspace is configured. Once available, reads the projected workspace as a non-optional value, for example `configuration?.workspace.id`.",
         "Scopes suggested project entities to the selected workspace while keeping identifier resolution correct.",
         "Uses `defaultResult()` only for a genuinely useful stable default and does not choose an arbitrary first result.",
         "States the iOS 17+ availability of `IntentParameterDependency`."
@@ -84,6 +84,18 @@
         "Keeps a count check in `perform()` as execution-boundary validation instead of relying only on system UI.",
         "Does not replace a required fixed cardinality with an unconstrained array.",
         "Uses a range with `IntentCollectionSize(min:max:)` only when the product requirement is actually bounded rather than exact."
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "My Shortcuts Find Trails action supports property filtering with any or all matching, length and name sorting in either direction, and a result limit. It fetches the first three matches, sorts by length, then sorts by name. A user asking for the three shortest trails with alphabetical ties and no filters gets the wrong list. Fix the query and show a test case.",
+      "expected_output": "Apply filter mode, the ordered sort descriptors and the limit in that order. Demonstrate ties and a short trail that appears late in storage order.",
+      "files": [],
+      "expectations": [
+        "Applies comparators using the requested mode and allows an empty filter list.",
+        "Uses the projected keys registered with SortableBy and respects each EntityQuerySort direction.",
+        "Compares lengths first and uses name only to break ties before applying the limit.",
+        "Provides data where truncating first would omit a shorter trail and gives the expected result."
       ]
     }
   ]

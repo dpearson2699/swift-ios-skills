@@ -27,10 +27,10 @@ transfer in a separate process and wakes the app on completion.
 
 ### Why Background Sessions
 
-- Downloads/uploads survive app suspension, system termination, and device restarts.
-- The system handles retries for network failures automatically.
-- Required for any transfer the user expects to complete even if they
-  switch away from the app (e.g., file sync, media downloads).
+- Use them for long-running file transfers that should continue when the
+  user leaves the app.
+- Persist task metadata. Handle network errors, duplicate destinations
+  and unavailable storage when the system delivers results.
 
 If the user force-quits the app from the multitasking screen, iOS cancels the
 background transfers and does not relaunch the app until the user opens it
@@ -38,36 +38,56 @@ again.
 
 ### Configuration
 
+Isolate the manager to `@MainActor` so its lazy `URLSession` and stored system completion handler stay concurrency-safe while `nonisolated` delegate callbacks handle transfers and hand updates back to the main actor. Use a unique session identifier scoped to your bundle ID so the system reconnects pending background events after relaunch.
+
 ```swift
-@available(iOS 15.0, *)
-final class BackgroundDownloadManager: NSObject, Sendable {
+@MainActor
+final class BackgroundDownloadManager: NSObject {
     static let shared = BackgroundDownloadManager()
 
-    /// Use a unique identifier tied to your app's bundle ID.
-    /// The system uses this to reconnect to the session after relaunch.
-    private let sessionID = "com.example.app.background-downloads"
+    nonisolated let sessionID = "com.example.app.background-downloads"
+    let downloadTracker = DownloadTracker()
 
-    /// Lazy-initialized background session. Must use a delegate, not async/await,
-    /// because the system delivers events through the delegate after app relaunch.
     lazy var session: URLSession = {
         let config = URLSessionConfiguration.background(
             withIdentifier: sessionID
         )
-        config.isDiscretionary = false          // Start immediately (true = system-scheduled)
-        config.sessionSendsLaunchEvents = true  // Wake app on completion
+        config.isDiscretionary = false
+        config.sessionSendsLaunchEvents = true
         config.allowsExpensiveNetworkAccess = true
-        config.allowsConstrainedNetworkAccess = false  // Respect Low Data Mode
-        config.timeoutIntervalForResource = 24 * 60 * 60  // 24 hours
+        config.allowsConstrainedNetworkAccess = false
+        config.timeoutIntervalForResource = 24 * 60 * 60
 
         return URLSession(
             configuration: config,
             delegate: self,
-            delegateQueue: nil  // Use a system-managed serial queue
+            delegateQueue: nil
         )
     }()
 
-    /// Store completionHandler from AppDelegate for system callback
-    nonisolated(unsafe) var backgroundCompletionHandler: (() -> Void)?
+    private var backgroundCompletionHandlers: [() -> Void] = []
+
+    private override init() {
+        super.init()
+    }
+
+    func handleBackgroundSessionEvents(
+        identifier: String,
+        completionHandler: @escaping () -> Void
+    ) -> Bool {
+        guard identifier == sessionID else {
+            return false
+        }
+        backgroundCompletionHandlers.append(completionHandler)
+        _ = session
+        return true
+    }
+
+    func finishBackgroundEvents() {
+        let handlers = backgroundCompletionHandlers
+        backgroundCompletionHandlers.removeAll()
+        for handler in handlers { handler() }
+    }
 }
 ```
 
@@ -75,10 +95,10 @@ final class BackgroundDownloadManager: NSObject, Sendable {
 
 | Property | Effect |
 |---|---|
-| `isDiscretionary` | `true` = system schedules for optimal battery/network. Use for non-urgent sync. `false` = start immediately. |
+| `isDiscretionary` | Allow the system to defer nonurgent transfers for better power and network conditions. A start time is never guaranteed. |
 | `sessionSendsLaunchEvents` | Relaunches the app when transfers complete. Required for completion handling. |
 | `allowsConstrainedNetworkAccess` | `false` = honor Low Data Mode. Good for optional downloads. |
-| `allowsExpensiveNetworkAccess` | `false` = Wi-Fi only. Use for large transfers. |
+| `allowsExpensiveNetworkAccess` | Set to `false` to avoid expensive networks, including cellular and some personal hotspots. |
 | `timeoutIntervalForResource` | Maximum time for the entire transfer. Default is 7 days. |
 
 ---
@@ -91,17 +111,23 @@ you must use the delegate pattern.
 
 ```swift
 extension BackgroundDownloadManager {
-    func startDownload(from url: URL) -> URLSessionDownloadTask {
+    func startDownload(
+        from url: URL,
+        earliestBeginDate: Date? = nil,
+        expectedBytes: Int64 = 50 * 1024 * 1024
+    ) -> URLSessionDownloadTask {
+        downloadTracker.downloads[url] = .init()
         let task = session.downloadTask(with: url)
-        task.earliestBeginDate = Date()  // Start now
+        task.earliestBeginDate = earliestBeginDate
         task.countOfBytesClientExpectsToSend = 0
-        task.countOfBytesClientExpectsToReceive = 50 * 1024 * 1024  // Estimated size
+        task.countOfBytesClientExpectsToReceive = expectedBytes
         task.resume()
         return task
     }
 
-    func startDownload(from url: URL, resumeData: Data) -> URLSessionDownloadTask {
+    func resumeDownload(with resumeData: Data) -> URLSessionDownloadTask {
         let task = session.downloadTask(withResumeData: resumeData)
+        if let url = task.originalRequest?.url { downloadTracker.downloads[url] = .init() }
         task.resume()
         return task
     }
@@ -110,6 +136,8 @@ extension BackgroundDownloadManager {
 
 ### Download Delegate
 
+Check the HTTP response and move the temporary file before the delegate returns. Stage the replacement on the destination volume to protect an existing file. This example assumes one active transfer per URL and unique trusted filenames. For other sources, persist an app-selected destination per task.
+
 ```swift
 extension BackgroundDownloadManager: URLSessionDownloadDelegate {
     nonisolated func urlSession(
@@ -117,25 +145,49 @@ extension BackgroundDownloadManager: URLSessionDownloadDelegate {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        // CRITICAL: Move or open the file before this method returns.
-        // The temporary file is only available until the delegate returns.
-        let destinationDir = FileManager.default.urls(
-            for: .documentDirectory,
-            in: .userDomainMask
-        ).first!
-
-        let filename = downloadTask.originalRequest?.url?.lastPathComponent ?? UUID().uuidString
-        let destination = destinationDir.appendingPathComponent(filename)
-
+        let sourceURL = downloadTask.originalRequest?.url
+        let fileManager = FileManager.default
         do {
-            // Remove existing file if present
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
+            let destinationDir = try fileManager.url(
+                for: .documentDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            )
+            guard let response = downloadTask.response as? HTTPURLResponse,
+                  (200..<300).contains(response.statusCode) else {
+                throw URLError(.badServerResponse)
             }
-            try FileManager.default.moveItem(at: location, to: destination)
-            // Notify the app (post notification, update state, etc.)
+            let rawName = sourceURL?.lastPathComponent
+            let filename = if let rawName, !rawName.isEmpty, !rawName.contains("/"), rawName != ".", rawName != ".." {
+                rawName
+            } else {
+                UUID().uuidString
+            }
+            let destination = destinationDir.appendingPathComponent(filename)
+            let stagingDir = try fileManager.url(
+                for: .itemReplacementDirectory,
+                in: .userDomainMask,
+                appropriateFor: destinationDir,
+                create: true
+            )
+            defer { try? fileManager.removeItem(at: stagingDir) }
+
+            let stagedURL = stagingDir.appendingPathComponent(filename)
+            try fileManager.moveItem(at: location, to: stagedURL)
+            _ = try fileManager.replaceItemAt(destination, withItemAt: stagedURL)
+
+            if let sourceURL {
+                DispatchQueue.main.async { [self] in
+                    downloadTracker.markCompleted(for: sourceURL)
+                }
+            }
         } catch {
-            // Handle file move failure
+            if let sourceURL {
+                DispatchQueue.main.async { [self] in
+                    downloadTracker.markFailed(for: sourceURL)
+                }
+            }
         }
     }
 
@@ -146,9 +198,14 @@ extension BackgroundDownloadManager: URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        guard totalBytesExpectedToWrite > 0 else { return }
+        guard
+            totalBytesExpectedToWrite > 0,
+            let sourceURL = downloadTask.originalRequest?.url
+        else {
+            return
+        }
         let progress = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
-        // Update progress UI (dispatch to main if needed)
+        reportProgress(for: sourceURL, fraction: progress)
     }
 
     nonisolated func urlSession(
@@ -156,22 +213,23 @@ extension BackgroundDownloadManager: URLSessionDownloadDelegate {
         task: URLSessionTask,
         didCompleteWithError error: (any Error)?
     ) {
-        guard let error else { return }  // Success handled in didFinishDownloadingTo
+        guard let error else { return }
 
-        // Check for resume data on failure
         let nsError = error as NSError
         if let resumeData = nsError.userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
-            // Store resumeData for retry
             saveResumeData(resumeData, for: task)
+        }
+        if let sourceURL = task.originalRequest?.url {
+            DispatchQueue.main.async { [self] in
+                downloadTracker.markFailed(for: sourceURL)
+            }
         }
     }
 
-    private func saveResumeData(_ data: Data, for task: URLSessionTask) {
-        // Persist resume data to disk for later retry
-        let key = task.originalRequest?.url?.absoluteString ?? ""
+    nonisolated private func saveResumeData(_ data: Data, for task: URLSessionTask) {
         let path = FileManager.default.temporaryDirectory
-            .appendingPathComponent("resume-\(key.hashValue)")
-        try? data.write(to: path)
+            .appendingPathComponent("resume-\(task.taskIdentifier).data")
+        try? data.write(to: path, options: .atomic)
     }
 }
 ```
@@ -187,20 +245,22 @@ processing all events.
 
 ### UIKit App Delegate
 
+Store the system completion handler before accessing `session` for the matching identifier so reconnected delegate callbacks find it ready, then call and clear it on the main actor after `URLSession` finishes delivering background events.
+
 ```swift
-class AppDelegate: UIResponder, UIApplicationDelegate {
+final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(
         _ application: UIApplication,
         handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {
-        // Store the completion handler. The BackgroundDownloadManager will
-        // call it after processing all pending events.
-        BackgroundDownloadManager.shared.backgroundCompletionHandler = completionHandler
-
-        // Accessing .session triggers lazy initialization, which reconnects
-        // to the background session and starts delivering delegate events.
-        _ = BackgroundDownloadManager.shared.session
+        let handled = BackgroundDownloadManager.shared.handleBackgroundSessionEvents(
+            identifier: identifier,
+            completionHandler: completionHandler
+        )
+        if !handled {
+            completionHandler()
+        }
     }
 }
 ```
@@ -212,11 +272,9 @@ extension BackgroundDownloadManager: URLSessionDelegate {
     nonisolated func urlSessionDidFinishEvents(
         forBackgroundURLSession session: URLSession
     ) {
-        // Called after ALL pending delegate events have been delivered.
-        // Call the stored completion handler on the main thread.
-        Task { @MainActor in
-            backgroundCompletionHandler?()
-            backgroundCompletionHandler = nil
+        guard session.configuration.identifier == sessionID else { return }
+        DispatchQueue.main.async { [self] in
+            finishBackgroundEvents()
         }
     }
 }
@@ -280,9 +338,14 @@ extension BackgroundDownloadManager {
         totalBytesSent: Int64,
         totalBytesExpectedToSend: Int64
     ) {
-        guard totalBytesExpectedToSend > 0 else { return }
+        guard
+            totalBytesExpectedToSend > 0,
+            let targetURL = task.originalRequest?.url
+        else {
+            return
+        }
         let progress = Double(totalBytesSent) / Double(totalBytesExpectedToSend)
-        // Update progress UI
+        reportProgress(for: targetURL, fraction: progress)
     }
 }
 ```
@@ -341,56 +404,152 @@ final class WebSocketConnection: Sendable {
 
 ### WebSocket with Structured Concurrency
 
-The key pattern: run a receive loop as an async task that yields
-messages through an `AsyncStream`. This integrates naturally with
-structured concurrency.
+Use a dedicated foreground session for one consumer. A call to `resume()`
+starts the task. Only [the handshake callback](https://sosumi.ai/documentation/foundation/urlsessionwebsocketdelegate/urlsession(_:websockettask:didopenwithprotocol:))
+confirms the connection. Foundation can queue reads and writes before
+that point. Drive any keepalive from a caller-owned task and disconnect
+on timeout.
+
+The stream owns the receive loop. Finishing or canceling it invalidates
+only that session. The connection ID protects a replacement from late
+teardown. This chat example assumes a low message rate and an active
+reader. For sustained traffic, bound buffering and define an explicit
+overflow or resynchronization policy.
 
 ```swift
-@available(iOS 15.0, *)
+import Foundation
+
 actor WebSocketManager {
-    private var task: URLSessionWebSocketTask?
-    private var receiveTask: Task<Void, Never>?
-    private let session: URLSession
-    private let url: URL
+    enum ConnectionError: Error, Sendable {
+        case notConnected
+    }
 
     enum Event: Sendable {
         case connected
         case text(String)
         case data(Data)
         case disconnected(URLSessionWebSocketTask.CloseCode, Data?)
-        case error(Error)
+        case error(any Error)
     }
 
-    init(url: URL, session: URLSession = .shared) {
+    private struct ActiveConnection {
+        let id: UInt64
+        let task: URLSessionWebSocketTask
+        let continuation: AsyncStream<Event>.Continuation
+    }
+
+    private nonisolated final class HandshakeDelegate: NSObject, URLSessionWebSocketDelegate, Sendable {
+        private let onOpen: @Sendable () -> Void
+
+        init(onOpen: @escaping @Sendable () -> Void) {
+            self.onOpen = onOpen
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            webSocketTask: URLSessionWebSocketTask,
+            didOpenWithProtocol protocol: String?
+        ) {
+            onOpen()
+        }
+    }
+
+    private let url: URL
+    private let makeConfiguration: @Sendable () -> URLSessionConfiguration
+    private var nextConnectionID: UInt64 = 0
+    private var activeConnection: ActiveConnection?
+
+    init(
+        url: URL,
+        makeConfiguration: @escaping @Sendable () -> URLSessionConfiguration = { .default }
+    ) {
         self.url = url
-        self.session = session
+        self.makeConfiguration = makeConfiguration
     }
 
-    /// Returns a stream of WebSocket events. Call `connect()` to start.
     func events() -> AsyncStream<Event> {
-        AsyncStream { continuation in
-            let wsTask = session.webSocketTask(with: url)
-            self.task = wsTask
+        disconnect()
 
-            wsTask.resume()
+        nextConnectionID &+= 1
+        let connectionID = nextConnectionID
+        let (stream, continuation) = AsyncStream.makeStream(of: Event.self)
+        let delegate = HandshakeDelegate {
             continuation.yield(.connected)
+        }
+        let session = URLSession(
+            configuration: makeConfiguration(),
+            delegate: delegate,
+            delegateQueue: nil
+        )
+        let wsTask = session.webSocketTask(with: url)
+        let receiveTask = Task {
+            await Self.receiveLoop(task: wsTask, continuation: continuation)
+        }
 
-            // Start the receive loop
-            self.receiveTask = Task { [weak self] in
-                await self?.receiveLoop(continuation: continuation)
+        activeConnection = ActiveConnection(
+            id: connectionID,
+            task: wsTask,
+            continuation: continuation
+        )
+
+        continuation.onTermination = { @Sendable [weak self] _ in
+            receiveTask.cancel()
+            wsTask.cancel(with: .normalClosure, reason: nil)
+            session.invalidateAndCancel()
+            guard let manager = self else { return }
+            Task {
+                await manager.clearConnection(id: connectionID)
             }
+        }
 
-            continuation.onTermination = { _ in
-                Task { [weak self] in
-                    await self?.disconnect()
+        wsTask.resume()
+        return stream
+    }
+
+    func send(text: String) async throws {
+        guard let task = activeConnection?.task else {
+            throw ConnectionError.notConnected
+        }
+        try await task.send(.string(text))
+    }
+
+    func send(data: Data) async throws {
+        guard let task = activeConnection?.task else {
+            throw ConnectionError.notConnected
+        }
+        try await task.send(.data(data))
+    }
+
+    func ping() async throws {
+        guard let task = activeConnection?.task else {
+            throw ConnectionError.notConnected
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            task.sendPing { error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume()
                 }
             }
         }
     }
 
-    private func receiveLoop(continuation: AsyncStream<Event>.Continuation) async {
-        guard let task else { return }
+    func disconnect() {
+        guard let connection = activeConnection else { return }
+        activeConnection = nil
+        connection.continuation.finish()
+    }
 
+    private func clearConnection(id: UInt64) {
+        guard activeConnection?.id == id else { return }
+        activeConnection = nil
+    }
+
+    private static func receiveLoop(
+        task: URLSessionWebSocketTask,
+        continuation: AsyncStream<Event>.Continuation
+    ) async {
         while !Task.isCancelled {
             do {
                 let message = try await task.receive()
@@ -403,132 +562,117 @@ actor WebSocketManager {
                     break
                 }
             } catch {
-                // The receive threw -- connection closed or failed
+                guard !Task.isCancelled else { break }
                 let closeCode = task.closeCode
                 let closeReason = task.closeReason
                 if closeCode == .invalid {
-                    // Unexpected disconnection
                     continuation.yield(.error(error))
                 } else {
                     continuation.yield(.disconnected(closeCode, closeReason))
                 }
-                continuation.finish()
-                return
+                break
             }
         }
-    }
-
-    func send(text: String) async throws {
-        try await task?.send(.string(text))
-    }
-
-    func send(data: Data) async throws {
-        try await task?.send(.data(data))
-    }
-
-    func disconnect() {
-        receiveTask?.cancel()
-        receiveTask = nil
-        task?.cancel(with: .normalClosure, reason: nil)
-        task = nil
-    }
-
-    /// Send periodic pings to keep the connection alive
-    func startPinging(interval: Duration = .seconds(30)) {
-        Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: interval)
-                guard let self else { return }
-                await self.ping()
-            }
-        }
-    }
-
-    private func ping() {
-        task?.sendPing { error in
-            if let error {
-                // Connection may be dead
-                print("Ping failed: \(error)")
-            }
-        }
+        continuation.finish()
     }
 }
 ```
 
 ### Usage in SwiftUI
 
+Iterate `wsManager.events()` directly inside SwiftUI `.task` so view disappearance cancels the stream and tears down the socket automatically. Surface send, transport, and UTF-8 decode failures on observable state.
+
 ```swift
+import Observation
+import SwiftUI
+
+nonisolated struct ChatMessage: Identifiable, Sendable {
+    let id = UUID()
+    let text: String
+    let isOutgoing: Bool
+}
+
 @MainActor
 @Observable final class ChatStore {
-    var messages: [ChatMessage] = []
-    var connectionState: ConnectionState = .disconnected
-
-    enum ConnectionState { case disconnected, connecting, connected }
-
-    private let wsManager: WebSocketManager
-    private var eventTask: Task<Void, Never>?
-
-    init(url: URL) {
-        self.wsManager = WebSocketManager(url: url)
+    enum ConnectionState: Sendable {
+        case disconnected
+        case connecting
+        case connected
     }
 
-    func connect() async {
-        connectionState = .connecting
-        let stream = await wsManager.events()
+    var messages: [ChatMessage] = []
+    var connectionState: ConnectionState = .disconnected
+    var lastError: String?
 
-        eventTask = Task {
-            for await event in stream {
-                await handleEvent(event)
-            }
+    private let wsManager: WebSocketManager
+    private var runID = 0
+
+    init(wsManager: WebSocketManager) {
+        self.wsManager = wsManager
+    }
+
+    func run() async {
+        guard !Task.isCancelled else { return }
+        runID += 1
+        let id = runID
+        connectionState = .connecting
+        lastError = nil
+        let stream = await wsManager.events()
+        for await event in stream {
+            guard id == runID, !Task.isCancelled else { break }
+            handleEvent(event)
         }
+        if id == runID { connectionState = .disconnected }
     }
 
     func sendMessage(_ text: String) async {
         do {
             try await wsManager.send(text: text)
+            lastError = nil
             messages.append(ChatMessage(text: text, isOutgoing: true))
         } catch {
-            // Handle send failure
+            lastError = error.localizedDescription
         }
     }
 
     func disconnect() async {
-        eventTask?.cancel()
-        eventTask = nil
-        await wsManager.disconnect()
+        runID += 1
         connectionState = .disconnected
+        await wsManager.disconnect()
     }
 
-    private func handleEvent(_ event: WebSocketManager.Event) async {
+    private func handleEvent(_ event: WebSocketManager.Event) {
         switch event {
         case .connected:
             connectionState = .connected
+            lastError = nil
         case .text(let text):
             messages.append(ChatMessage(text: text, isOutgoing: false))
         case .data(let data):
             if let text = String(data: data, encoding: .utf8) {
                 messages.append(ChatMessage(text: text, isOutgoing: false))
+            } else {
+                lastError = "Received non-UTF-8 binary payload."
             }
         case .disconnected:
             connectionState = .disconnected
-        case .error:
+        case .error(let error):
             connectionState = .disconnected
-            // Optionally trigger reconnection
+            lastError = error.localizedDescription
         }
     }
 }
-```
 
-```swift
 struct ChatView: View {
-    @State var store: ChatStore
+    let store: ChatStore
 
     var body: some View {
         List(store.messages) { message in
-            ChatBubble(message: message)
+            Text(message.text)
         }
-        .task { await store.connect() }
-        .onDisappear { Task { await store.disconnect() } }
+        .task {
+            await store.run()
+        }
     }
 }
 ```
@@ -537,107 +681,198 @@ struct ChatView: View {
 
 ## WebSocket Reconnection Strategy
 
-Network drops happen. A robust WebSocket client must reconnect
-automatically with exponential backoff.
+Retry only selected transient transport errors and close codes. Stop on
+normal closure, policy rejection or cancellation. Limit consecutive
+retries, checking the cap before sleeping. Only a successful handshake
+resets the delay and failure count. Supply a monotonic clock. In a fleet,
+add jitter and a limit on rapid open-close cycles.
 
 ```swift
-@available(iOS 15.0, *)
+import Foundation
+
 actor ReconnectingWebSocket {
+    private struct ActiveRun {
+        let id: UInt64
+        let task: Task<Void, Never>
+        let continuation: AsyncStream<WebSocketManager.Event>.Continuation
+        var currentManager: WebSocketManager?
+    }
+
     private let url: URL
-    private let session: URLSession
+    private let clock: any Clock<Duration>
+    private let makeConfiguration: @Sendable () -> URLSessionConfiguration
     private let maxReconnectAttempts: Int
     private let initialDelay: Duration
     private let maxDelay: Duration
 
-    private var currentManager: WebSocketManager?
-    private var reconnectAttempts = 0
-    private var isIntentionalDisconnect = false
+    private var nextRunID: UInt64 = 0
+    private var activeRun: ActiveRun?
 
     init(
         url: URL,
-        session: URLSession = .shared,
-        maxReconnectAttempts: Int = 10,
+        clock: any Clock<Duration>,
+        makeConfiguration: @escaping @Sendable () -> URLSessionConfiguration = { .default },
+        maxReconnectAttempts: Int = 5,
         initialDelay: Duration = .seconds(1),
         maxDelay: Duration = .seconds(60)
     ) {
         self.url = url
-        self.session = session
-        self.maxReconnectAttempts = maxReconnectAttempts
-        self.initialDelay = initialDelay
-        self.maxDelay = maxDelay
+        self.clock = clock
+        self.makeConfiguration = makeConfiguration
+        self.maxReconnectAttempts = max(0, maxReconnectAttempts)
+        self.initialDelay = max(.zero, initialDelay)
+        self.maxDelay = max(self.initialDelay, maxDelay)
     }
 
-    /// Returns a stream that automatically reconnects on disconnection.
     func events() -> AsyncStream<WebSocketManager.Event> {
-        AsyncStream { continuation in
+        cancelActiveRun()
+
+        nextRunID &+= 1
+        let runID = nextRunID
+        let (stream, continuation) = AsyncStream.makeStream(of: WebSocketManager.Event.self)
+        let url = self.url
+        let clock = self.clock
+        let makeConfiguration = self.makeConfiguration
+        let maxReconnectAttempts = self.maxReconnectAttempts
+        let initialDelay = self.initialDelay
+        let maxDelay = self.maxDelay
+
+        let loopTask = Task { [weak self] in
+            var failedAttempts = 0
+            var nextDelay = initialDelay
+
+            while !Task.isCancelled {
+                let manager = WebSocketManager(
+                    url: url,
+                    makeConfiguration: makeConfiguration
+                )
+                let registered = await self?.register(manager: manager, for: runID) ?? false
+                guard registered else {
+                    await manager.disconnect()
+                    break
+                }
+
+                let innerStream = await manager.events()
+                var retry = false
+                for await event in innerStream {
+                    guard !Task.isCancelled else { break }
+                    retry = Self.isTransient(event)
+                    if case .connected = event {
+                        failedAttempts = 0
+                        nextDelay = initialDelay
+                    }
+                    continuation.yield(event)
+                }
+
+                await manager.disconnect()
+                await self?.clearManager(manager, for: runID)
+
+                guard retry, !Task.isCancelled else { break }
+                let stillActive = await self?.isRunActive(runID) ?? false
+                guard stillActive, failedAttempts < maxReconnectAttempts else { break }
+
+                failedAttempts += 1
+                let delay = nextDelay
+                nextDelay = nextDelay < maxDelay / 2 ? nextDelay * 2 : maxDelay
+
+                do {
+                    try await clock.sleep(for: delay)
+                } catch {
+                    break
+                }
+            }
+
+            continuation.finish()
+            await self?.finishRun(id: runID)
+        }
+
+        activeRun = ActiveRun(
+            id: runID,
+            task: loopTask,
+            continuation: continuation,
+            currentManager: nil
+        )
+
+        continuation.onTermination = { @Sendable [weak self] _ in
+            loopTask.cancel()
+            guard let socket = self else { return }
             Task {
-                await connectWithReconnection(continuation: continuation)
-            }
-            continuation.onTermination = { _ in
-                Task { [weak self] in
-                    await self?.intentionalDisconnect()
-                }
-            }
-        }
-    }
-
-    private func connectWithReconnection(
-        continuation: AsyncStream<WebSocketManager.Event>.Continuation
-    ) async {
-        while !isIntentionalDisconnect && reconnectAttempts < maxReconnectAttempts {
-            guard !Task.isCancelled else { break }
-
-            let manager = WebSocketManager(url: url, session: session)
-            currentManager = manager
-            let stream = await manager.events()
-
-            for await event in stream {
-                switch event {
-                case .connected:
-                    reconnectAttempts = 0  // Reset on successful connection
-                    continuation.yield(event)
-                case .error, .disconnected:
-                    continuation.yield(event)
-                default:
-                    continuation.yield(event)
-                }
-            }
-
-            // Stream ended -- attempt reconnection unless intentional
-            guard !isIntentionalDisconnect, !Task.isCancelled else { break }
-
-            reconnectAttempts += 1
-            let delay = calculateBackoff()
-            do {
-                try await Task.sleep(for: delay)
-            } catch {
-                break  // Cancelled during sleep
+                await socket.stop(runID: runID)
             }
         }
 
-        continuation.finish()
-    }
-
-    private func calculateBackoff() -> Duration {
-        let base = Double(initialDelay.components.seconds) * pow(2.0, Double(reconnectAttempts - 1))
-        let capped = min(base, Double(maxDelay.components.seconds))
-        let jitter = Double.random(in: 0...(capped * 0.25))
-        return .seconds(capped + jitter)
+        return stream
     }
 
     func send(text: String) async throws {
-        try await currentManager?.send(text: text)
+        guard let manager = activeRun?.currentManager else {
+            throw WebSocketManager.ConnectionError.notConnected
+        }
+        try await manager.send(text: text)
     }
 
     func send(data: Data) async throws {
-        try await currentManager?.send(data: data)
+        guard let manager = activeRun?.currentManager else {
+            throw WebSocketManager.ConnectionError.notConnected
+        }
+        try await manager.send(data: data)
     }
 
-    private func intentionalDisconnect() {
-        isIntentionalDisconnect = true
-        Task {
-            await currentManager?.disconnect()
+    func disconnect() async {
+        guard let run = activeRun else { return }
+        activeRun = nil
+        run.task.cancel()
+        run.continuation.finish()
+        if let manager = run.currentManager {
+            await manager.disconnect()
         }
+        await run.task.value
+    }
+
+    private static func isTransient(_ event: WebSocketManager.Event) -> Bool {
+        switch event {
+        case .disconnected(let code, _):
+            return [.goingAway, .abnormalClosure, .internalServerError].contains(code)
+        case .error(let error as URLError):
+            return [.timedOut, .networkConnectionLost, .notConnectedToInternet,
+                    .cannotConnectToHost, .dnsLookupFailed].contains(error.code)
+        default:
+            return false
+        }
+    }
+
+    private func cancelActiveRun() {
+        guard let run = activeRun else { return }
+        activeRun = nil
+        run.task.cancel()
+        run.continuation.finish()
+    }
+
+    private func stop(runID: UInt64) {
+        guard activeRun?.id == runID else { return }
+        cancelActiveRun()
+    }
+
+    private func finishRun(id: UInt64) {
+        guard activeRun?.id == id else { return }
+        activeRun = nil
+    }
+
+    private func register(manager: WebSocketManager, for runID: UInt64) -> Bool {
+        guard var run = activeRun, run.id == runID else { return false }
+        run.currentManager = manager
+        activeRun = run
+        return true
+    }
+
+    private func clearManager(_ manager: WebSocketManager, for runID: UInt64) {
+        guard var run = activeRun, run.id == runID, run.currentManager === manager else { return }
+        run.currentManager = nil
+        activeRun = run
+    }
+
+    private func isRunActive(_ runID: UInt64) -> Bool {
+        activeRun?.id == runID
     }
 }
 ```
@@ -646,24 +881,39 @@ actor ReconnectingWebSocket {
 
 ## WebSocket with Codable Messages
 
-For typed message protocols (common in chat, gaming, real-time apps),
-decode/encode messages automatically.
+Map the raw sequence directly so the consumer controls cancellation.
+Create a codec per operation and report invalid envelopes separately
+from transport failures. Decode `payload` according to its message type.
 
 ```swift
+import Foundation
+
 protocol WebSocketMessage: Codable, Sendable {
-    static var messageType: String { get }
+    nonisolated static var messageType: String { get }
 }
 
-struct TypedWebSocketTransport {
+nonisolated struct TypedWebSocketTransport: Sendable {
+    enum DecodedEvent: Sendable {
+        case connected
+        case message(type: String, payload: Data)
+        case disconnected(URLSessionWebSocketTask.CloseCode)
+        case decodeError(any Error)
+        case error(any Error)
+    }
+
+    private struct MessageEnvelope: Codable, Sendable {
+        let type: String
+        let payload: Data
+    }
+
     private let manager: WebSocketManager
-    private let encoder = JSONEncoder()
-    private let decoder = JSONDecoder()
 
     init(manager: WebSocketManager) {
         self.manager = manager
     }
 
     func send<T: WebSocketMessage>(_ message: T) async throws {
+        let encoder = JSONEncoder()
         let envelope = MessageEnvelope(
             type: T.messageType,
             payload: try encoder.encode(message)
@@ -672,49 +922,42 @@ struct TypedWebSocketTransport {
         try await manager.send(data: data)
     }
 
-    /// Typed event stream that decodes known message types
-    func typedEvents() async -> AsyncStream<DecodedEvent> {
-        let rawEvents = await manager.events()
-        return AsyncStream { continuation in
-            Task {
-                for await event in rawEvents {
-                    switch event {
-                    case .data(let data):
-                        if let envelope = try? decoder.decode(MessageEnvelope.self, from: data) {
-                            continuation.yield(.message(type: envelope.type, payload: envelope.payload))
-                        }
-                    case .text(let text):
-                        if let data = text.data(using: .utf8),
-                           let envelope = try? decoder.decode(MessageEnvelope.self, from: data) {
-                            continuation.yield(.message(type: envelope.type, payload: envelope.payload))
-                        }
-                    case .connected:
-                        continuation.yield(.connected)
-                    case .disconnected(let code, _):
-                        continuation.yield(.disconnected(code))
-                    case .error(let error):
-                        continuation.yield(.error(error))
-                    }
-                }
-                continuation.finish()
-            }
+    func typedEvents() async -> AsyncMapSequence<AsyncStream<WebSocketManager.Event>, DecodedEvent> {
+        let events = await manager.events()
+        return events.map { Self.decodeEvent($0, decoder: JSONDecoder()) }
+    }
+
+    private static func decodeEvent(
+        _ event: WebSocketManager.Event,
+        decoder: JSONDecoder
+    ) -> DecodedEvent {
+        switch event {
+        case .connected:
+            return .connected
+        case .data(let data):
+            return decodeEnvelope(from: data, decoder: decoder)
+        case .text(let text):
+            return decodeEnvelope(from: Data(text.utf8), decoder: decoder)
+        case .disconnected(let code, _):
+            return .disconnected(code)
+        case .error(let error):
+            return .error(error)
         }
     }
 
-    enum DecodedEvent: Sendable {
-        case connected
-        case message(type: String, payload: Data)
-        case disconnected(URLSessionWebSocketTask.CloseCode)
-        case error(Error)
-    }
-
-    private struct MessageEnvelope: Codable, Sendable {
-        let type: String
-        let payload: Data
+    private static func decodeEnvelope(
+        from data: Data,
+        decoder: JSONDecoder
+    ) -> DecodedEvent {
+        do {
+            let envelope = try decoder.decode(MessageEnvelope.self, from: data)
+            return .message(type: envelope.type, payload: envelope.payload)
+        } catch {
+            return .decodeError(error)
+        }
     }
 }
 ```
-
 ---
 
 ## Background Session Gotchas
@@ -773,27 +1016,28 @@ for live UI updates.
     }
 
     func updateProgress(for url: URL, fraction: Double) {
-        downloads[url, default: DownloadProgress()].fractionCompleted = fraction
+        var item = downloads[url, default: DownloadProgress()]
+        guard item.state == .downloading else { return }
+        item.fractionCompleted = fraction
+        downloads[url] = item
     }
 
     func markCompleted(for url: URL) {
-        downloads[url]?.state = .completed
-        downloads[url]?.fractionCompleted = 1.0
+        downloads[url] = DownloadProgress(fractionCompleted: 1, state: .completed)
     }
 
     func markFailed(for url: URL) {
-        downloads[url]?.state = .failed
+        downloads[url, default: DownloadProgress()].state = .failed
     }
 }
 ```
 
-Wire the delegate to the tracker:
+Forward progress, completion and failure callbacks from the serial delegate queue to the main queue in delivery order. Use that same queue for the system completion handler.
 
 ```swift
 extension BackgroundDownloadManager {
-    // Called from delegate methods; dispatches to MainActor
-    func reportProgress(for url: URL, fraction: Double) {
-        Task { @MainActor in
+    nonisolated func reportProgress(for url: URL, fraction: Double) {
+        DispatchQueue.main.async { [self] in
             downloadTracker.updateProgress(for: url, fraction: fraction)
         }
     }

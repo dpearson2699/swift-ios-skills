@@ -1,0 +1,26 @@
+{
+  "context": "Evaluates whether the agent maps person clustering and video highlights to MediaIntelligence, OCR and landmarks to Vision, picking and local URL staging to PhotoKit, and playback/PiP/AirPlay to AVKit.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "MediaIntelligence scope",
+      "description": "Assigns cross-photo person clustering (`FaceGroupAnalyzer`) and video highlight analysis (`VideoAnalyzer` + `HighlightAnalysisRequest`) to `MediaIntelligence`.",
+      "max_score": 25
+    },
+    {
+      "name": "Vision scope",
+      "description": "Assigns receipt OCR (such as `RecognizeTextRequest`) and facial eye/mouth landmarks (such as `DetectFaceLandmarksRequest`) to `Vision` rather than `MediaIntelligence`.",
+      "max_score": 25
+    },
+    {
+      "name": "PhotoKit selection and URL staging",
+      "description": "Assigns media picking to `PhotoKit` (`PhotosPicker` with no full library permission prompt) and explains that selected items must be staged to local file URLs because `MediaIntelligence` asset kinds accept only `.url(URL)`.",
+      "max_score": 25
+    },
+    {
+      "name": "AVKit playback and no extra keys",
+      "description": "Assigns video playback, Picture-in-Picture, and AirPlay to `AVKit`, distinguishes on-device `MediaIntelligence` analysis from source permissions, and notes that Apple documents no framework-specific entitlement or usage key for analysis.",
+      "max_score": 25
+    }
+  ]
+}

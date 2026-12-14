@@ -61,6 +61,19 @@ container.loadPersistentStores { _, error in
 For systems below iOS 17, use lightweight migration
 (`NSInferMappingModelAutomaticallyOption`) or mapping models.
 
+## WAL Checkpointing and Launch Timeouts
+
+Keep Core Data’s default SQLite settings. Avoid direct SQLite changes to a live Core Data store. When reviewing custom settings, distinguish two [SQLite pragmas](https://www.sqlite.org/pragma.html#pragma_wal_checkpoint).
+
+- `wal_checkpoint=PASSIVE` makes one checkpoint attempt. Readers or writers can prevent it from processing every frame.
+- `journal_size_limit` limits the WAL file retained when the log resets. A reader holding an older snapshot can let the active log grow past that limit.
+
+Neither setting disables automatic checkpointing. In [Core Data Migration Incident Analysis](https://fatbobman.com/en/posts/core-data-migration-incident-analysis/), a backlog of several gigabytes stalled a synchronous migration during launch.
+
+Store loading runs synchronously on the calling thread by default. Set `description.shouldAddStoreAsynchronously = true` before calling `loadPersistentStores`. Show a loading state until the store opens and handle errors before starting queries. Rehearse the migration with a representative copy of the previous store, including its sidecar files.
+
 ## References
 
 - [NSStagedMigrationManager](https://sosumi.ai/documentation/coredata/nsstagedmigrationmanager)
+- [NSPersistentStoreDescription.shouldAddStoreAsynchronously](https://sosumi.ai/documentation/coredata/nspersistentstoredescription/shouldaddstoreasynchronously)
+- [NSSQLitePragmasOption](https://sosumi.ai/documentation/coredata/nssqlitepragmasoption)

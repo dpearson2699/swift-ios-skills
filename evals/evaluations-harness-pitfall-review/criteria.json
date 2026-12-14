@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent catches shipping-target linkage errors, misapplied model judges and odd scales, missing transcripts, unregistered aggregate queries returning -1, and undisciplined synthetic data generation.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Test-target only framework",
+      "description": "Flags importing `Evaluations` in a shipping app target as invalid and moves it to a test target (optionally noting `ENABLE_TESTING_SEARCH_PATHS` and `LD_RUNPATH_SEARCH_PATHS` for local macOS CLI generators).",
+      "max_score": 20
+    },
+    {
+      "name": "Deterministic evaluator and scale",
+      "description": "Replaces the `ModelJudgeEvaluator` word-count check with a code-based `Evaluator`, and flags vague 1-to-5 judge scales as prone to midpoint clustering in favor of `.passFail` or observable 1-to-4 scales.",
+      "max_score": 20
+    },
+    {
+      "name": "Transcript required for tools",
+      "description": "Explains that `ToolCallEvaluator` throws `EvaluationError.missingTranscript` unless `ModelSubject` includes `session.transcript.structuredTranscript`.",
+      "max_score": 20
+    },
+    {
+      "name": "Registered aggregate contract",
+      "description": "Points out that querying `result.aggregateValue(.median(of:))` without registering `computeMedian(of:)` in `aggregateMetrics(using:)` returns `-1`.",
+      "max_score": 20
+    },
+    {
+      "name": "Disciplined synthetic expansion",
+      "description": "Replaces the single broad expansion prompt with per-category `SampleGenerator` prompts, a `validator` closure, retained human anchor and holdout samples, and manual spot-checking to avoid mode or difficulty collapse and frequency bias.",
+      "max_score": 20
+    }
+  ]
+}

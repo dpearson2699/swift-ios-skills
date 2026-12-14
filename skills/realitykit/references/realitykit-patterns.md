@@ -1,6 +1,6 @@
 # RealityKit + ARKit Extended Patterns
 
-Overflow reference for the `realitykit` skill. Contains advanced patterns that exceed the main skill file's scope.
+Use these recipes to add physics, interaction, lighting and accessible controls to an iOS scene.
 
 ## Contents
 
@@ -18,7 +18,9 @@ Overflow reference for the `realitykit` skill. Contains advanced patterns that e
 
 ```swift
 import RealityKit
+import SwiftUI
 
+@MainActor
 func createPhysicsScene(content: RealityViewCameraContent) {
     // Ground plane (static body)
     let ground = ModelEntity(
@@ -94,6 +96,7 @@ RealityView { content in
 ### Transform Animation
 
 ```swift
+@MainActor
 func animateEntity(_ entity: Entity) {
     // Move to a new position over 2 seconds
     var transform = entity.transform
@@ -111,6 +114,7 @@ func animateEntity(_ entity: Entity) {
 ### Orbit Animation
 
 ```swift
+@MainActor
 func orbitAnimation(
     entity: Entity,
     content: RealityViewCameraContent
@@ -151,43 +155,36 @@ RealityView { content in
 
 ## Custom Materials and Lighting
 
-### SimpleMaterial Variations
+### Metallic, Transparent and Textured Materials
+
+Use `SimpleMaterial` for a metallic or textured surface. Use [`UnlitMaterial`](https://sosumi.ai/documentation/realitykit/unlitmaterial) when a translucent surface should ignore scene lighting.
 
 ```swift
-// Metallic material
-let metallic = SimpleMaterial(
-    color: .init(tint: .gray, texture: nil),
-    roughness: .float(0.1),
-    isMetallic: true
-)
+import RealityKit
+import SwiftUI
 
-// Transparent material
-var transparent = SimpleMaterial()
-transparent.color = .init(
-    tint: UIColor.blue.withAlphaComponent(0.5),
-    texture: nil
-)
-transparent.blending = .transparent(opacity: 0.5)
-
-// Textured material
-if let texture = try? await TextureResource(named: "wood") {
+@MainActor
+func makeMaterials(wood: TextureResource) -> [any RealityKit.Material] {
+    let metallic = SimpleMaterial(color: UIColor.gray, roughness: 0.1, isMetallic: true)
+    var transparent = UnlitMaterial(color: .blue)
+    transparent.blending = .transparent(opacity: 0.5)
     var textured = SimpleMaterial()
-    textured.color = .init(
-        tint: .white,
-        texture: .init(texture)
-    )
+    textured.color = .init(tint: .white, texture: .init(wood))
+    return [metallic, transparent, textured]
 }
 ```
 
 ### Environment Lighting
 
+Attach [`ImageBasedLightComponent`](https://sosumi.ai/documentation/realitykit/imagebasedlightcomponent) to a light source. Point each receiver at that entity. A single model can host both components.
+
 ```swift
-RealityView { content in
-    // Use image-based lighting
-    if let resource = try? await EnvironmentResource(named: "studio") {
-        content.environment.lighting.resource = resource
-        content.environment.lighting.intensityExponent = 1.0
-    }
+@MainActor
+func light(_ model: Entity, with resource: EnvironmentResource) {
+    model.components.set(ImageBasedLightComponent(
+        source: .single(resource), intensityExponent: 1.0
+    ))
+    model.components.set(ImageBasedLightReceiverComponent(imageBasedLight: model))
 }
 ```
 
@@ -281,13 +278,20 @@ This makes virtual objects appear to go behind real-world surfaces.
 
 ### Environment Configuration
 
-```swift
-RealityView { content in
-    // Configure the background
-    content.environment.background = .color(.clear)  // AR camera passthrough
+Use `content.camera = .spatialTracking` for an AR camera on a supported iPhone.
+For a virtual product preview, set the camera to `.virtual` and assign a
+[skybox](https://sosumi.ai/documentation/realitykit/realityviewenvironment/skybox(_:)).
 
-    // Adjust lighting intensity
-    content.environment.lighting.intensityExponent = 1.2
+```swift
+struct PreviewScene: View {
+    let resource: EnvironmentResource
+
+    var body: some View {
+        RealityView { content in
+            content.camera = .virtual
+            content.environment = .skybox(resource)
+        }
+    }
 }
 ```
 
@@ -295,115 +299,83 @@ RealityView { content in
 
 ### AR Model Viewer with Controls
 
+Add `NSCameraUsageDescription` and bundle the named models. Here the view
+owns all the root entities. Replace only the previous model if your scene
+also owns anchors or lights. Changing the picker cancels the old load and
+keeps the last successful model visible until its replacement is ready.
+
 ```swift
-import SwiftUI
-import RealityKit
 import AVFoundation
-
-@Observable
-@MainActor
-final class ARViewModel {
-    var selectedModelName: String = "robot"
-    var modelScale: Float = 0.01
-    var isPlaced = false
-
-    private var currentEntity: ModelEntity?
-
-    func loadModel(into content: RealityViewCameraContent) async {
-        // Remove existing model
-        currentEntity?.removeFromParent()
-
-        guard let model = try? await ModelEntity(
-            named: selectedModelName
-        ) else { return }
-
-        model.scale = [modelScale, modelScale, modelScale]
-        model.position = [0, -0.2, -0.8]
-        model.name = "currentModel"
-
-        // Enable interaction
-        model.generateCollisionShapes(recursive: true)
-        model.components.set(InputTargetComponent())
-
-        content.add(model)
-        currentEntity = model
-        isPlaced = true
-    }
-}
+import RealityKit
+import SwiftUI
 
 struct ARModelViewer: View {
-    @State private var viewModel = ARViewModel()
-    @State private var cameraAuthorized = false
+    @State private var name = "robot"
+    @State private var scale: Float = 0.01
+    @State private var cameraAuthorized: Bool?
+    @State private var model: ModelEntity?
+    @State private var loadError: String?
 
     var body: some View {
-        ZStack {
-            if cameraAuthorized {
-                RealityView { content in
-                    await viewModel.loadModel(into: content)
-                } update: { content in
-                    if let model = content.entities.first(
-                        where: { $0.name == "currentModel" }
-                    ) {
-                        let s = viewModel.modelScale
-                        model.scale = [s, s, s]
-                    }
-                }
-                .gesture(
-                    DragGesture()
-                        .targetedToAnyEntity()
-                        .onChanged { value in
-                            value.entity.position = value.convert(
-                                value.location3D,
-                                from: .local,
-                                to: value.entity.parent!
-                            )
-                        }
-                )
+        Group {
+            if cameraAuthorized == true {
+                scene
+            } else if cameraAuthorized == false {
+                ContentUnavailableView("Camera access required", systemImage: "camera")
             } else {
-                ContentUnavailableView(
-                    "Camera Required",
-                    systemImage: "camera.fill",
-                    description: Text("Allow camera access for AR.")
-                )
-            }
-
-            VStack {
-                Spacer()
-                controlsPanel
+                ProgressView()
             }
         }
         .task {
-            let status = AVCaptureDevice.authorizationStatus(for: .video)
-            if status == .authorized {
-                cameraAuthorized = true
-            } else if status == .notDetermined {
-                cameraAuthorized = await AVCaptureDevice
-                    .requestAccess(for: .video)
-            }
+            cameraAuthorized = await AVCaptureDevice.requestAccess(for: .video)
         }
     }
 
-    private var controlsPanel: some View {
-        VStack {
-            Picker("Model", selection: $viewModel.selectedModelName) {
-                Text("Robot").tag("robot")
-                Text("Chair").tag("chair")
-                Text("Lamp").tag("lamp")
+    private var scene: some View {
+        RealityView { content in
+            content.camera = .spatialTracking
+        } update: { content in
+            guard let model else { return }
+            for old in content.entities where old !== model {
+                content.remove(old)
             }
-            .pickerStyle(.segmented)
-
-            Slider(
-                value: $viewModel.modelScale,
-                in: 0.001...0.05,
-                step: 0.001
-            ) {
-                Text("Scale")
+            if !content.entities.contains(where: { $0 === model }) {
+                content.add(model)
+            }
+            model.scale = [scale, scale, scale]
+        }
+        .gesture(DragGesture().targetedToAnyEntity().onChanged { value in
+            if let point = value.unproject(\.location, to: .scene) {
+                model?.setPosition(point, relativeTo: nil)
+            }
+        })
+        .safeAreaInset(edge: .bottom) {
+            VStack {
+                Picker("Model", selection: $name) {
+                    Text("Robot").tag("robot")
+                    Text("Chair").tag("chair")
+                    Text("Lamp").tag("lamp")
+                }
+                .pickerStyle(.segmented)
+                Slider(value: $scale, in: 0.001...0.05) { Text("Scale") }
+                if let loadError { Text(loadError) }
+            }
+            .padding()
+            .background(.regularMaterial)
+        }
+        .task(id: name) {
+            loadError = nil
+            do {
+                let loaded = try await ModelEntity(named: name)
+                try Task.checkCancellation()
+                loaded.position = model?.position ?? [0, -0.2, -0.8]
+                loaded.generateCollisionShapes(recursive: true)
+                loaded.components.set(InputTargetComponent())
+                model = loaded
+            } catch {
+                if !Task.isCancelled { loadError = error.localizedDescription }
             }
         }
-        .padding()
-        .background(.ultraThinMaterial)
-        .clipShape(.rect(cornerRadius: 16))
-        .padding()
     }
 }
 ```

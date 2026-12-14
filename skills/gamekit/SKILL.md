@@ -71,68 +71,44 @@ For server-side identity verification, see [references/gamekit-patterns.md](refe
 tapped, it opens the Game Center dashboard. Configure it after authentication.
 
 ```swift
+@MainActor
 func configureAccessPoint() {
     GKAccessPoint.shared.location = .topLeading
-    GKAccessPoint.shared.showHighlights = true
     GKAccessPoint.shared.isActive = true
 }
 ```
 
-Hide the access point during gameplay and show it on menu screens:
-
-```swift
-GKAccessPoint.shared.isActive = false  // Hide during active gameplay
-GKAccessPoint.shared.isActive = true   // Show on pause or menu
-```
-
-Open the dashboard to a specific state programmatically. Specific leaderboard
-access-point triggers require iOS 18+.
-
-```swift
-// Open directly to a leaderboard
-GKAccessPoint.shared.trigger(
-    leaderboardID: "com.mygame.highscores",
-    playerScope: .global,
-    timeScope: .allTime
-) { }
-
-// Open directly to achievements
-GKAccessPoint.shared.trigger(state: .achievements) { }
-```
+Set `isActive` to `false` during gameplay and restore it in the menu.
+Remove `showHighlights` when migrating to iOS 26.
 
 ## Dashboard
 
-Present the Game Center dashboard using `GKGameCenterViewController`. The
-presenting object must conform to `GKGameCenterControllerDelegate`.
+On iOS 26+, use `GKAccessPoint` for both the dashboard and direct navigation.
+The dashboard, state and leaderboard triggers take completion handlers.
+The challenge triggers also support `await`. GameKit handles presentation
+and dismissal, so remove the old `GKGameCenterViewController` delegate.
 
 ```swift
-final class GameViewController: UIViewController, GKGameCenterControllerDelegate {
+@MainActor
+func showDashboard() {
+    guard GKLocalPlayer.local.isAuthenticated else { return }
+    GKAccessPoint.shared.trigger { }
+}
 
-    func showDashboard() {
-        let vc = GKGameCenterViewController(state: .dashboard)
-        vc.gameCenterDelegate = self
-        present(vc, animated: true)
-    }
-
-    func showLeaderboard(_ leaderboardID: String) {
-        let vc = GKGameCenterViewController(
-            leaderboardID: leaderboardID,
-            playerScope: .global,
-            timeScope: .allTime
-        )
-        vc.gameCenterDelegate = self
-        present(vc, animated: true)
-    }
-
-    func gameCenterViewControllerDidFinish(
-        _ gameCenterViewController: GKGameCenterViewController
-    ) {
-        gameCenterViewController.dismiss(animated: true)
-    }
+@MainActor
+func showLeaderboard(_ id: String) {
+    guard GKLocalPlayer.local.isAuthenticated else { return }
+    GKAccessPoint.shared.trigger(
+        leaderboardID: id,
+        playerScope: .global,
+        timeScope: .allTime
+    ) { }
 }
 ```
 
-Dashboard states include `.dashboard`, `.leaderboards`, `.achievements`, `.challenges`, `.localPlayerProfile`, and `.localPlayerFriendsList`.
+Use `trigger(state: .achievements)` with a completion handler for the
+achievements page. For challenge invitations, see
+[Challenge Handling](references/gamekit-patterns.md#challenge-handling).
 
 ## Leaderboards
 
@@ -156,6 +132,8 @@ func submitScore(_ score: Int, leaderboardIDs: [String]) async throws {
 
 ### Loading Entries
 
+Pass an `NSRange` with a 1-based `location` and a `length` between 1 and 100.
+
 ```swift
 func loadTopScores(
     leaderboardID: String,
@@ -166,10 +144,11 @@ func loadTopScores(
     )
     guard let leaderboard = leaderboards.first else { return (nil, []) }
 
+    let clampedLength = min(max(count, 1), 100)
     let (localEntry, entries, _) = try await leaderboard.loadEntries(
         for: .global,
         timeScope: .allTime,
-        range: 1...count
+        range: NSRange(location: 1, length: clampedLength)
     )
     return (localEntry, entries)
 }
@@ -221,7 +200,7 @@ simultaneous gameplay. Players exchange data directly through `GKMatch`.
 
 ### Matchmaking with GameKit UI
 
-Use `GKMatchmakerViewController` for the standard matchmaking interface:
+On iOS, `GKMatchmakerViewController` includes the SharePlay button for inviting players. Use SharePlay for voice chat. `GKVoiceChat` has been unsupported since iOS 18.
 
 ```swift
 func presentMatchmaker() {
@@ -470,7 +449,7 @@ func returnToMenu() {
 - [ ] Game Center capability added in Xcode signing settings
 - [ ] Leaderboards and achievements configured in App Store Connect
 - [ ] Access point configured and toggled appropriately during gameplay
-- [ ] `GKGameCenterControllerDelegate` dismisses dashboard in `gameCenterViewControllerDidFinish`
+- [ ] `GKAccessPoint` opens the intended dashboard page or configured challenge
 - [ ] Match delegate set immediately when match is found
 - [ ] `finishMatchmaking(for:)` called for programmatic matches; `disconnect()` and nil delegate on exit
 - [ ] Turn-based match data stays under `match.matchDataMaximumSize`
@@ -481,9 +460,10 @@ func returnToMenu() {
 
 ## References
 
-- See [references/gamekit-patterns.md](references/gamekit-patterns.md) for identity verification, legacy voice chat, saved games, custom match UI, leaderboard images, challenge handling, and rule-based matchmaking.
+- See [references/gamekit-patterns.md](references/gamekit-patterns.md) for identity verification, SharePlay invitations and voice migration, saved games, custom match UI, leaderboard images, challenge handling, and rule-based matchmaking.
 - [GameKit documentation](https://sosumi.ai/documentation/gamekit)
 - [GKLocalPlayer](https://sosumi.ai/documentation/gamekit/gklocalplayer)
+- [Challenge definitions](https://sosumi.ai/documentation/gamekit/gkchallengedefinition)
 - [GKAccessPoint](https://sosumi.ai/documentation/gamekit/gkaccesspoint)
 - [GKLeaderboard](https://sosumi.ai/documentation/gamekit/gkleaderboard)
 - [GKAchievement](https://sosumi.ai/documentation/gamekit/gkachievement)

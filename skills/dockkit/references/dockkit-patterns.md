@@ -116,22 +116,29 @@ extension DockControlService {
 
 ### Hand Tracking
 
-Track a hand pose using Vision and feed observations to DockKit:
+Use Vision on a serial sample-buffer queue. Retain the processor, disable system tracking for custom tracking, and run `track(using:camera:)` in one session task. The bounded stream keeps the newest thumb-tip observation if the dock is busy. Match the camera orientation and transform Vision coordinates to DockKit’s required coordinate space. Finish the stream and cancel the consumer when capture stops. Restore system tracking when custom tracking ends.
 
 ```swift
 import Vision
 import DockKit
 import AVFoundation
 
-final class HandTrackingProcessor: NSObject,
-    AVCaptureVideoDataOutputSampleBufferDelegate
+nonisolated final class HandTrackingProcessor: NSObject,
+    AVCaptureVideoDataOutputSampleBufferDelegate, Sendable
 {
-    private let accessory: DockAccessory
-    private let captureDevice: AVCaptureDevice
+    private let channel = AsyncStream<DockAccessory.Observation>.makeStream(
+        bufferingPolicy: .bufferingNewest(1)
+    )
 
-    init(accessory: DockAccessory, captureDevice: AVCaptureDevice) {
-        self.accessory = accessory
-        self.captureDevice = captureDevice
+    func track(using accessory: DockAccessory, camera: DockAccessory.CameraInformation) async throws {
+        for await observation in channel.stream {
+            try Task.checkCancellation()
+            try await accessory.track([observation], cameraInformation: camera)
+        }
+    }
+
+    func finish() {
+        channel.continuation.finish()
     }
 
     func captureOutput(
@@ -153,7 +160,6 @@ final class HandTrackingProcessor: NSObject,
             try handler.perform([request])
             guard let result = request.results?.first else { return }
 
-            // Use the index finger tip as the tracking point
             let thumbTip = try result.recognizedPoint(.thumbTip)
             guard thumbTip.confidence > 0.5 else { return }
 
@@ -171,22 +177,9 @@ final class HandTrackingProcessor: NSObject,
                 faceYawAngle: nil
             )
 
-            let cameraInfo = DockAccessory.CameraInformation(
-                captureDevice: captureDevice.deviceType,
-                cameraPosition: captureDevice.position,
-                orientation: .corrected,
-                cameraIntrinsics: nil,
-                referenceDimensions: nil
-            )
-
-            Task {
-                try await accessory.track(
-                    [observation],
-                    cameraInformation: cameraInfo
-                )
-            }
+            channel.continuation.yield(observation)
         } catch {
-            // Handle Vision errors
+            print("Hand detection failed: \(error)")
         }
     }
 }
@@ -194,14 +187,15 @@ final class HandTrackingProcessor: NSObject,
 
 ### Animal Body Detection
 
-Track pets by detecting animal body poses:
+Detect animal body poses synchronously on the sample-buffer queue and yield each
+returned observation into the bounded `.bufferingNewest(1)` stream from
+[Hand Tracking](#hand-tracking) so one session-scoped task calls
+`accessory.track(_:cameraInformation:)`.
 
 ```swift
-func detectAnimal(
-    in pixelBuffer: CVPixelBuffer,
-    accessory: DockAccessory,
-    device: AVCaptureDevice
-) throws {
+nonisolated func detectAnimal(
+    in pixelBuffer: CVPixelBuffer
+) throws -> DockAccessory.Observation? {
     let request = VNDetectAnimalBodyPoseRequest()
     let handler = VNImageRequestHandler(
         cvPixelBuffer: pixelBuffer,
@@ -209,44 +203,28 @@ func detectAnimal(
     )
     try handler.perform([request])
 
-    guard let result = request.results?.first else { return }
+    guard let result = request.results?.first else { return nil }
 
-    // Use the bounding box from the animal pose
     let allPoints = try result.recognizedPoints(.all)
     let validPoints = allPoints.values.filter { $0.confidence > 0.3 }
-    guard !validPoints.isEmpty else { return }
-
     let xs = validPoints.map(\.location.x)
     let ys = validPoints.map(\.location.y)
-    let minX = xs.min()!, maxX = xs.max()!
-    let minY = ys.min()!, maxY = ys.max()!
+    guard let minX = xs.min(), let maxX = xs.max(),
+          let minY = ys.min(), let maxY = ys.max() else {
+        return nil
+    }
 
     let rect = CGRect(
         x: minX, y: minY,
         width: maxX - minX, height: maxY - minY
     )
 
-    let observation = DockAccessory.Observation(
+    return DockAccessory.Observation(
         identifier: 1,
         type: .object,
         rect: rect,
         faceYawAngle: nil
     )
-
-    let cameraInfo = DockAccessory.CameraInformation(
-        captureDevice: device.deviceType,
-        cameraPosition: device.position,
-        orientation: .corrected,
-        cameraIntrinsics: nil,
-        referenceDimensions: nil
-    )
-
-    Task {
-        try await accessory.track(
-            [observation],
-            cameraInformation: cameraInfo
-        )
-    }
 }
 ```
 
@@ -334,6 +312,18 @@ extension CaptureService {
 ### Prioritizing by Saliency
 
 ```swift
+@available(iOS 18.0, *)
+func subjectIdentifier(for subject: DockAccessory.TrackedSubjectType) -> UUID? {
+    switch subject {
+    case .person(let person):
+        person.identifier
+    case .object(let object):
+        object.identifier
+    @unknown default:
+        nil
+    }
+}
+
 func trackMostSalient(accessory: DockAccessory) async throws {
     guard #available(iOS 18.0, *) else { return }
 
@@ -345,15 +335,12 @@ func trackMostSalient(accessory: DockAccessory) async throws {
                 return person.saliencyRank == 1
             case .object(let object):
                 return object.saliencyRank == 1
+            @unknown default:
+                return false
             }
         }
 
-        if let primary {
-            let id: UUID
-            switch primary {
-            case .person(let person): id = person.identifier
-            case .object(let object): id = object.identifier
-            }
+        if let primary, let id = subjectIdentifier(for: primary) {
             try await accessory.selectSubjects([id])
         }
     }
@@ -491,18 +478,21 @@ func lookAround(accessory: DockAccessory) async throws {
 
 ### Dock Status View
 
+Observe the dock for the lifetime of the view. Key battery observation to the current accessory so SwiftUI cancels the previous sequence on replacement or undock. Selecting custom or manual mode turns off system tracking. Start the corresponding tracker or motor controller separately.
+
 ```swift
 import SwiftUI
 import DockKit
 
 @Observable
+@MainActor
 final class DockViewModel {
-    var isConnected = false
-    var accessoryName: String?
-    var batteryName: String?
-    var batteryLevel: Double?
-    var isCharging = false
-    var trackingMode: TrackingMode = .system
+    private(set) var accessory: DockAccessory?
+    private(set) var batteryLevel: Double?
+    private(set) var isCharging = false
+    private(set) var trackingMode: TrackingMode = .system
+    private(set) var isUpdatingMode = false
+    var errorMessage: String?
 
     enum TrackingMode: String, CaseIterable {
         case system = "System"
@@ -510,61 +500,41 @@ final class DockViewModel {
         case manual = "Manual"
     }
 
-    private var accessory: DockAccessory?
-
-    func startObserving() {
-        Task {
-            do {
-                for await stateChange in try DockAccessoryManager.shared.accessoryStateChanges {
-                    await MainActor.run {
-                        switch stateChange.state {
-                        case .docked:
-                            isConnected = true
-                            accessory = stateChange.accessory
-                            accessoryName = stateChange.accessory?.identifier.name
-                        case .undocked:
-                            isConnected = false
-                            accessory = nil
-                            accessoryName = nil
-                            batteryName = nil
-                            batteryLevel = nil
-                        @unknown default:
-                            break
-                        }
-                    }
-                    if let acc = stateChange.accessory, stateChange.state == .docked {
-                        observeBattery(acc)
-                    }
-                }
-            } catch {
-                // Handle error
+    func observeDock() async {
+        do {
+            for await change in try DockAccessoryManager.shared.accessoryStateChanges {
+                guard !Task.isCancelled else { return }
+                accessory = change.state == .docked ? change.accessory : nil
+                batteryLevel = nil
+                isCharging = false
             }
+        } catch {
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
 
-    private func observeBattery(_ accessory: DockAccessory) {
-        guard #available(iOS 18.0, *) else { return }
-        Task {
-            do {
-                for await battery in try accessory.batteryStates {
-                    await MainActor.run {
-                        batteryName = battery.name
-                        batteryLevel = battery.batteryLevel
-                        isCharging = battery.chargeState == .charging
-                    }
-                }
-            } catch {
-                // Handle error
+    func observeBattery() async {
+        guard #available(iOS 18.0, *), let current = accessory else { return }
+        do {
+            for await battery in try current.batteryStates {
+                guard !Task.isCancelled, current == accessory else { return }
+                batteryLevel = battery.batteryLevel
+                isCharging = battery.chargeState == .charging
             }
+        } catch {
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
 
-    func updateTrackingMode(_ mode: TrackingMode) {
-        trackingMode = mode
-        Task {
-            try await DockAccessoryManager.shared.setSystemTrackingEnabled(
-                mode == .system
-            )
+    func updateTrackingMode(_ mode: TrackingMode) async {
+        guard !isUpdatingMode else { return }
+        isUpdatingMode = true
+        defer { isUpdatingMode = false }
+        do {
+            try await DockAccessoryManager.shared.setSystemTrackingEnabled(mode == .system)
+            trackingMode = mode
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }
@@ -576,9 +546,9 @@ struct DockStatusView: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            if viewModel.isConnected {
+            if let accessory = viewModel.accessory {
                 Label(
-                    viewModel.accessoryName ?? "DockKit Accessory",
+                    accessory.identifier.name,
                     systemImage: "dock.rectangle"
                 )
                 .font(.headline)
@@ -592,23 +562,24 @@ struct DockStatusView: View {
                     }
                 }
 
-                Picker("Tracking", selection: $viewModel.trackingMode) {
+                Picker("Tracking", selection: Binding(
+                    get: { viewModel.trackingMode },
+                    set: { mode in Task { await viewModel.updateTrackingMode(mode) } }
+                )) {
                     ForEach(DockViewModel.TrackingMode.allCases, id: \.self) {
                         Text($0.rawValue)
                     }
                 }
                 .pickerStyle(.segmented)
-                .onChange(of: viewModel.trackingMode) { _, newValue in
-                    viewModel.updateTrackingMode(newValue)
-                }
+                .disabled(viewModel.isUpdatingMode)
             } else {
                 Label("No Dock Connected", systemImage: "dock.rectangle")
                     .foregroundStyle(.secondary)
             }
+            if let error = viewModel.errorMessage { Text(error) }
         }
-        .task {
-            viewModel.startObserving()
-        }
+        .task { await viewModel.observeDock() }
+        .task(id: viewModel.accessory) { await viewModel.observeBattery() }
     }
 }
 ```

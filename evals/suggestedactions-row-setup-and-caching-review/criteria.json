@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent catches the missing suggested-actions entitlement, unstable per-render UUIDs, unbounded previousMessages, fixed-height placeholder gaps, and missing pre-warming.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Suggested Actions entitlement",
+      "description": "Requires adding the `com.apple.developer.suggested-actions` Boolean entitlement (`true`) to the app target.",
+      "max_score": 20
+    },
+    {
+      "name": "Stable persistent message ID",
+      "description": "Replaces per-render `UUID()` with the message's persistent `Hashable` identifier so caching and animations stay consistent.",
+      "max_score": 20
+    },
+    {
+      "name": "Bounded previousMessages context",
+      "description": "Caps `previousMessages` using `SuggestedActionsMessage.previousMessagesLimit` (for example `.suffix(SuggestedActionsMessage.previousMessagesLimit)`) instead of passing all 500 messages.",
+      "max_score": 20
+    },
+    {
+      "name": "Zero-size empty layout",
+      "description": "Removes the 44pt fixed-height frame or non-empty wrapper, explaining that `SuggestedActionsView` renders at size zero when no actions apply and animates inline when actions become available.",
+      "max_score": 20
+    },
+    {
+      "name": "Pre-warming with matching ID",
+      "description": "Prepares suggestions off the main actor via `SuggestedActionsView.generate(message:previousMessages:)` using the exact same stable message `id`.",
+      "max_score": 20
+    }
+  ]
+}

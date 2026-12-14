@@ -11,7 +11,7 @@ key agreement, HPKE, quantum-secure key encapsulation/signing, and Secure
 Enclave-backed keys. Most core primitives are available on iOS 13+; check
 availability for HPKE (iOS 17+) and SHA-3 / post-quantum APIs (iOS 26+).
 Prefer CryptoKit over CommonCrypto or raw Security framework APIs for new
-cryptographic primitive code targeting Swift 6.3+.
+cryptographic primitive code targeting Swift 6.4+.
 
 ## Contents
 

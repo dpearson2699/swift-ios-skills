@@ -34,7 +34,7 @@
     {
       "id": 2,
       "name": "mixed-glass-controls-and-status-audit",
-      "prompt": "Audit this SwiftUI iOS 26 dashboard design before coding: a floating Liquid Glass toolbar has Add, Filter, and Share controls; nearby static chips show `Synced`, `3 warnings`, and `Market closed`; a selected filter pill changes color but does not open anything; and a decorative glass panel sits behind a chart. Which elements should be interactive glass, which should be static, and what should be routed or tested?",
+      "prompt": "Audit this SwiftUI iOS 26 dashboard design before coding: a floating Liquid Glass toolbar has Add, Filter, and Share controls; nearby static chips show `Synced`, `3 warnings`, and `Market closed`; a selected filter pill changes color but does not open anything; and a decorative glass panel sits behind a chart. The app deploys to iOS 18 and later. Which elements should be interactive glass, which should be static, how should accessibility responsibilities be handled or handed off, and what should be tested?",
       "expected_output": "A boundary-aware Liquid Glass audit that limits interactive glass to real controls, treats status chips and decorative panels as static/noninteractive, flags ambiguous selected pills, avoids overusing glass, and routes accessibility or layout concerns where appropriate.",
       "files": [],
       "assertions": [

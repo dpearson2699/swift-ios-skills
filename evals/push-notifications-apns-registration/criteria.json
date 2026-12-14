@@ -19,7 +19,7 @@
     },
     {
       "name": "Simulator handling",
-      "description": "Notes that Simulator can simulate pushes with .apns files or simctl but does not provide real APNs device-token registration.",
+      "description": "Distinguishes local .apns or simctl injection from APNs sandbox registration on supported simulators and checks the environment before treating a failure as a production bug.",
       "max_score": 15
     },
     {

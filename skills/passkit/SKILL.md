@@ -1,6 +1,6 @@
 ---
 name: passkit
-description: "Integrate Apple Pay payments and Wallet passes using PassKit. Use when adding Apple Pay buttons, creating payment requests, handling payment authorization, adding passes to Wallet, configuring merchant capabilities, managing shipping/contact fields, or working with PKPaymentRequest, PKPaymentAuthorizationController, PKPaymentButton, AddPassToWalletButton, PKPass, PKAddPassesViewController, PKPassLibrary, Wallet pass distribution, or Apple Pay checkout flows for physical goods, real-world services, donations, and eligible recurring payments."
+description: "Integrate Apple Pay checkout and Wallet passes using PassKit. Use when adding Apple Pay buttons or PKPaymentRequest and PKPaymentAuthorizationController flows for physical goods, services, donations, or recurring payments, configuring merchant capabilities and shipping fields, or distributing and managing Wallet passes with PKPassLibrary and AddPassToWalletButton."
 ---
 
 # PassKit
@@ -8,7 +8,7 @@ description: "Integrate Apple Pay payments and Wallet passes using PassKit. Use 
 Accept Apple Pay payments for physical goods, real-world services, donations,
 and eligible recurring payments, and add passes to the user's Wallet. Covers
 payment buttons, payment requests, authorization, Wallet passes, and merchant
-configuration. Targets Swift 6.3 / iOS 26+.
+configuration. Targets Swift 6.4 / iOS 26+.
 
 For advanced Apple Pay flows, one `PKPaymentRequest` can set only one optional
 advanced request type: recurring, automatic reload, deferred, Apple Pay Later

@@ -1,0 +1,1 @@
+Migrating from MPNowPlayingInfoCenter and separating NowPlaying from MediaDevice

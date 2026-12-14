@@ -4,7 +4,7 @@
   "checklist": [
     {
       "name": "Launch registration",
-      "description": "States that BGTaskScheduler launch handlers must be registered before app launch completes, such as in App initialization or UIApplicationDelegate launch, not from a view task.",
+      "description": "States that BGAppRefreshTask and BGProcessingTask launch handlers must be registered before app launch completes, such as in App initialization or UIApplicationDelegate launch, not from a view task.",
       "max_score": 15
     },
     {
@@ -24,7 +24,7 @@
     },
     {
       "name": "Completion reporting",
-      "description": "Calls setTaskCompleted(success:) on success, failure, and expiration paths.",
+      "description": "Reports setTaskCompleted(success:) exactly once for each successful, failed or expired task.",
       "max_score": 15
     },
     {

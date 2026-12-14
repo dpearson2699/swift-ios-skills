@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent diagnoses foreground-only system primary promotion, ExtensionFoundation Info.plist configuration, Now Playing APNs headers and dual tokens, stable attributes.id, and iOS/iPadOS platform availability.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Foreground primary rule",
+      "description": "Explains that `requestToBecomeSystemPrimary()` works only while the app is in the foreground and is a no-op in the background.",
+      "max_score": 20
+    },
+    {
+      "name": "Extension point plist",
+      "description": "Replaces `NSExtensionPointIdentifier` with `EXAppExtensionAttributes` containing `EXExtensionPointIdentifier` set to `com.apple.nowplaying.remote-media`.",
+      "max_score": 20
+    },
+    {
+      "name": "APNs headers and payload",
+      "description": "Corrects APNs headers to `apns-push-type: nowplaying` and `apns-topic: com.example.audio.push-type.nowplaying` with `aps` payload keys `event` (`start`, `update`, or `end`), `timestamp`, and `attributes`.",
+      "max_score": 20
+    },
+    {
+      "name": "App and extension tokens",
+      "description": "Observes `RemoteMediaSession.pushToStartTokenUpdates` (or reads `pushToStartToken`) in the main app and `pushTokenUpdates` (or `pushToken`) on `RemoteMediaSessionRepresentable` in the extension.",
+      "max_score": 20
+    },
+    {
+      "name": "Stable ID and platform limit",
+      "description": "Explains that `attributes.id` must remain identical across `update(_:)` calls or `update(_:)` throws `RemoteMediaSessionError.invalidAttributes`, and states that `RemoteMediaSession` is available on iOS/iPadOS 27+ and unavailable on Mac Catalyst in the iOS 27.2 SDK.",
+      "max_score": 20
+    }
+  ]
+}

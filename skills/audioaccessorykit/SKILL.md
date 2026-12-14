@@ -1,6 +1,6 @@
 ---
 name: audioaccessorykit
-description: "Support automatic audio switching for paired third-party Bluetooth headphones or earbuds with AudioAccessoryKit. Use when a companion app registers an audio accessory, an app extension reports worn/removed placement or connected source-device changes, or AccessoryControlDevice capabilities and errors need handling. Do not use for general AVAudioSession routing, Bluetooth transport, or initial accessory pairing."
+description: "Integrate paired headphones or earbuds with AudioAccessoryKit. Use when implementing automatic audio switching, device placement or connected source changes, registering AccessoryControlDevice capabilities, or testing iOS 27 spatial audio and head tracking. Use AccessorySetupKit for initial pairing."
 ---
 
 # AudioAccessoryKit
@@ -10,9 +10,6 @@ third-party audio accessories. Enables companion apps to register audio
 accessory configuration with the system, and app extensions to report placement
 and connected source changes that help the system switch audio output.
 Available iOS 26.4+ / iPadOS 26.4+.
-
-> **Beta-sensitive.** AudioAccessoryKit is new in iOS 26.4. Re-check current
-> Apple documentation before relying on specific API details.
 
 AudioAccessoryKit builds on top of AccessorySetupKit. The accessory must first
 be paired via AccessorySetupKit before it can be registered for audio features.
@@ -25,6 +22,7 @@ from the app extension.
 - [Setup](#setup)
 - [Session Management](#session-management)
 - [Audio Switching](#audio-switching)
+- [Spatial Audio and Head Tracking](#spatial-audio-and-head-tracking)
 - [Device Placement](#device-placement)
 - [Connected Audio Sources](#connected-audio-sources)
 - [Feature Discovery](#feature-discovery)
@@ -53,11 +51,11 @@ import AudioAccessoryKit
 | iOS | 26.4+ |
 | iPadOS | 26.4+ |
 
-In the current Xcode 26.6 toolchain, AudioAccessoryKit is present in the device
-SDK but not the iPhone Simulator 26.5 SDK. Use a physical-device destination
-for this target. If the rest of the app must build for Simulator, isolate target
-membership or guard the import and implementation with
-`#if canImport(AudioAccessoryKit)` and provide a simulator stub.
+For customer installations the device must be in the EU and signed in with
+an EU Apple Account. Development and testing can take place in any region.
+The iOS 27.2 device SDK includes the framework. Its Simulator SDK does
+not. Guard imports and implementation with `#if canImport(AudioAccessoryKit)`
+and verify accessory behavior on hardware.
 
 ## Session Management
 
@@ -68,14 +66,14 @@ app by passing an `AccessoryControlDevice.Configuration` that describes the
 capabilities and any initial state the accessory supports:
 
 ```swift
-let accessory: ASAccessory  // Obtained from AccessorySetupKit pairing
+func registerAccessory(_ accessory: ASAccessory) async throws {
+    let configuration = AccessoryControlDevice.Configuration(
+        devicePlacement: .offHead,
+        deviceCapabilities: [.audioSwitching, .placement]
+    )
 
-let configuration = AccessoryControlDevice.Configuration(
-    devicePlacement: .offHead,
-    deviceCapabilities: [.audioSwitching, .placement]
-)
-
-try await AccessoryControlDevice.register(accessory, configuration)
+    try await AccessoryControlDevice.register(accessory, configuration)
+}
 ```
 
 Registration activates the specified capabilities and gives the system the
@@ -138,6 +136,21 @@ Automatic switching commonly uses these `AccessoryControlDevice.Capabilities`:
 
 Combine capabilities as needed. Do not declare `.placement` unless the
 accessory can keep the system updated with real placement state.
+
+## Spatial Audio and Head Tracking
+
+Treat the iOS 27 spatial audio additions as developer testing until Apple
+confirms customer availability. The iOS 27 release notes reserve fixed
+spatial audio for a later EU rollout. Check current release notes before
+promising support.
+
+- Declare supported `.audioSpatialization` and `.headTracking` capabilities.
+  Supply `spatialExtensionDescription` in the iOS 27 configuration.
+- Forward head-tracking frames from the accessory data provider using
+  `AudioAccessoryHeadTracking.Session.sendDataToAudioExtension(_:)`.
+- Check `AccessorySensorUpdates.isSupported` before consuming the frame
+  sequence in the rendering extension. Handle `.invalidDataSize` and
+  `.notActivated` without disrupting ordinary switching.
 
 ## Device Placement
 
@@ -340,6 +353,9 @@ do {
 
 ## References
 
+- [AudioAccessoryHeadTracking](https://sosumi.ai/documentation/audioaccessorykit/audioaccessoryheadtracking)
+- [AccessorySensorUpdates](https://sosumi.ai/documentation/audioaccessorykit/accessorysensorupdates)
+- [iOS 27 release notes](https://sosumi.ai/documentation/ios-ipados-release-notes/ios-ipados-27-release-notes)
 - Extended patterns (registration flow, placement monitoring, multi-device coordination): [references/audioaccessorykit-patterns.md](references/audioaccessorykit-patterns.md)
 - [AudioAccessoryKit framework](https://sosumi.ai/documentation/audioaccessorykit)
 - [Supporting automatic audio switching](https://sosumi.ai/documentation/audioaccessorykit/supporting-automatic-audio-switching)

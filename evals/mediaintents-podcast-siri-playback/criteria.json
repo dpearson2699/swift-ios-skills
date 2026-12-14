@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent implements the complete iOS 27 MediaIntents audio playback use-case group for podcasts using AudioSearch, scoped @AppEntity/@UnionValue types, and AudioPlaybackIntent.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Complete use-case group",
+      "description": "Implements both required halves of the audio playback use-case group, an `IntentValueQuery` accepting `AudioSearch` and an `@AppIntent(schema: .audio.playAudio)` intent.",
+      "max_score": 20
+    },
+    {
+      "name": "Scoped podcast entities and union",
+      "description": "Defines podcast entities with `@AppEntity(schema: .audio.podcastShow)` and/or `.audio.podcastEpisode` backed by `EntityQuery`, and scopes `@UnionValue` only to the supported podcast cases.",
+      "max_score": 20
+    },
+    {
+      "name": "All AudioSearch criteria cases",
+      "description": "Handles `.searchQuery`, `.unspecified`, and `.url` in `values(for:)`, returning recommendations, favorites, or recent episodes for `.unspecified` instead of an empty list.",
+      "max_score": 20
+    },
+    {
+      "name": "AudioPlaybackIntent and parameters",
+      "description": "Conforms the play intent to `AudioPlaybackIntent` (not deprecated `AudioStartingIntent`) and handles `PlaybackAttributes` and `QueueInsertionLocation` (`.next` / `.tail`).",
+      "max_score": 20
+    },
+    {
+      "name": "Avoids legacy and deprecated APIs",
+      "description": "Does not rely on legacy SiriKit `INPlayMediaIntent` or deprecated `AudioSearch(criteria:spotlightSearchResults:)`.",
+      "max_score": 20
+    }
+  ]
+}

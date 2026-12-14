@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent fixes child bundle ID, EXExtensionPointIdentifier, synchronous CrashedProcess lifetime and atomic persistence, batch symbolication with BinaryImageInfo, and Mac Catalyst unavailability.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Child bundle identifier",
+      "description": "Requires the extension bundle identifier to be a child of the main app bundle identifier (for example `com.example.wallet.crash-handler`).",
+      "max_score": 15
+    },
+    {
+      "name": "Extension point Info.plist",
+      "description": "Requires `EXAppExtensionAttributes` with `EXExtensionPointIdentifier` set to `com.apple.crash-reporter.extension` in the extension's `Info.plist`.",
+      "max_score": 20
+    },
+    {
+      "name": "Synchronous lifetime and persistence",
+      "description": "Rejects spawning `Task.detached` or letting `CrashedProcess` / `corpsePort` escape `processCrashReport(process:)`, requiring synchronous inspection and atomic local persistence (such as to an App Group container) or tightly bounded completion before returning.",
+      "max_score": 25
+    },
+    {
+      "name": "Batch symbolication and images",
+      "description": "Recommends batching addresses with `symbolicateAddresses(_:)` rather than calling `symbolicateAddress(_:)` in a loop, and preserving just the required `BinaryImageInfo` fields (`uuid`, `baseAddress`, `size`) for symbolication.",
+      "max_score": 20
+    },
+    {
+      "name": "Mac Catalyst unavailability",
+      "description": "States that `CrashReportExtension` supports iOS, iPadOS, and macOS 27.0+ and is unavailable to Mac Catalyst apps and iOS apps running on Macs with Apple silicon.",
+      "max_score": 20
+    }
+  ]
+}

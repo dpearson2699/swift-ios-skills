@@ -1,14 +1,11 @@
 ---
 name: swift-concurrency
-description: "Resolve Swift concurrency compiler errors, adopt approachable concurrency (SE-0466), and write data-race-safe async code. Use when fixing Sendable conformance errors, actor isolation warnings, or strict concurrency diagnostics; when adopting default MainActor isolation, @concurrent, nonisolated(nonsending), or Task.immediate; when designing actor-based architectures, structured concurrency with TaskGroup, or background work offloading; or when migrating from @preconcurrency to full Swift 6 strict concurrency."
+description: "Diagnose Swift concurrency errors and prevent data races. Use when fixing Sendable or actor isolation, adopting default MainActor isolation or @concurrent, structuring task groups and AsyncSequence pipelines, migrating to Swift 6 strict concurrency, or using Swift 6.4 async defer and cancellation shields."
 ---
 
 # Swift Concurrency
 
-Review, fix, and write concurrent Swift code targeting Swift 6.3+. Gate Swift
-6.4 / Xcode 27 beta cleanup APIs behind explicit toolchain and availability
-checks. Apply actor isolation, Sendable safety, and modern concurrency patterns
-with minimal behavior changes.
+Review concurrent Swift code against the project’s actual compiler, language mode, isolation settings and deployment targets. The examples use Swift 6.4 with Xcode 27. Preserve behavior on older targets.
 
 ## Contents
 
@@ -34,7 +31,7 @@ When diagnosing a concurrency issue, follow this sequence:
 
 - Copy the exact compiler diagnostic(s) and the offending symbol(s).
 - Identify the project's concurrency settings:
-  - Swift language version (must be 6.2+).
+  - Swift language mode (for example, `-swift-version 6`).
   - Xcode/toolchain version for version-specific features and release-note
     workarounds.
   - Whether Approachable Concurrency is enabled.
@@ -240,21 +237,18 @@ used in nonisolated context."
 
 ### Clock Epochs
 
-`ContinuousClock` and `SuspendingClock` now expose `.epoch` (SE-0473), enabling instant comparison and conversion between clock types.
+Use `systemEpoch` (SE-0473) to measure elapsed time relative to the clock’s origin. `ContinuousClock` includes sleep and `SuspendingClock` excludes it. Keep instants within the same clock and boot session.
 
 ```swift
 let continuous = ContinuousClock()
-let elapsed = continuous.now - continuous.epoch  // Duration since system boot
+let elapsed = continuous.now - continuous.systemEpoch
 ```
 
 ## Actor Isolation Rules
 
-1. All mutable shared state MUST be protected by an actor or global actor.
-2. `@MainActor` for all UI-touching code. No exceptions.
-   Global actors are actor isolation; use `@MainActor` as the standard pattern
-   for UI-bound shared state.
-3. Use `nonisolated` only for methods that access immutable (`let`) properties
-   or are pure computations.
+1. Isolate shared mutable state. Choose an actor, a global actor or an appropriate synchronization primitive for the access pattern.
+2. Isolate UI-bound state and operations with `@MainActor`. Keep independent work off the main actor when profiling shows it blocks rendering.
+3. A `nonisolated` method must respect isolation when it accesses protected state.
 4. Use `@concurrent` to explicitly move work off the caller's actor.
 5. Never use `nonisolated(unsafe)` unless you have proven data-race safety and
    exhausted safer alternatives. It is an unsafe audit boundary, not a
@@ -286,9 +280,7 @@ let elapsed = continuous.now - continuous.epoch  // Duration since system boot
 
 ### Async Defer (Swift 6.4+)
 
-`defer` blocks in async contexts can contain `await` in Swift 6.4+ (SE-0493).
-Use for async cleanup: closing connections, flushing buffers, or releasing
-resources that require an async call.
+Swift 6.4 adds `await` in `defer` blocks in async contexts (SE-0493). This works on iOS 26. Use `#if compiler(>=6.4)` only for source that must also build with older compilers.
 
 The defer body inherits the surrounding isolation and is implicitly awaited at
 scope exit. It does not suppress cancellation; cleanup that checks
@@ -338,11 +330,8 @@ try await withThrowingTaskGroup(of: Item.self) { group in
 - Cancellation is cooperative. Check `Task.isCancelled` or call
   `try Task.checkCancellation()` in loops.
 - Use `.task` modifier in SwiftUI -- it handles cancellation on view disappear.
-- Use `withTaskCancellationHandler` for cleanup.
-- Swift 6.4 / iOS 27+ beta: use `withTaskCancellationShield` only for short
-  cleanup or rollback that must complete after cancellation. Inside the shield,
-  `Task.isCancelled` is false and `Task.checkCancellation()` does not throw;
-  cancellation is observable again after the scope exits.
+- Use `withTaskCancellationHandler` to signal cancellation to underlying work. Its synchronous cancellation handler can race with the operation.
+- Swift 6.4 adds `withTaskCancellationShield` and `Task.hasActiveCancellationShield`. Both require iOS 27+. Keep the shield limited to essential cleanup or rollback. Cancellation is masked within that scope and observable again afterward.
 - Cancel stored tasks in `deinit` or `onDisappear`.
 
 ## Actor Reentrancy

@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent identifies macOS-only ScreenCaptureKit APIs unavailable on iOS 27 and provides accurate iOS 27 picker, stream recreation, frame-status, and background-mode replacements.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Picker replaces shareable content",
+      "description": "Flags `SCShareableContent` and manual `SCContentFilter` initializers as unavailable on iOS and replaces them with `SCContentSharingPicker.shared` and `SCContentSharingPickerObserver`.",
+      "max_score": 20
+    },
+    {
+      "name": "Unavailable config properties",
+      "description": "Flags `SCStreamConfiguration.captureMicrophone` and `minimumFrameInterval` as unavailable on iOS, noting that microphone capture is user-controlled through `showsMicrophoneControl` and `filter.isMicrophoneEnabled`.",
+      "max_score": 20
+    },
+    {
+      "name": "Recreate stream instead of update",
+      "description": "Flags `SCStream.updateConfiguration(_:)` (and `updateContentFilter(_:)`) as unavailable on iOS and states that the app must stop the stream and create a new `SCStream`.",
+      "max_score": 20
+    },
+    {
+      "name": "Still frames and SCFrameStatus",
+      "description": "Flags `SCScreenshotManager` as unavailable on iOS and explains reading still frames from an active `SCStream` `.screen` output while verifying `SCStreamFrameInfo.status` equals `SCFrameStatus.complete`.",
+      "max_score": 20
+    },
+    {
+      "name": "Missing background modes",
+      "description": "Flags missing `UIBackgroundModes` `screen-capture` (and `audio` for background mic), noting that backgrounding without `screen-capture` stops the stream with `SCStreamError.missingBackgroundMode`.",
+      "max_score": 20
+    }
+  ]
+}

@@ -8,14 +8,14 @@
 - [Manual Key Management](#manual-key-management)
 - [Handling Strings in Non-SwiftUI Code](#handling-strings-in-non-swiftui-code)
 - [Bundle Access Patterns](#bundle-access-patterns)
-- [Multi-Module / SPM Localization](#multi-module-spm-localization)
+- [Multi-Module / SPM Localization](#multi-module--spm-localization)
 - [Pluralization in String Catalogs](#pluralization-in-string-catalogs)
 - [Device Variations](#device-variations)
-- [Exporting for Translators (XLIFF / xcloc)](#exporting-for-translators-xliff-xcloc)
+- [Exporting for Translators (XLIFF / xcloc)](#exporting-for-translators-xliff--xcloc)
 - [String Catalog JSON Structure](#string-catalog-json-structure)
 - [Generated Localizable Symbols (Xcode 26+)](#generated-localizable-symbols-xcode-26)
 - [Testing Strategies](#testing-strategies)
-- [Migration from .strings / .stringsdict](#migration-from-strings-stringsdict)
+- [Migration from .strings / .stringsdict](#migration-from-strings--stringsdict)
 - [Best Practices](#best-practices)
 
 ## What is a String Catalog?
@@ -476,15 +476,15 @@ Xcode provides built-in pseudolocalization modes (Edit Scheme > Run > Options > 
 ### UI tests with locale override
 
 ```swift
+@MainActor
 func testGermanLayout() {
     let app = XCUIApplication()
     app.launchArguments += ["-AppleLanguages", "(de)"]
     app.launchArguments += ["-AppleLocale", "de_DE"]
     app.launch()
 
-    // Verify no truncation on key screens
     let saveButton = app.buttons["Speichern"]
-    XCTAssertTrue(saveButton.exists)
+    XCTAssertTrue(saveButton.waitForExistence(timeout: 5))
     XCTAssertTrue(saveButton.isHittable)
 }
 ```

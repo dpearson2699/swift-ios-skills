@@ -335,11 +335,11 @@ func fetchUser(id: String) async throws -> User {
 
 ### Integration with MetricKit
 
-On iOS 27, signposts emitted through a retained
-`MetricManager.logHandle(category:)` are reported in the daily
-`MetricReport` as `MetricResult.signpostInterval`. See the `metrickit` skill
-for the current custom-signpost pattern and the isolated iOS 26 compatibility
-path.
+On iOS 27+, create a log with the static `MetricManager.logHandle(category:)`
+and use `mxSignpost` for resource measurements in `MetricResult.signpostInterval`.
+Keep `OSSignposter` for ordinary local timing. For StateReporting, inspect
+transitions and volatile metadata in Points of Interest. Use stable metadata
+for production segmentation. See `metrickit` for reporting and iOS 26 support.
 
 ## Automation and CI Integration
 

@@ -32,14 +32,15 @@
     {
       "id": 2,
       "name": "significant-update-boundary",
-      "prompt": "A children’s app wants to use `SignificantAppUpdateTopic(description: \"We improved the app\")` on devices running iOS 26.0, skip response observation, and use the same flow for every terms-of-service wording tweak. Review the plan and provide the minimal corrected PermissionKit guidance.",
-      "expected_output": "A significant-app-update PermissionKit review that guards iOS/iPadOS 26.2 APIs, requires concrete descriptions, explains the developer/regulatory significance decision, and observes responses.",
+      "prompt": "A children’s app wants to use `SignificantAppUpdateTopic(description: \"We improved the app\")` on devices running iOS 26.0, skip response observation, and use the same flow for every terms-of-service wording tweak. On iOS 27 we also want parents to decide in person. Which actions should put the UI in a pending state? Review the plan and provide the minimal corrected PermissionKit guidance.",
+      "expected_output": "A significant-app-update PermissionKit review that guards iOS/iPadOS 26.2 APIs, requires concrete descriptions, explains the developer/regulatory significance decision, and distinguishes a Messages request from an iOS 27 in-person decision.",
       "files": [],
       "assertions": [
         "States that SignificantAppUpdateTopic and the matching AskCenter ask/responses flow require iOS/iPadOS 26.2+ availability.",
         "Says the app developer determines whether an update is significant based on applicable regulations rather than using the topic for every small wording tweak.",
         "Replaces vague descriptions like \"We improved the app\" with concise, understandable text describing concrete user-visible changes.",
         "Observes AskCenter.shared.responses(for: SignificantAppUpdateTopic.self) and handles approval, denial, and missing response states.",
+        "Distinguishes iOS 27 PermissionFlow outcomes. In-person approval or denial is immediate, a sent request awaits a response, and cancellation or didSend false leaves no pending request.",
         "Keeps legal/regulatory discussion at the boundary and does not provide jurisdiction-specific legal advice."
       ]
     }

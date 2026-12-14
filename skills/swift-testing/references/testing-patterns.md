@@ -13,7 +13,7 @@
 - Mocking and Test Doubles
 - Testable Architecture
 - Async and Concurrent Tests
-- XCTest UI Tests — Page Object Pattern
+- UI Tests and the Page Object Pattern
 - Performance Testing
 - Snapshot Testing
 - Test Attachments
@@ -338,7 +338,7 @@ func recordMissingUser() {
 }
 ```
 
-Use native Swift Testing APIs for new Swift Testing tests. Keep UI automation, performance measurement, and Objective-C exception tests in XCTest.
+Use native Swift Testing assertions in new tests. Keep XCTest for `measure` and Objective-C exception tests. The interoperability mode controls failure reporting. It does not change which UI tests Xcode can run.
 
 ## Mocking and Test Doubles
 
@@ -445,9 +445,28 @@ class ProfileViewModel {
 }
 ```
 
-## XCTest UI Tests — Page Object Pattern
+## UI Tests and the Page Object Pattern
 
-Swift Testing does not support UI testing. Use XCTest with XCUITest for all UI tests.
+Keep UI automation in a UI test bundle with `XCUIAutomation`. Launch a fresh app per test and wait for an observable state. The [Xcode 27.3 RC release notes](https://sosumi.ai/documentation/xcode-release-notes/xcode-27_3-release-notes) introduce support for `@MainActor` Swift Testing UI tests alongside existing XCTest UI tests.
+
+```swift
+import Testing
+import XCUIAutomation
+
+@MainActor
+struct CheckoutUITests {
+    @Test func checkoutOpensReview() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let checkout = app.buttons["checkout"]
+        try #require(checkout.waitForExistence(timeout: 5))
+        checkout.tap()
+        #expect(app.navigationBars["Review order"].waitForExistence(timeout: 5))
+    }
+}
+```
+
+Use `XCTestCase` on Xcode 27.2 and earlier. This pattern also works on newer versions.
 
 ```swift
 class LoginUITests: XCTestCase {
@@ -539,7 +558,7 @@ Always test Dark Mode and large Dynamic Type in snapshots.
 Attach diagnostic data to test results for debugging failures:
 
 ```swift
-@Test func generateReport() async throws {
+@Test func generatedReportIsValid() throws {
     let report = try generateReport()
     // Attach the output for later inspection
     Attachment.record(report.data, named: "report.json")
@@ -547,7 +566,7 @@ Attach diagnostic data to test results for debugging failures:
 }
 
 // Attach from a file URL
-@Test func processImage() async throws {
+@Test func processedImageAttachment() async throws {
     let output = try processImage()
     let attachment = try await Attachment(contentsOf: output.url, named: "result.png")
     Attachment.record(attachment)
@@ -574,7 +593,7 @@ Exit testing runs the closure in a subprocess. The test passes if the process ex
 
 ```text
 Tests/AppTests/          # Swift Testing (Models/, ViewModels/, Services/)
-Tests/AppUITests/        # XCTest UI tests (Pages/, Flows/)
+Tests/AppUITests/        # UI tests (Pages/, Flows/)
 Tests/Fixtures/          # Test data (JSON, images)
 Tests/Mocks/             # Shared mock implementations
 ```
@@ -645,7 +664,7 @@ Do not put `@available` on a suite type or a type that contains a suite; Swift T
 
 ### Review Checklist
 
-- [ ] All new tests use Swift Testing (`@Test`, `#expect`), not XCTest assertions
+- [ ] UI automation uses a UI test target and a runner supported by the project’s Xcode version
 - [ ] Test names describe behavior (`fetchUserReturnsNilOnNetworkError` not `testFetchUser`)
 - [ ] Error paths have dedicated tests
 - [ ] Async tests use `confirmation()`, not `Task.sleep`

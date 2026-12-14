@@ -1,6 +1,6 @@
 ---
 name: swift-api-design-guidelines
-description: "Apply Swift API Design Guidelines to name, label, and document Swift APIs. Covers argument label rules (prepositional phrase rule, grammatical phrase rule, first-label omission), mutating/nonmutating pair naming (-ed/-ing participle pattern, form- prefix, sort/sorted, formUnion/union), side-effect naming (noun for pure, verb for mutating), documentation comment structure (summary by declaration kind, O(1) complexity rule), clarity at call site, role-based naming, protocol naming (-able/-ible/-ing), default arguments over method families, casing conventions, and terminology. Use when designing new Swift APIs, reviewing naming and argument labels, writing documentation comments, or refactoring for call site clarity."
+description: "Apply Swift API Design Guidelines to name, label, and document Swift APIs. Use when designing new Swift APIs, reviewing argument labels and call-site clarity, naming mutating and nonmutating pairs (-ed/-ing or form- prefixes) or protocols, choosing default arguments over overloads, or writing Swift documentation comments."
 ---
 
 # Swift API Design Guidelines

@@ -39,6 +39,18 @@
         "Mentions current screenshot size compliance, including 6.9-inch iPhone and 13-inch iPad requirements when applicable.",
         "Does not expand into a full keyword plan or marketing copy rewrite."
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "Our Xcode 27.2 build targets iOS 26 and tracks users across companies. The expanded ATT sheet never appears in Simulator. We also treat Additional Information as an opt-in and plan a fresh prompt on each launch in Germany. Review eligibility, Info.plist setup, testing, and re-prompting before submission.",
+      "expected_output": "A consent-first review covering 27.2 availability, the standard fallback, regional eligibility, testing and unanswered prompts.",
+      "files": [],
+      "expectations": [
+        "Uses the iOS 27.2 preferExpandedInterface API with the standard authorization path for iOS 26.",
+        "Keeps tracking off unless authorized and explains why Additional Information returns notDetermined.",
+        "Checks EU device location and account eligibility, the German requirement, the one-year limit after an answer and the standard purpose string.",
+        "Explains how to test on a physical device and why Simulator cannot verify the expanded sheet."
+      ]
     }
   ]
 }

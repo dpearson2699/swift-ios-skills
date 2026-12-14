@@ -2,7 +2,7 @@
 
 Complete implementation patterns for TipKit including custom styles, event-based
 rules, tip groups, testing strategies, onboarding flows, and SwiftUI previews.
-Examples target iOS 17+ with Swift 6.3 conventions unless a section explicitly
+Examples target iOS 17+ with Swift 6.4 conventions unless a section explicitly
 calls out a newer availability requirement.
 
 ## Contents
@@ -233,33 +233,34 @@ struct DocumentView: View {
 
 ### Event Donations with Associated Values
 
-Attach a `DonationValue` to event donations for richer rule evaluation.
-Use `Codable`-conforming types to provide context about each donation.
+Attach a `Codable` and `Sendable` associated value to `Tips.Event` donations for
+richer rule evaluation. Each `Donation` already supplies a `date`, so include
+only your domain fields.
 
 ```swift
 struct DetailedTip: Tip {
     struct DonationInfo: Codable, Sendable {
         let category: String
-        let timestamp: Date
     }
 
     static let itemViewed = Tips.Event<DonationInfo>(id: "itemViewed")
 
     var rules: [Rule] {
         #Rule(Self.itemViewed) {
-            $0.donations.filter {
+            $0.donations.filter({
                 $0.category == "premium"
-            }.count >= 3
+            }).count >= 3
         }
     }
 
     var title: Text { Text("Unlock Premium Content") }
 }
 
-// Donate with associated value
-DetailedTip.itemViewed.sendDonation(
-    DetailedTip.DonationInfo(category: "premium", timestamp: .now)
-)
+func recordItemView(category: String) {
+    DetailedTip.itemViewed.sendDonation(
+        DetailedTip.DonationInfo(category: category)
+    )
+}
 ```
 
 ## Custom TipViewStyle

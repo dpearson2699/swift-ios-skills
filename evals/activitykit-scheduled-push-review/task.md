@@ -6,4 +6,4 @@ A travel app team wrote a short plan for a flight-board Live Activity and wants 
 
 ## Output Specification
 
-Create `flight-live-activity-review.md` with a correction-focused review. Include corrected Swift or payload snippets only where they clarify the review.
+Create `flight-live-activity-review.md` with a correction-focused review covering the scheduled request signature, style choice and availability, required push-to-start payload fields, frequent-update configuration and runtime checks, and active versus ended display lifetimes. Include concise Swift or payload snippets where they clarify the review.

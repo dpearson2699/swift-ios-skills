@@ -18,8 +18,8 @@
       "max_score": 15
     },
     {
-      "name": "Legacy voice requirements",
-      "description": "For legacy `GKVoiceChat`, includes microphone usage description, audio session activation, `GKVoiceChat.isVoIPAllowed()`, channel start, and `isActive` microphone control.",
+      "name": "SharePlay invitations",
+      "description": "Explains how to migrate off unsupported `GKVoiceChat` on iOS using `GKMatchmakerViewController` for standard SharePlay invites or `GKMatchmaker.shared().startGroupActivity(playerHandler:)` (and `stopGroupActivity()`) for custom match UI.",
       "max_score": 20
     },
     {

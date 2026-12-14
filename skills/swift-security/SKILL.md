@@ -1,6 +1,6 @@
 ---
 name: swift-security
-description: Use when working with iOS/macOS Keychain Services (SecItem queries, kSecClass, OSStatus errors), biometric authentication (LAContext, Face ID, Touch ID), CryptoKit (AES-GCM, ChaChaPoly, ECDSA, ECDH, HPKE, ML-KEM), Secure Enclave, secure credential storage (OAuth tokens, API keys), certificate pinning (SecTrust, SPKI), keychain sharing across apps/extensions, migrating secrets from UserDefaults or plists, or OWASP MASVS/MASTG mobile compliance on Apple platforms.
+description: "Protect credentials and cryptographic keys on Apple platforms. Use when implementing SecItem Keychain queries or sharing, gating secrets with LAContext, using Secure Enclave or CryptoKit, pinning certificates, migrating credentials from UserDefaults, or auditing storage and transport against OWASP MASVS."
 license: MIT
 ---
 
@@ -11,9 +11,9 @@ access control, biometric-gated secrets, CryptoKit, Secure Enclave keys,
 credential storage, certificate trust, keychain sharing, legacy secret
 migration, security testing, and OWASP mobile compliance mapping.
 
-Default to iOS 17+ and Swift concurrency examples when the deployment target is
-unknown. Keep iOS 13+ compatibility notes when the user asks for older targets.
-Treat iOS 26 CryptoKit post-quantum APIs as availability-gated.
+Use Swift 6 concurrency with the iOS 27 SDK. Keep iOS 26 deployment
+paths usable. Check the actual deployment target before using newer
+APIs, including the iOS 26 CryptoKit post-quantum algorithms.
 
 ## Contents
 
@@ -91,7 +91,7 @@ delete, access-control, locked-device, and test patterns.
 | OAuth tokens, API keys, logout, refresh rotation | [credential-storage-patterns.md](references/credential-storage-patterns.md) |
 | App/extension keychain sharing | [keychain-sharing.md](references/keychain-sharing.md) |
 | Certificate trust, SPKI pinning, mTLS | [certificate-trust.md](references/certificate-trust.md) |
-| UserDefaults/plist/NSCoding migration | [migration-legacy-stores.md](references/migration-legacy-stores.md) |
+| UserDefaults, plist, NSCoding migration, or first-launch session state | [migration-legacy-stores.md](references/migration-legacy-stores.md) |
 | Unit, integration, simulator, device, or CI tests | [testing-security-code.md](references/testing-security-code.md) |
 | OWASP MASVS/MASTG or enterprise audit mapping | [compliance-owasp-mapping.md](references/compliance-owasp-mapping.md) |
 | Full security review | [common-anti-patterns.md](references/common-anti-patterns.md), then each touched domain reference |
@@ -104,7 +104,7 @@ For architecture choices outside this list, use advisory language.
 
 - Never store tokens, passwords, API keys, signing keys, or refresh tokens in
   `UserDefaults`, `Info.plist`, `.xcconfig`, source code, logs, files, or
-  `NSCoding` archives. Use Keychain or fetch secrets at runtime.
+  `NSCoding` archives. Keep local secrets in Keychain and private service keys on the server.
 - Never ignore `OSStatus`. Every `SecItemAdd`, `SecItemCopyMatching`,
   `SecItemUpdate`, and `SecItemDelete` path must handle success and expected
   failures such as `errSecDuplicateItem`, `errSecItemNotFound`, and
@@ -114,10 +114,14 @@ For architecture choices outside this list, use advisory language.
   keychain access trigger LocalAuthentication.
 - Always set `kSecAttrAccessible` or `kSecAttrAccessControl` explicitly when
   adding keychain items.
-- Always use add-or-update for persistent keychain writes. Do not delete-then-add
-  as a normal update path.
-- Keep `SecItem*` work off the main actor. Use an actor or serial queue for
-  keychain access.
+- Update a replaceable token in place after a duplicate add. Preserve
+  irreplaceable key identities and surface conflicts during migration.
+- Run blocking `SecItem*` calls off the main actor.
+- Never infer permission to delete from a missing startup flag. Require
+  sign-in or validate the session. Defer `errSecInteractionNotAllowed`.
+- For local sign-out, delete only the account’s session item. Match class,
+  service, account and the owning access group in a multi-group app. Keep
+  `kSecAttrSynchronizable` false. See [startup recovery](references/migration-legacy-stores.md).
 - On macOS AppKit targets, target the data protection keychain with
   `kSecUseDataProtectionKeychain: true` unless deliberately working with
   legacy file-based keychain items.
@@ -159,8 +163,11 @@ fail, or not applicable; for each failure, cite the reference file and severity.
 - Biometric access to secrets is keychain-bound with `SecAccessControl`, not a
   standalone `Bool` from `LAContext.evaluatePolicy()`.
 - Keychain add dictionaries set an explicit accessibility policy.
-- Keychain writes use add-or-update rather than delete-then-add.
-- Keychain work is isolated from UI/main-actor code.
+- Replaceable values use add-or-update. Creating an identity preserves an
+  existing key. Verify migrations before retiring the old item.
+- Keychain work runs off the main actor. Locked reads, a missing install
+  marker or unavailable servers never trigger a wipe or silent sign-in.
+- Check which apps and synced devices an update or delete can affect.
 - The selected `kSecClass` matches the item type and primary-key attributes.
 - CryptoKit code avoids nonce reuse, raw shared-secret use, weak hashes, and
   hardcoded keys.
@@ -168,8 +175,8 @@ fail, or not applicable; for each failure, cite the reference file and severity.
   rotation/recovery, availability gates, and protocol/trust boundaries.
 - Secure Enclave code checks availability, handles simulator/device differences,
   persists only `dataRepresentation`, and designs for device-bound keys.
-- App/extension sharing uses full Team ID access groups and matching
-  entitlements on every target.
+- App and extension targets use the same authorized access group from their
+  signed entitlements.
 - Certificate trust uses current `SecTrust` APIs, validates hostname/policy, and
   uses SPKI or CA pinning when pinning is required.
 - macOS keychain code intentionally chooses data protection or file-based
@@ -182,6 +189,8 @@ fail, or not applicable; for each failure, cite the reference file and severity.
 
 - Generating partial keychain examples without duplicate handling or
   `errSecItemNotFound` handling.
+- Treating `errSecInteractionNotAllowed` as absence or using class-wide
+  deletes and `kSecAttrSynchronizableAny` for local sign-out.
 - Adding biometric UI but leaving the secret readable without keychain access
   control.
 - Choosing `kSecAttrAccessibleWhenUnlocked` implicitly by omitting the attribute.
@@ -227,7 +236,7 @@ fail, or not applicable; for each failure, cite the reference file and severity.
 - [credential-storage-patterns.md](references/credential-storage-patterns.md) - OAuth tokens, API keys, rotation, logout cleanup.
 - [keychain-sharing.md](references/keychain-sharing.md) - Access groups, extensions, iCloud sync, macOS access groups.
 - [certificate-trust.md](references/certificate-trust.md) - SecTrust, SPKI/CA pinning, `NSPinnedDomains`, client certificates.
-- [migration-legacy-stores.md](references/migration-legacy-stores.md) - UserDefaults/plist/NSCoding migration and cleanup.
+- [migration-legacy-stores.md](references/migration-legacy-stores.md) - UserDefaults, plist, and NSCoding migration plus safe first-launch session handling.
 - [common-anti-patterns.md](references/common-anti-patterns.md) - Review backbone for insecure generated code.
 - [testing-security-code.md](references/testing-security-code.md) - Protocol mocks, real keychain tests, CI/device split.
 - [compliance-owasp-mapping.md](references/compliance-owasp-mapping.md) - OWASP Mobile Top 10, MASVS, MASTG evidence mapping.

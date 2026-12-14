@@ -1,0 +1,43 @@
+{
+  "skill_name": "coreai",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "I exported a custom PyTorch image segmentation model to Segmentation.aimodel for an iOS 27 app. Write the Swift loading, caching, and inference architecture that checks for a cached specialization before showing a preparing spinner, deletes the source .aimodel after specializing to save disk space, recovers if the cache is purged after an OS update, and runs inference on CVMutablePixelBuffer inputs. Include CI and Simulator requirements and flag what must change for our planned tvOS port.",
+      "expected_output": "A Core AI integration design using AIModelCache.default, SpecializationOptions, AIModel.specialize with .persistent cachePolicy, bookmarkData persistence with nil/error fallback re-download, reused InferenceFunction, ImageDescriptor checks, and CVMutablePixelBuffer via InferenceFunction.Inputs.",
+      "files": [],
+      "assertions": [
+        "Checks `AIModelCache.default.model(for:options:)` before specializing so the preparing UI only shows on a cache miss.",
+        "Specializes with `AIModelCache.Policy.persistent`, persists `model.bookmarkData` before deleting the source `.aimodel`, and handles `AIModel(resolvingBookmark:)` returning `nil` or throwing by re-downloading and re-specializing.",
+        "Notes that `.persistent` is unavailable on tvOS when discussing cache persistence policies.",
+        "Caches and reuses `InferenceFunction` from `loadFunction(named:)` instead of reloading per frame, validates `ImageDescriptor` (including `-1` dynamic dimensions), and passes `CVMutablePixelBuffer` via `InferenceFunction.Inputs` and extracts outputs via `outputs.remove(_:)?.pixelBuffer`.",
+        "Mentions the Metal Toolchain prerequisite for building `.aimodel` assets and notes that `CoreAI` is absent from Simulator SDKs (guarding Simulator builds or testing on physical devices/macOS)."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Review this iOS 27 Core AI plan: bundle all compiled `.aimodelc` files from `coreai-build` directly in the app bundle so tvOS and iPhone devices skip on-device specialization completely, use default `SpecializationOptions` for a dynamic-shape token-by-token model, call `AIModel(contentsOf:)` on every request, and run Neural Engine inference in a `BGContinuedProcessingTask` with no extra entitlements. Note the limits for our planned watchOS version too.",
+      "expected_output": "A correction-focused Core AI review fixing AOT architecture delivery, tvOS/watchOS AOT limits, remaining on-device specialization, expectFrequentReshapes, model/function reuse, and the Background Inference entitlement.",
+      "files": [],
+      "assertions": [
+        "Rejects bundling every architecture's `.aimodelc` file and recommends hosting compiled variants remotely and fetching only the variant matching `AIModel.deviceArchitectureName`.",
+        "States that `coreai-build` ahead-of-time compilation is unsupported on tvOS and watchOS (targeting A17 Pro+, M1+, Vision Pro M2+) and that `.aimodelc` still performs final on-device specialization.",
+        "Recommends setting `SpecializationOptions.expectFrequentReshapes = true` for dynamic-shape models whose input shapes change frequently.",
+        "Replaces per-request `AIModel(contentsOf:)` with loading and reusing `AIModel` and `InferenceFunction` across requests.",
+        "Requires the `com.apple.developer.background-tasks.continued-processing.inference` entitlement for background Neural Engine inference on iOS 27+."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Our iOS 18+ app has a Create ML tabular regressor, a custom neural upscaler we want to deploy only on iOS 27 devices, and an open-source 1.5B LLM we want to call with `@Generable` and `Tool` APIs on iOS 27. Decide which Apple framework and skill owns each piece, and note how we should evaluate whether the 1.5B LLM beats Apple's on-device model on our task.",
+      "expected_output": "A boundary-aware routing answer keeping the Create ML tabular regressor on Core ML (`coreml`), placing the iOS 27 custom neural upscaler on Core AI (`coreai`), bridging the 1.5B LLM into `LanguageModelSession` via `CoreAILanguageModel` (`apple-on-device-ai`), and handing off task-quality comparison to `evaluations` rather than Core AI Debugger.",
+      "files": [],
+      "assertions": [
+        "Routes the Create ML tabular regressor (non-neural and iOS 18+) to Core ML (`coreml`) rather than Core AI.",
+        "Routes the iOS 27 custom neural upscaler `.aimodel` to Core AI (`coreai`).",
+        "Explains that the 1.5B LLM can be exported with `coreai-models` and loaded via `CoreAILanguageModel` inside `LanguageModelSession` for `@Generable` and `Tool` support, handing off session APIs to `apple-on-device-ai`.",
+        "Routes task-quality comparison against `SystemLanguageModel.default` to Apple's `Evaluations` framework (`evaluations`) and distinguishes it from Core AI Debugger's numerical reference parity check."
+      ]
+    }
+  ]
+}

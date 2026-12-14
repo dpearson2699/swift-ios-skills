@@ -27,13 +27,13 @@
     },
     {
       "id": 2,
-      "prompt": "Audit these SceneKit maintenance snippets: scene.setAttribute([\"UnitMetersPerUnit\": 1.0], forKey: SCNScene.Attribute.unit.rawValue); node.physicsBody = SCNPhysicsBody(type: .dynamic, shape: SCNPhysicsShape(geometry: mesh)); and a plan to rewrite gameplay scoring with GameKit while touching the 3D scene. What should change?",
-      "expected_output": "A SceneKit maintenance review that replaces undocumented scene attribute usage with documented load options or scene attributes, fixes the SCNPhysicsShape initializer, and keeps GameKit limited to a Game Center handoff.",
+      "prompt": "Audit these SceneKit maintenance snippets (`scene.setAttribute([\"UnitMetersPerUnit\": 1.0], forKey: SCNScene.Attribute.unit.rawValue)` and `node.physicsBody = SCNPhysicsBody(type: .dynamic, shape: SCNPhysicsShape(geometry: mesh))`) and a plan to rewrite gameplay scoring with GameKit while touching the 3D scene. Explain what should change, which real SCNScene.Attribute metadata keys exist, whether the SCNPhysicsShape(geometry:) spelling is accepted in Swift, what resulting shape it creates, whether it suits a dynamic body, and where GameKit belongs.",
+      "expected_output": "A SceneKit maintenance review that rejects undocumented SCNScene.Attribute.unit and uses SCNSceneSource.LoadingOption.convertUnitsToMeters alongside real SCNScene.Attribute metadata keys, confirms SCNPhysicsShape(geometry:) and explicit options: nil are both valid while explaining the default convex hull shape, primitive optimization, options, and dynamic body cost trade-offs, and keeps GameKit limited to a Game Center handoff.",
       "files": [],
       "assertions": [
         "Flags SCNScene.Attribute.unit as unsupported and uses SCNSceneSource.LoadingOption.convertUnitsToMeters for load-time unit scaling.",
         "Mentions documented SCNScene.Attribute keys only for scene metadata such as startTime, endTime, frameRate, or upAxis.",
-        "Corrects SCNPhysicsShape construction to include the options: parameter.",
+        "Confirms SCNPhysicsShape(geometry:) and explicit options: nil are both valid in Swift, notes that an arbitrary mesh defaults to a convex hull while basic primitives can use optimized primitive shapes, and advises simplified primitives or explicit SCNPhysicsShape.Option.type choices for dynamic body performance.",
         "Keeps GameKit out of SceneKit rendering/gameplay scene-graph guidance except as a boundary handoff for Game Center features."
       ]
     }

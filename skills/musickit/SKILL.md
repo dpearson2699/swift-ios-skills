@@ -1,13 +1,14 @@
 ---
 name: musickit
-description: "Integrate Apple Music playback, catalog search, and Now Playing metadata using MusicKit and MediaPlayer. Use when adding music search, Apple Music subscription flows, queue management, playback controls, remote command handling, or Now Playing info to iOS apps."
+description: "Use MusicKit for Apple Music catalog, library and playback integration. Use when searching Apple Music, handling subscriptions, editing playlists, managing ApplicationMusicPlayer queues, or supporting iOS 26 MediaPlayer controls. For iOS 27 system controls use nowplaying, for Siri playback use mediaintents, and for audio analysis use musicunderstanding."
 ---
 
 # MusicKit
 
-Search the Apple Music catalog, manage playback with `ApplicationMusicPlayer`,
-check subscriptions, and publish Now Playing metadata via `MPNowPlayingInfoCenter`
-and `MPRemoteCommandCenter`.
+Search Apple Music, manage the library and play songs with `ApplicationMusicPlayer`.
+On iOS 27+, use `mediaintents` for Siri playback and `musicunderstanding` for
+analysis of unprotected files or PCM. FairPlay-protected catalog tracks cannot
+serve as analysis inputs.
 
 ## Contents
 
@@ -29,7 +30,7 @@ and `MPRemoteCommandCenter`.
 1. Verify the MusicKit App Service, bundle identifier, purpose string, and background-audio mode before debugging code.
 2. Request authorization, then model every non-authorized state explicitly.
 3. Search or load catalog content and check `MusicSubscription.current` before queueing playback.
-4. Choose `ApplicationMusicPlayer` for app-scoped playback; wire Now Playing and remote commands only when the app owns those surfaces.
+4. Use `ApplicationMusicPlayer` for app-scoped playback. Check who publishes system controls before adding a custom player.
 5. Test authorized, denied, unsubscribed, offline, queue failure, interruption, and track-change states. Fix the smallest failing layer, restore the fixture, and rerun the same state matrix.
 
 ## Setup
@@ -163,70 +164,54 @@ struct MusicOfferView: View {
 
 `ApplicationMusicPlayer` plays Apple Music content independently from the Music app. It does not affect the system player's state.
 
+Call `ApplicationMusicPlayer.shared` directly for async operations. A player stored on a main-actor type can trigger a Swift 6 isolation error when calling nonisolated methods.
+
 ```swift
-let player = ApplicationMusicPlayer.shared
+import MusicKit
 
 func playSong(_ song: Song) async throws {
-    player.queue = [song]
-    try await player.play()
+    ApplicationMusicPlayer.shared.queue = [song]
+    try await ApplicationMusicPlayer.shared.play()
 }
 
 func pause() {
-    player.pause()
+    ApplicationMusicPlayer.shared.pause()
 }
 
 func skipToNext() async throws {
-    try await player.skipToNextEntry()
+    try await ApplicationMusicPlayer.shared.skipToNextEntry()
 }
 ```
 
 ### Observing Playback State
 
-```swift
-func observePlayback() {
-    // player.state is an @Observable property
-    let state = player.state
-    switch state.playbackStatus {
-    case .playing:
-        break
-    case .paused:
-        break
-    case .stopped, .interrupted, .seekingForward, .seekingBackward:
-        break
-    @unknown default:
-        break
-    }
-}
-```
+`MusicPlayer.State` and `MusicPlayer.Queue` conform to `ObservableObject`. Observe `state.playbackStatus` and `queue.currentEntry` so the UI follows external playback changes. See the [SwiftUI player](references/musickit-patterns.md#swiftui-player-view) for the bindings.
 
 ## Queue Management
 
-Build and manipulate the playback queue using `ApplicationMusicPlayer.Queue`.
+Replace the queue to start a new selection. Insert at `.tail` to append songs or `.afterCurrentEntry` to play one next.
 
 ```swift
-// Initialize with multiple items
 func playAlbum(_ album: Album) async throws {
-    player.queue = [album]
-    try await player.play()
+    ApplicationMusicPlayer.shared.queue = [album]
+    try await ApplicationMusicPlayer.shared.play()
 }
 
-// Append songs to the existing queue
 func appendToQueue(_ songs: [Song]) async throws {
-    try await player.queue.insert(songs, position: .tail)
+    try await ApplicationMusicPlayer.shared.queue.insert(songs, position: .tail)
 }
 
-// Insert song to play next
 func playNext(_ song: Song) async throws {
-    try await player.queue.insert(song, position: .afterCurrentEntry)
+    try await ApplicationMusicPlayer.shared.queue.insert(song, position: .afterCurrentEntry)
 }
 ```
 
 ## Now Playing Info
 
-Update `MPNowPlayingInfoCenter` so the Lock Screen, Control Center, and CarPlay
-display current track metadata. This is essential when playing custom audio
-(non-MusicKit sources). `ApplicationMusicPlayer` handles this automatically for
-Apple Music content.
+`ApplicationMusicPlayer` handles Now Playing for Apple Music. For custom audio,
+use `nowplaying` and `MediaSession` on iOS 27+. The examples below use
+`MPNowPlayingInfoCenter` and `MPRemoteCommandCenter` for iOS 26. Mixing
+MediaPlayer and NowPlaying for local playback has undefined behavior.
 
 ```swift
 import MediaPlayer
@@ -261,8 +246,8 @@ func setArtwork(_ image: UIImage) {
 
 ## Remote Command Center
 
-Register handlers for `MPRemoteCommandCenter` to respond to Lock Screen controls,
-AirPods tap gestures, and CarPlay buttons.
+On iOS 27+, declare `MediaCommand` controls on the session. On iOS 26,
+register the following MediaPlayer handlers once and remove them on teardown.
 
 ```swift
 func setupRemoteCommands() {
@@ -329,11 +314,8 @@ func enableScrubbing() {
 - [ ] `hasCloudLibraryEnabled` checked before library writes
 - [ ] `ApplicationMusicPlayer` used (not `SystemMusicPlayer`) for app-scoped playback
 - [ ] Background audio mode enabled if music plays in background
-- [ ] Now Playing info updated on every track change (for custom audio)
-- [ ] Remote command handlers return `.success` for supported commands
-- [ ] Unsupported remote commands disabled with `isEnabled = false`
-- [ ] Artwork provided in Now Playing info for Lock Screen display
-- [ ] Elapsed playback time updated periodically for scrubber accuracy
+- [ ] Only one publisher owns track metadata, artwork, elapsed time and playback rate
+- [ ] Custom controls match the active player and support only actions it can perform
 - [ ] Subscription offer presented when user lacks Apple Music subscription
 
 ## References

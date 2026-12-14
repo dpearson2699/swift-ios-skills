@@ -1,6 +1,6 @@
 ---
 name: pencilkit
-description: "Add Apple Pencil drawing with PKCanvasView, PKToolPicker, PKDrawing serialization/export, stroke inspection, and PencilKit/PaperKit handoffs. Use when building drawing apps, annotation features, handwriting capture, signature fields, content-version-safe ink workflows, or Apple Pencil-powered experiences on iOS/iPadOS/visionOS."
+description: "Add Apple Pencil drawing and ink recognition with PencilKit. Use when integrating PKCanvasView, PKToolPicker, PKDrawing serialization, content-version compatibility, or PencilKit and PaperKit handoffs, or when adding iOS 27+ handwriting recognition with PKStrokeRecognizer, stable stroke IDs, or programmatic stroke selection and erasure."
 ---
 
 # PencilKit
@@ -18,6 +18,7 @@ tools with `PKToolPicker`, serialize drawings with `PKDrawing`, and wrap PencilK
 - [Content Version Compatibility](#content-version-compatibility)
 - [Exporting to Image](#exporting-to-image)
 - [Stroke Inspection](#stroke-inspection)
+- [Handwriting Recognition (iOS 27+)](#handwriting-recognition-ios-27)
 - [SwiftUI Integration](#swiftui-integration)
 - [PaperKit Relationship](#paperkit-relationship)
 - [Common Mistakes](#common-mistakes)
@@ -134,9 +135,10 @@ class DrawingViewController: UIViewController {
 
 ### Custom Tool Picker Items
 
-Create a tool picker with specific tools. `PKToolPicker(toolItems:)` and
-custom tool picker item classes require iOS/iPadOS 18+, Mac Catalyst 18+, and
-visionOS 2+; those item classes are available on macOS starting in macOS 26.
+Create a tool picker with specific tools. `PKToolPicker(toolItems:)` and custom
+tool picker items require iOS/iPadOS 18+, Mac Catalyst 18+, or visionOS 2+.
+Native macOS 26+ exposes only the base, inking, and eraser tool picker items
+(`PKToolPickerItem`, `PKToolPickerInkingItem`, and `PKToolPickerEraserItem`).
 
 ```swift
 let toolPicker = PKToolPicker(toolItems: [
@@ -239,8 +241,7 @@ case .version1:
 case .version2:
     // iPadOS 17-era inks: monoline, fountain pen, watercolor, crayon
     syncIfRecipientsSupportVersion2(drawing)
-case .version3, .version4:
-    // Later features such as barrel-roll data and Reed Pen
+case .version3, .version4, .version5:
     syncEditableOnlyToCurrentClients(drawing)
 @unknown default:
     showReadOnlyPreview(for: drawing)
@@ -289,11 +290,49 @@ for stroke in drawing.strokes {
 }
 ```
 
+### Stroke IDs and selection on iOS 27+
+
+Keep `PKStroke.id` and `PKStrokePath.id` stable. Each path needs a unique ID. Set `canvasView.selection` to a set of stroke UUIDs and observe `canvasViewSelectionDidChange(_:)`. For precise erasure, use `drawing.erasePath(_:mask:transform:)` or its nonmutating counterpart `erasingPath(_:mask:transform:)`. Use `bezierRepresentation` to export a path.
+
+Stroke render state requires `PKContentVersion.version5`. Bridge `PKStroke.RenderState` to Objective-C with `PKStrokeRenderStateReference`. Preserve a preview for iOS 26 recipients.
+
 ### Constructing Strokes Programmatically
 
 Load [Constructing Strokes Programmatically](references/pencilkit-patterns.md#constructing-strokes-programmatically)
 only for generated ink paths; ordinary drawing and inspection do not need the
 advanced constructors.
+
+## Handwriting Recognition (iOS 27+)
+
+Use the `PKStrokeRecognizer` actor (iOS/iPadOS/macOS/visionOS 27+) for on-device handwriting recognition, Spotlight-indexable text generation, and ink search. Reuse one recognizer per document and serialize updates with searches for that drawing. Map non-`Sendable` results to stroke IDs and bounds on the recognizer actor.
+
+```swift
+import PencilKit
+
+struct InkMatch: Sendable {
+    let strokeIDs: Set<UUID>
+    let bounds: CGRect
+}
+
+@available(iOS 27.0, *)
+func recognizeAndSearch(
+    drawing: PKDrawing,
+    query: String,
+    in recognizer: isolated PKStrokeRecognizer
+) async -> (indexable: String?, matches: [InkMatch]) {
+    await recognizer.updateDrawing(drawing)
+    let indexable = await recognizer.indexableContent
+    let matches = await recognizer.search(query).map {
+        InkMatch(strokeIDs: $0.strokes, bounds: $0.bounds)
+    }
+    return (indexable, matches)
+}
+```
+
+- Check `PKStrokeRecognizer.supportedLanguages` before requesting a specific language in `init(preferredLanguages:)`.
+- Scale handwriting roughly as US Letter or A4 paper in points for best accuracy.
+- When persisting recognized text or search indexes, store `PKStrokeRecognizer.recognitionVersion` alongside the cache and regenerate results when the version advances.
+- Use `recognizedText(strokeIDs:)` with `canvasView.selection` or `PKStroke.id` values to transcribe only selected strokes.
 
 ## SwiftUI Integration
 
@@ -447,6 +486,7 @@ if drawing1 == drawing2 { }
 
 ## References
 
+- [PKStrokeRecognizer](https://sosumi.ai/documentation/pencilkit/pkstrokerecognizer) and [PencilKit updates](https://sosumi.ai/documentation/updates/pencilkit)
 - Extended PencilKit patterns (advanced strokes, content versions, delegates): [references/pencilkit-patterns.md](references/pencilkit-patterns.md)
 - [PencilKit framework](https://sosumi.ai/documentation/pencilkit)
 - [PKCanvasView](https://sosumi.ai/documentation/pencilkit/pkcanvasview)

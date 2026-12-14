@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent combines HighlightAnalysisRequest and KeyFrameAnalysisRequest in a single VideoAnalyzer.shared call, handles independent Result tuples, bounds and cancels tasks, and extracts thumbnails with AVAssetImageGenerator.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "File URL video asset",
+      "description": "Wraps the local MP4 file URL in `MediaIntelligenceVideoAsset(id:kind: .url(fileURL))` with a stable identifier.",
+      "max_score": 15
+    },
+    {
+      "name": "Single-pass combined analyze",
+      "description": "Passes both `HighlightAnalysisRequest()` and `KeyFrameAnalysisRequest()` in a single `VideoAnalyzer.shared.analyze(_:for:)` call so the video is decoded only once.",
+      "max_score": 25
+    },
+    {
+      "name": "Independent Result tuple handling",
+      "description": "Handles the two independent `Swift.Result` values in the returned tuple, reading `keyframe.timestamp` (`CMTime`) and `analysis.highlights` / `analysis.levels`.",
+      "max_score": 20
+    },
+    {
+      "name": "Bounded queue and cancellation",
+      "description": "Bounds queued work and cancels superseded `Task`s cooperatively (for example via `.task(id:)`), noting that `VideoAnalyzer.shared` serializes calls with no built-in queue-depth limit or timeout.",
+      "max_score": 25
+    },
+    {
+      "name": "Thumbnail rendering handoff",
+      "description": "Uses `AVAssetImageGenerator` (or player seeking) with `keyframe.timestamp` to extract the thumbnail image rather than re-analyzing the video.",
+      "max_score": 15
+    }
+  ]
+}

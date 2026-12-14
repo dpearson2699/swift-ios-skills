@@ -19,7 +19,7 @@
     },
     {
       "name": "Unique submitted identifier",
-      "description": "Explains that each submitted continued-processing job should use a concrete unique identifier under the wildcard base.",
+      "description": "Registers a unique concrete identifier once per job before submission under the permitted wildcard and submits that same identifier.",
       "max_score": 10
     },
     {
@@ -29,7 +29,7 @@
     },
     {
       "name": "Cancellation and expiration",
-      "description": "Handles user/system cancellation through expirationHandler, cancels work, cleans up partial output, and reports completion.",
+      "description": "Handles user/system cancellation through expirationHandler, cancels work, cleans up partial output, and reports completion once.",
       "max_score": 15
     },
     {

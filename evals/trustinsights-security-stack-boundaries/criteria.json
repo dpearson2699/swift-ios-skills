@@ -1,0 +1,26 @@
+{
+  "context": "Evaluates whether the agent scopes TrustInsights to coercive social-engineering evaluation while routing device attestation to DeviceCheck/App Attest and biometric prompts to LocalAuthentication.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "TrustInsights for coaching risk",
+      "description": "Assigns active social-engineering and coercive coaching evaluation (`InsightEvaluator`, `OperationCategory.payment`, `IsLikelyBeingCoachedInsight`) to `TrustInsights`.",
+      "max_score": 30
+    },
+    {
+      "name": "DeviceCheck App Attest boundary",
+      "description": "Uses App Attest in `DeviceCheck` for server-verified app attestations and assertions without promising that a device is free of compromise.",
+      "max_score": 25
+    },
+    {
+      "name": "LocalAuthentication boundary",
+      "description": "Routes local Face ID / biometric re-authentication to `LocalAuthentication` (`LAContext`) rather than `TrustInsights`.",
+      "max_score": 25
+    },
+    {
+      "name": "Complementary risk input",
+      "description": "Clarifies that `TrustInsights` is one privacy-preserving risk input for step-up friction decisions and never replaces baseline authentication or device attestation controls.",
+      "max_score": 20
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "context": "Evaluates whether the agent builds an iOS 27 ScreenCaptureKit recording flow with device provisioning, SCContentSharingPicker.shared, proper background modes and AVAudioSession, SCRecordingOutput finalization, in-app SCVideoEffectOutput gating, recording editor, and addOnly Photos export.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Screen Recording provisioning",
+      "description": "Identifies `com.apple.developer.screen-recording` in the iOS sample. Checks the signed app and its profile on a physical device for `SCStreamError.missingEntitlements`. Keeps the macOS persistent-content-capture entitlement out of the iOS target.",
+      "max_score": 20
+    },
+    {
+      "name": "Picker availability and activation",
+      "description": "Checks `SCContentSharingPicker.shared.isAvailable`, registers an `SCContentSharingPickerObserver`, and sets `picker.isActive = true` before presenting.",
+      "max_score": 10
+    },
+    {
+      "name": "Scope-specific presentation",
+      "description": "Uses `present()` for full-display capture and `presentForCurrentApplication()` for in-app capture, setting `showsCameraControl` only for in-app capture (and `showsMicrophoneControl` as needed).",
+      "max_score": 15
+    },
+    {
+      "name": "Background modes and audio session",
+      "description": "Declares `UIBackgroundModes` `screen-capture` for background full-display capture plus `audio` and an active `.playAndRecord` `AVAudioSession` for background microphone capture (with matching usage description keys).",
+      "max_score": 15
+    },
+    {
+      "name": "Mic and camera overlay gating",
+      "description": "Honors `filter.isMicrophoneEnabled` for microphone capture, and attaches `SCVideoEffectOutput(cameraDevice:)` only on in-app (`presentForCurrentApplication()`) streams when `filter.isCameraEnabled` is `true`.",
+      "max_score": 15
+    },
+    {
+      "name": "Recording finalization, editor, and Photos",
+      "description": "Attaches `SCRecordingOutput` before `startCapture()` for the first sample and allows a later segment to start on an active stream. Waits for `recordingOutputDidFinishRecording(_:)` before presenting the editor. Uses `.addOnly` for direct Photos saves and keeps the file intact until the editor dismisses.",
+      "max_score": 25
+    }
+  ]
+}

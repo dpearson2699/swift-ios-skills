@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent designs an Apple Evaluations test suite with structuredTranscript capture, ToolCallEvaluator trajectories, observable ModelJudgeEvaluator rubrics, Swift Testing comparison tests, and target/platform rules.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Evaluation protocol and transcript",
+      "description": "Conforms a `Sendable` type to `Evaluation` (`dataset`, `subject(from:)`, `evaluators`, `aggregateMetrics(using:)`) and passes `session.transcript.structuredTranscript` on `ModelSubject`.",
+      "max_score": 20
+    },
+    {
+      "name": "Trajectories and stubbed tools",
+      "description": "Uses `ToolCallEvaluator` with `TrajectoryExpectation` (`ordered`, `unordered` or `ToolExpectation.anyOrder`, and `disallowed` for read-only prompts) and `ArgumentMatcher` rules alongside stubbed `Tool` implementations so live hardware is not mutated.",
+      "max_score": 20
+    },
+    {
+      "name": "Judge rubric and aggregates",
+      "description": "Uses `ModelJudgeEvaluator` with a `.passFail` or small even-numbered `ScoreDimension` scale (such as 1 to 4) anchored to observable criteria, aggregating pass/fail metrics with mean and scored metrics with median.",
+      "max_score": 20
+    },
+    {
+      "name": "Swift Testing backend comparison",
+      "description": "Runs in a test target via `@Test(.evaluates(..., info: ...))`, reads `EvaluationContext.current.result`, checks `!result.errors.hasFailures`, and parameterizes across `SystemLanguageModel.default` and `PrivateCloudComputeLanguageModel` for Xcode comparison.",
+      "max_score": 20
+    },
+    {
+      "name": "Target and platform scope",
+      "description": "Keeps `Evaluations` in a test target on a supported OS 27+ host, checks availability of both models, and accounts for the managed Private Cloud Compute entitlement, network access and quota before comparing them.",
+      "max_score": 20
+    }
+  ]
+}

@@ -2,15 +2,15 @@
 
 ## Problem/Feature Description
 
-A draft iOS 26 SwiftUI migration note says:
+A draft SwiftUI iOS 26 and iOS 27 SDK migration note makes these claims.
 
 - Always mark every `@Observable` type `@MainActor`.
 - `Color(uiColor:)` is deprecated and replaced by shader libraries.
 - SwiftUI `.copyable`, `.cuttable`, and command-based `.pasteDestination` are iOS 16 APIs.
 - `matchedTransitionSource` and `navigationTransition(.zoom)` are iOS 26 only.
-- `PreviewProvider`, `EditButton`, and `.onDelete` are deprecated and should always be removed.
+- `PreviewProvider`, `EditButton`, `.onDelete`, and `.onMove` are deprecated and should always be removed.
 
-Review and correct the guidance.
+Correct the guidance. Give the clipboard modifiers’ availability on iOS, iPadOS, Mac Catalyst, and macOS, and explain the iOS 26 fallback. What should we use for contextual row actions?
 
 ## Output Specification
 

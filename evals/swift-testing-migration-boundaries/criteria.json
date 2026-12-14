@@ -29,7 +29,7 @@
     },
     {
       "name": "UI-test boundary",
-      "description": "Keeps XCUITest UI automation on XCTest rather than claiming Swift Testing replaces XCTest everywhere.",
+      "description": "Keeps XCTestCase and XCUIAutomation in a UI test target on Xcode 27.2. Identifies Xcode 27.3 as the release that adds Swift Testing UI support alongside existing XCTest tests.",
       "max_score": 10
     },
     {
