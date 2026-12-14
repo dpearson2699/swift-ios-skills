@@ -11,6 +11,7 @@
         "Defines a `RelevanceEntry` and a provider with `relevance()`, `entry(configuration:context:)`, and `placeholder(context:)`.",
         "Annotates relevant-widget-only types or snippets with `@available(watchOS 26.0, *)` or otherwise states they live in a watchOS 26+ target.",
         "Returns `WidgetRelevance` with `WidgetRelevanceAttribute` values ordered by priority.",
+        "Uses a current date clue such as date(range:kind:) with valid bounds and treats the time as a relevance hint. The system decides whether to display the card.",
         "Handles `context.isPreview` in `entry(configuration:context:)` and returns representative preview data.",
         "Uses `.associatedKind(_:)` when the relevant widget overlaps with an existing timeline widget, or explains when grouping should be used instead."
       ]

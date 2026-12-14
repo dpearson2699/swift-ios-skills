@@ -332,21 +332,20 @@ Full Keyboard Access review checks whether keyboard users can complete the same 
 
 ## Automated Accessibility Testing
 
-Use `XCUIElement` attributes to verify accessibility properties in UI tests.
+In a UI test target, import `XCTest` and put these methods in an `XCTestCase` subclass. Access `XCUIApplication` and its elements on the main actor.
 
 ### Verifying Labels and Identifiers
 
 ```swift
+@MainActor
 func testAccessibilityLabels() throws {
     let app = XCUIApplication()
     app.launch()
 
-    // Verify buttons have meaningful labels
     let settingsButton = app.buttons["Settings"]
     XCTAssertTrue(settingsButton.exists, "Settings button must exist")
     XCTAssertTrue(settingsButton.isEnabled, "Settings button must be enabled")
 
-    // Verify a cell groups content correctly
     let productCell = app.cells.element(boundBy: 0)
     XCTAssertFalse(productCell.label.isEmpty, "Product cell must have a combined label")
 }
@@ -355,6 +354,7 @@ func testAccessibilityLabels() throws {
 ### Testing Focus and Selection State
 
 ```swift
+@MainActor
 func testTabNavigationOrder() throws {
     let app = XCUIApplication()
     app.launch()
@@ -365,7 +365,6 @@ func testTabNavigationOrder() throws {
     usernameField.tap()
     XCTAssertTrue(usernameField.hasFocus)
 
-    // Tab to next field
     usernameField.typeText("\t")
     XCTAssertTrue(passwordField.hasFocus)
 }
@@ -373,20 +372,22 @@ func testTabNavigationOrder() throws {
 
 ### Testing Custom Actions
 
+On iOS, check the element description and traits, then exercise the alternative action. The `.action` and `.parentChild` audits are specific to macOS and Mac Catalyst.
+
 ```swift
+@MainActor
 func testSwipeToDeleteAlternative() throws {
     let app = XCUIApplication()
     app.launch()
 
     let cell = app.cells["task-buy-groceries"]
-    XCTAssertTrue(cell.exists)
-    try app.performAccessibilityAudit(for: [.action])
+    XCTAssertTrue(cell.waitForExistence(timeout: 3))
+    try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait])
 
-    // Verify the custom gesture has a discoverable, operable alternative.
     let deleteButton = app.buttons["Delete Buy groceries"]
     XCTAssertTrue(deleteButton.exists)
     deleteButton.tap()
-    XCTAssertFalse(cell.exists)
+    XCTAssertTrue(cell.waitForNonExistence(timeout: 3))
 }
 ```
 

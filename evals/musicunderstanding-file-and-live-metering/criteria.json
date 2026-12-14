@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent implements file-based and live-streaming MusicUnderstanding analysis with Sendable AVURLAsset, targeted AnalysisType sets, Codable caching, non-throwing AVReadOnlyAudioPCMBuffer streaming, concurrent loudnessResults iteration, and clean permissions.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Sendable asset and targeted set",
+      "description": "Initializes `MusicUnderstandingSession(asset:)` with a `Sendable` asset such as `AVURLAsset` and passes a targeted `Set<AnalysisType>` (`.rhythm`, `.key`, `.structure`) to `analyze(for:)`.",
+      "max_score": 20
+    },
+    {
+      "name": "Optional BPM and Codable cache",
+      "description": "Safely unwraps optional `RhythmResult.beatsPerMinute`, reads `KeyResult.ranges` (`KeySignature` tonic/mode) and `StructureResult.sections`, and encodes/caches the `Codable` `SessionResult`.",
+      "max_score": 20
+    },
+    {
+      "name": "Non-throwing PCM provider",
+      "description": "Builds `MusicUnderstandingSession(audioProvider:)` with a non-throwing `AsyncSequence` (`Failure == Never`, such as `AsyncStream<AVReadOnlyAudioPCMBuffer>`) fed by `AVAudioNode.installAudioTap` and removes the tap on termination.",
+      "max_score": 20
+    },
+    {
+      "name": "Concurrent loudness consumption",
+      "description": "Iterates `session.loudnessResults` concurrently with `analyze(for: [.loudness])` and accounts for each streamed `LoudnessResult` carrying single-element `momentary` / `shortTerm` arrays.",
+      "max_score": 20
+    },
+    {
+      "name": "Errors, cancellation, and permissions",
+      "description": "Handles `MusicUnderstandingError` cases including `.hasProtectedContent` and `.invalidAsset`, cancels with `await session.cancel()`, mentions microphone privacy authorization for the input tap, and states that no MusicKit entitlement or `NSAppleMusicUsageDescription` is needed.",
+      "max_score": 20
+    }
+  ]
+}

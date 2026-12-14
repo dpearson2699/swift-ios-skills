@@ -153,6 +153,7 @@ export and `sourceVersion` on import to handle format differences.
 ```swift
 struct VersionedMigration: ResourcesExportingWithOptions, ResourcesImporting {
     typealias OptionsType = MigrationDefaultSupportedOptions
+    private let importProgress = Progress(totalUnitCount: 100)
 
     // Current export format version
     var resourcesVersion: String { "3.0" }
@@ -166,7 +167,6 @@ struct VersionedMigration: ResourcesExportingWithOptions, ResourcesImporting {
         // Always export in the latest format
         let manifest = ExportManifest(
             version: resourcesVersion,
-            exportDate: Date(),
             fileCount: countExportableFiles()
         )
         let manifestURL = writeManifest(manifest)
@@ -176,10 +176,13 @@ struct VersionedMigration: ResourcesExportingWithOptions, ResourcesImporting {
         try await exportCurrentFormatFiles(to: archiver)
     }
 
+    var resourcesImportProgress: Progress { importProgress }
+
     func importResources(
         at importedDataURL: URL,
         request: ResourcesImportRequest
     ) async throws {
+        importProgress.completedUnitCount = 0
         let sourceVersion = request.sourceVersion
 
         switch sourceVersion {
@@ -199,7 +202,14 @@ struct VersionedMigration: ResourcesExportingWithOptions, ResourcesImporting {
     private func importV3(from url: URL) async throws {
         // Direct import -- current format
         let docs = appContainer.documentsDirectory
-        try copyContents(from: url, to: docs)
+        let fm = FileManager.default
+        let items = try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+        importProgress.totalUnitCount = Int64(max(items.count, 1))
+        for item in items {
+            try fm.copyItem(at: item, to: docs.appending(path: item.lastPathComponent))
+            importProgress.completedUnitCount += 1
+        }
+        importProgress.completedUnitCount = importProgress.totalUnitCount
     }
 
     private func importV2(from url: URL) async throws {
@@ -208,6 +218,7 @@ struct VersionedMigration: ResourcesExportingWithOptions, ResourcesImporting {
         let fm = FileManager.default
 
         let files = try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+        importProgress.totalUnitCount = Int64(max(files.count, 1))
         for file in files {
             let name = file.lastPathComponent
             let destination: URL
@@ -221,7 +232,9 @@ struct VersionedMigration: ResourcesExportingWithOptions, ResourcesImporting {
                 withIntermediateDirectories: true
             )
             try fm.copyItem(at: file, to: destination)
+            importProgress.completedUnitCount += 1
         }
+        importProgress.completedUnitCount = importProgress.totalUnitCount
     }
 
     private func importV1(from url: URL) async throws {
@@ -230,7 +243,10 @@ struct VersionedMigration: ResourcesExportingWithOptions, ResourcesImporting {
         guard FileManager.default.fileExists(atPath: archiveURL.path()) else {
             throw MigrationError.missingArchive
         }
-        try await unpackLegacyArchive(at: archiveURL)
+        importProgress.totalUnitCount = 100
+        importProgress.completedUnitCount = 10
+        try await unpackLegacyArchive(at: archiveURL, progress: importProgress)
+        importProgress.completedUnitCount = importProgress.totalUnitCount
     }
 }
 
@@ -504,6 +520,8 @@ struct MyApp: App {
                 succeeded: false,
                 errorMessage: error.localizedDescription
             )
+        @unknown default:
+            break
         }
 
         MigrationStatus.clearImportStatus()

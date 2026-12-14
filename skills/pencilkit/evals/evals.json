@@ -16,12 +16,12 @@
     },
     {
       "id": 1,
-      "prompt": "Review this PencilKit compatibility plan: let users pick watercolor, crayon, and reed, save the PKDrawing bytes to CloudKit, and set canvasView.maximumSupportedContentVersion = .version2 so iPadOS 16 clients can open every drawing. What should change?",
+      "prompt": "Review this PencilKit compatibility plan that lets users pick watercolor, crayon, reed, and custom tool picker items, saves the PKDrawing bytes to CloudKit, and sets canvasView.maximumSupportedContentVersion = .version2 so iPadOS 16 clients can open every drawing. Explain the content-version mapping, platform availability boundaries, and what should change.",
       "expected_output": "A correction-focused review that explains PencilKit content versions, unsupported-ink load failures, the need to set maximumSupportedContentVersion on both canvas and tool picker, and the version boundary for iPadOS 17 and iOS 26 inks.",
       "files": [],
       "expectations": [
         "States that unsupported newer inks cause older systems to fail when loading PKDrawing data rather than guaranteeing compatibility.",
-        "Correctly maps version1 to marker/pen/pencil-era compatibility, version2 to iPadOS 17 inks, version3 to barrel-roll angle data, and version4 to reed.",
+        "Correctly maps version1 to marker/pen/pencil-era compatibility, version2 to iPadOS 17 inks, version3 to updated fountain pen or barrel-roll ink data, and version4 to reed.",
         "Explains that .version2 does not make drawings loadable by iPadOS 16 clients; use .version1 or a fallback for pre-iPadOS 17 compatibility.",
         "Sets maximumSupportedContentVersion on both PKCanvasView and PKToolPicker when restricting new content.",
         "Calls out .reed as iOS/iPadOS/macOS/visionOS 26+ and custom tool picker items as iOS/iPadOS 18+ or visionOS 2+."

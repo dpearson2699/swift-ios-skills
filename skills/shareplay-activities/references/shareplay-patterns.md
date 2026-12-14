@@ -326,34 +326,51 @@ ShareLink(
 
 ### SharePlay Button
 
+Use a `Sendable` activity value across the async activation calls. `GroupStateObserver` conforms to `ObservableObject`. Keep the observer in `@StateObject` and cancel pending preparation if the button disappears.
+
 ```swift
 import GroupActivities
 import SwiftUI
 
-struct SharePlayButton<Activity: GroupActivity>: View {
+struct SharePlayButton<Activity: GroupActivity & Sendable>: View {
     let activity: Activity
+    var onError: ((any Error) -> Void)? = nil
 
-    @State private var observer = GroupStateObserver()
+    @StateObject private var observer = GroupStateObserver()
+    @State private var activationTask: Task<Void, Never>?
 
     var body: some View {
         if observer.isEligibleForGroupSession {
             Button {
-                Task {
-                    try await startActivity()
+                guard activationTask == nil else { return }
+                activationTask = Task {
+                    defer { activationTask = nil }
+                    await startActivity()
                 }
             } label: {
                 Label("SharePlay", systemImage: "shareplay")
             }
+            .disabled(activationTask != nil)
+            .onDisappear {
+                activationTask?.cancel()
+            }
         }
     }
 
-    private func startActivity() async throws {
-        switch await activity.prepareForActivation() {
+    private func startActivity() async {
+        let result = await activity.prepareForActivation()
+        guard !Task.isCancelled else { return }
+
+        switch result {
         case .activationPreferred:
-            _ = try await activity.activate()
-        case .activationDisabled:
-            break
-        case .cancelled:
+            do {
+                _ = try await activity.activate()
+            } catch is CancellationError {
+                return
+            } catch {
+                onError?(error)
+            }
+        case .activationDisabled, .cancelled:
             break
         @unknown default:
             break

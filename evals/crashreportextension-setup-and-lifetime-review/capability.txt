@@ -1,0 +1,1 @@
+Target configuration, synchronous processCrashReport lifetime, and platform limits

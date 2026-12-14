@@ -20,7 +20,7 @@ import SwiftUI
 - [Route Display](#route-display)
 - [Look Around Preview](#look-around-preview)
 - [Map Snapshots (MKMapSnapshotter)](#map-snapshots-mkmapsnapshotter)
-- [Clustering Annotations](#clustering-annotations)
+- [Dense Annotations and Clustering](#dense-annotations-and-clustering)
 - [MapKit with MKMapItem Utilities](#mapkit-with-mkmapitem-utilities)
 - [iOS 26 New APIs](#ios-26-new-apis)
 - [User Location Display](#user-location-display)
@@ -194,16 +194,23 @@ Map(position: $position) { ... }
 Use `MKMapItem` as the selection type when you want to look up place details:
 
 ```swift
-@State private var selectedItem: MKMapItem?
+struct PlaceResultsMap: View {
+    let searchResults: [MKMapItem]
+    let fetchLookAround: @MainActor (MKMapItem) async -> Void
+    @State private var selectedItem: MKMapItem?
 
-Map(selection: $selectedItem) {
-    ForEach(searchResults) { result in
-        Marker(item: result)
+    var body: some View {
+        Map(selection: $selectedItem) {
+            ForEach(searchResults, id: \.self) { result in
+                Marker(item: result)
+                    .tag(result)
+            }
+        }
+        .task(id: selectedItem) {
+            guard let selectedItem else { return }
+            await fetchLookAround(selectedItem)
+        }
     }
-}
-.onChange(of: selectedItem) { _, newItem in
-    guard let item = newItem else { return }
-    Task { await fetchLookAround(for: item) }
 }
 ```
 
@@ -509,7 +516,8 @@ For custom clustering behavior with `MKMapView` (UIKit interop), set
 ### Open in Apple Maps
 
 ```swift
-let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+let item = MKMapItem(location: location, address: nil)
 item.name = "Destination"
 item.openInMaps(launchOptions: [
     MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving
@@ -541,17 +549,15 @@ let text = formatter.string(fromDistance: 1500) // "0.9 mi" or "1.5 km"
 
 ### MKGeocodingRequest
 
-Convert an address string to map items with richer data than `CLGeocoder`:
+[An empty address](https://sosumi.ai/documentation/mapkit/mkgeocodingrequest/init(addressstring:)) produces no request. A completed request can return no matches. This batch skips empty inputs and propagates the first thrown error. Catch errors per address if partial results are useful. For interactive searches, cancel a superseded request with `request.cancel()`.
 
 ```swift
 @available(iOS 26, *)
-func geocodeAddresses(_ addresses: [String]) async -> [MKMapItem] {
+func geocodeAddresses(_ addresses: [String]) async throws -> [MKMapItem] {
     var items: [MKMapItem] = []
     for address in addresses {
         guard let request = MKGeocodingRequest(addressString: address) else { continue }
-        if let mapItems = try? await request.mapItems {
-            items.append(contentsOf: mapItems)
-        }
+        items.append(contentsOf: try await request.mapItems)
     }
     return items
 }
@@ -563,14 +569,14 @@ Convert coordinates to map items with `MKAddress`:
 
 ```swift
 @available(iOS 26, *)
-func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async -> MKAddress? {
+func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async throws -> MKAddress? {
     let location = CLLocation(latitude: coordinate.latitude,
                               longitude: coordinate.longitude)
     guard let request = MKReverseGeocodingRequest(location: location) else {
         return nil
     }
-    let mapItems = try? await request.mapItems
-    return mapItems?.first?.address
+    let mapItems = try await request.mapItems
+    return mapItems.first?.address
 }
 ```
 
@@ -721,22 +727,27 @@ conforming types from other modules.
 
 ### Marker accessibility
 
-`Marker` views include built-in VoiceOver support using the title string.
-Add `.accessibilityLabel` for richer descriptions:
+Give each `Marker` a meaningful title. For a richer VoiceOver label, use `Annotation` and put the modifier on its SwiftUI content.
 
 ```swift
-Marker(store.name, coordinate: store.coordinate)
-    .accessibilityLabel("\(store.name), \(store.distanceText) away")
+Annotation(store.name, coordinate: store.coordinate) {
+    Image(systemName: "mappin.circle.fill")
+        .accessibilityLabel("\(store.name), \(store.distanceText) away")
+}
 ```
 
 ### Map accessibility
 
-Add a concise description of the map purpose:
+Use `.contain` when grouping the map’s accessibility elements. Check that VoiceOver can still reach each location.
 
 ```swift
-Map { ... }
-    .accessibilityElement()
-    .accessibilityLabel("Store locations map showing \(stores.count) stores")
+Map {
+    ForEach(stores) { store in
+        Marker(store.name, coordinate: store.coordinate)
+    }
+}
+.accessibilityElement(children: .contain)
+.accessibilityLabel("Store locations map showing \(stores.count) stores")
 ```
 
 ---

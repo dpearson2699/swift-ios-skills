@@ -39,6 +39,17 @@
         "The output does not implement Live Activities or widgets using CPTemplate, CPListTemplate, CPMapTemplate, or another CarPlay template.",
         "The output recommends validating compact CarPlay layouts and driver-appropriate behavior without moving WidgetKit or ActivityKit guidance into the CarPlay skill."
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "Our navigation app deploys to iOS 26.0. How should we update a CarPlay trip preview that still uses MKPlacemark and CPTrip(origin:destination:routeChoices:)? We want to compare travel times on iOS 27 and run turn-by-turn guidance from start through maneuver updates to completion or cancellation for the selected route.",
+      "expected_output": "Show how to migrate map items, gate waypoints and travel estimates independently, then retain the selected navigation session and supply maneuvers.",
+      "files": [],
+      "assertions": [
+        "Creates map items from locations and uses CPTrip with navigation waypoints from iOS 26.4, keeping the map-item trip initializer for 26.0 through 26.3.",
+        "Uses the travelEstimates argument on CPRouteChoice only from iOS 27 and keeps the three-argument initializer for iOS 26.",
+        "Starts and retains a navigation session for the trip and selected route, adds maneuvers before publishing them, and finishes or cancels guidance."
+      ]
     }
   ]
 }

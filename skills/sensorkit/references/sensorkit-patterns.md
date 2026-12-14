@@ -1,8 +1,6 @@
 # SensorKit Extended Patterns
 
-Overflow reference for the `sensorkit` skill. Contains delegate wiring,
-multi-sensor management, and detailed sample type usage that exceed the main
-skill file's scope.
+Use the catalog to plan authorized queries and look up exact sample shapes. Use the delegate examples for iOS 26 deployments.
 
 ## Contents
 
@@ -70,32 +68,36 @@ usage-detail entry.
 
 ## Sensor Catalog
 
-| Category | Sensor | Sample Type |
-|---|---|---|
-| Device | `.deviceUsageReport` | `SRDeviceUsageReport` |
-| Device | `.keyboardMetrics` | `SRKeyboardMetrics` |
-| Device | `.onWristState` | `SRWristDetection` |
-| Device | `.acousticSettings` | `SRAcousticSettings` |
-| App activity | `.messagesUsageReport` | `SRMessagesUsageReport` |
-| App activity | `.phoneUsageReport` | `SRPhoneUsageReport` |
-| User activity | `.accelerometer` | `[CMRecordedAccelerometerData]` |
-| User activity | `.rotationRate` | `[CMRecordedRotationRateData]` |
-| User activity | `.pedometerData` | `CMPedometerData` |
-| User activity | `.visits` | `SRVisit` |
-| User activity | `.mediaEvents` | `SRMediaEvent` |
-| User activity | `.faceMetrics` | `SRFaceMetrics` |
-| User activity | `.heartRate` | `CMHighFrequencyHeartRateData` |
-| User activity | `.odometer` | `CMOdometerData` |
-| User activity | `.siriSpeechMetrics` | `SRSpeechMetrics` |
-| User activity | `.telephonySpeechMetrics` | `SRSpeechMetrics` |
-| User activity | `.wristTemperature` | `SRWristTemperatureSession` |
-| User activity | `.sleepSessions` | `SRSleepSession` |
-| User activity | `.photoplethysmogram` | `[SRPhotoplethysmogramSample]` |
-| User activity | `.electrocardiogram` | `[SRElectrocardiogramSample]` |
-| Environment | `.ambientLightSensor` | `SRAmbientLightSample` |
-| Environment | `.ambientPressure` | `[CMRecordedPressureData]` |
+| Category | `SRDataSensor` (iOS 27+) | `SRSensor` (iOS 26) | Sample type |
+|---|---|---|---|
+| Device | `.deviceUsage` | `.deviceUsageReport` | `SRDeviceUsageReport` |
+| Device | `.keyboardMetrics` | `.keyboardMetrics` | `SRKeyboardMetrics` |
+| Device | `.onWristState` | `.onWristState` | `SRWristDetection` |
+| Device | `.acousticSettings` | `.acousticSettings` | `SRAcousticSettings` |
+| App activity | `.messagesUsage` | `.messagesUsageReport` | `SRMessagesUsageReport` |
+| App activity | `.phoneUsage` | `.phoneUsageReport` | `SRPhoneUsageReport` |
+| User activity | `.accelerometer` | `.accelerometer` | `[CMRecordedAccelerometerData]` |
+| User activity | `.rotationRate` | `.rotationRate` | `[CMRecordedRotationRateData]` |
+| User activity | `.pedometerData` | `.pedometerData` | `CMPedometerData` |
+| User activity | `.visits` | `.visits` | `SRVisit` |
+| User activity | `.mediaEvents` | `.mediaEvents` | `SRMediaEvent` |
+| User activity | `.faceMetrics` | `.faceMetrics` | `SRFaceMetrics` |
+| User activity | `.heartRate` | `.heartRate` | `CMHighFrequencyHeartRateData` |
+| User activity | `.odometer` | `.odometer` | `CMOdometerData` |
+| User activity | `.siriSpeechMetrics` | `.siriSpeechMetrics` | `SRSpeechMetrics` |
+| User activity | `.telephonySpeechMetrics` | `.telephonySpeechMetrics` | `SRSpeechMetrics` |
+| User activity | `.wristTemperature` | `.wristTemperature` | `SRWristTemperatureSession` |
+| User activity | `.sleepSessions` | `.sleepSessions` | `SRSleepSession` |
+| User activity | `.photoplethysmogram` | `.photoplethysmogram` | `[SRPhotoplethysmogramSample]` |
+| User activity | `.electrocardiogram` | `.electrocardiogram` | `[SRElectrocardiogramSample]` |
+| Environment | `.ambientLight` | `.ambientLightSensor` | `SRAmbientLightSample` |
+| Environment | `.ambientPressure` | `.ambientPressure` | `[CMRecordedPressureData]` |
+| Headphones | `.headphoneMotion` | Unavailable | `[CMRecordedDeviceMotion]` |
+| Headphones | `.headphoneSettings` | Unavailable | `SRHeadphoneSettings` |
 
 ## Delegate Method Catalog
+
+Use these `SRSensorReaderDelegate` callbacks on iOS 26. On iOS 27+, handle thrown errors and typed results from `SRReader`.
 
 | Delegate method | Purpose |
 |---|---|
@@ -112,12 +114,26 @@ usage-detail entry.
 
 ## Full Delegate Implementation
 
-A complete `SRSensorReaderDelegate` implementation covering all callbacks:
+For an iOS 26 reader, supply a fetch window and app-specific data handlers. Retain the delegate until all callbacks finish.
 
 ```swift
 import SensorKit
 
+@available(iOS, introduced: 14, obsoleted: 27)
 final class SensorReaderHandler: NSObject, SRSensorReaderDelegate {
+    let windowEnd: SRAbsoluteTime
+    let handleDenied: (SRSensor) -> Void
+    let processSample: (SRFetchResult<AnyObject>, SRSensor) -> Void
+
+    init(
+        windowEnd: SRAbsoluteTime,
+        handleDenied: @escaping (SRSensor) -> Void,
+        processSample: @escaping (SRFetchResult<AnyObject>, SRSensor) -> Void
+    ) {
+        self.windowEnd = windowEnd
+        self.handleDenied = handleDenied
+        self.processSample = processSample
+    }
 
     // MARK: - Authorization
 
@@ -126,7 +142,7 @@ final class SensorReaderHandler: NSObject, SRSensorReaderDelegate {
         case .authorized:
             reader.startRecording()
         case .denied:
-            handleDenied(sensor: reader.sensor)
+            handleDenied(reader.sensor)
         case .notDetermined:
             break
         @unknown default:
@@ -171,7 +187,7 @@ final class SensorReaderHandler: NSObject, SRSensorReaderDelegate {
         fetching request: SRFetchRequest,
         didFetchResult result: SRFetchResult<AnyObject>
     ) -> Bool {
-        processSample(result, for: reader.sensor)
+        processSample(result, reader.sensor)
         return true  // true = continue fetching, false = stop
     }
 
@@ -192,18 +208,9 @@ final class SensorReaderHandler: NSObject, SRSensorReaderDelegate {
     private func fetchData(for reader: SRSensorReader, from device: SRDevice) {
         let request = SRFetchRequest()
         request.device = device
-        // Fetch data from 3 days ago to 1 day ago (avoids 24-hour hold)
-        request.from = SRAbsoluteTime(CFAbsoluteTimeGetCurrent() - 86400 * 3)
-        request.to = SRAbsoluteTime(CFAbsoluteTimeGetCurrent() - 86400)
+        request.from = SRAbsoluteTime(windowEnd.rawValue - 2 * 86_400)
+        request.to = windowEnd
         reader.fetch(request)
-    }
-
-    private func handleDenied(sensor: SRSensor) {
-        // Log or notify that the user denied this sensor
-    }
-
-    private func processSample(_ result: SRFetchResult<AnyObject>, for sensor: SRSensor) {
-        // Route to sensor-specific processing
     }
 
     private func handleFetchError(_ error: any Error, sensor: SRSensor) {
@@ -229,116 +236,35 @@ final class SensorReaderHandler: NSObject, SRSensorReaderDelegate {
 
 ## Multi-Sensor Manager
 
-Manage multiple sensors through a single coordinator:
+On iOS 27+, create a typed reader per sensor. Share the recording logic
+through the `SRDataSensor` constraint. Handle partial authorization per reader
+so an optional sensor cannot block the rest of the study.
 
 ```swift
 import SensorKit
 
-final class SensorKitManager: NSObject, SRSensorReaderDelegate {
+@available(iOS 27, *)
+func makeReaders() throws -> (SRReader<SRAmbientLightSensor>, SRReader<SRKeyboardMetricsSensor>) {
+    let lightReader = try SRReader(sensor: .ambientLight)
+    let keyboardReader = try SRReader(sensor: .keyboardMetrics)
+    return (lightReader, keyboardReader)
+}
+```
 
-    private var readers: [SRSensor: SRSensorReader] = [:]
-    private var collectedSamples: [SRSensor: [Any]] = [:]
-
-    private let studySensors: Set<SRSensor> = [
-        .ambientLightSensor,
-        .accelerometer,
-        .keyboardMetrics,
-        .deviceUsageReport,
-        .visits
-    ]
-
-    // MARK: - Setup
-
-    func configure() {
-        for sensor in studySensors {
-            let reader = SRSensorReader(sensor: sensor)
-            reader.delegate = self
-            readers[sensor] = reader
-        }
-    }
-
-    func requestAuthorization() {
-        SRSensorReader.requestAuthorization(sensors: studySensors) { error in
-            if let error {
-                print("Authorization failed: \(error)")
-            }
-        }
-    }
-
-    // MARK: - Recording
-
-    func startAllRecording() {
-        for (sensor, reader) in readers {
-            guard reader.authorizationStatus == .authorized else {
-                print("Skipping \(sensor) -- not authorized")
-                continue
-            }
-            reader.startRecording()
-        }
-    }
-
-    func stopAllRecording() {
-        for reader in readers.values {
-            reader.stopRecording()
-        }
-    }
-
-    // MARK: - Fetching
-
-    func fetchAllData(daysBack: Int = 3) {
-        for reader in readers.values {
-            guard reader.authorizationStatus == .authorized else { continue }
-            reader.fetchDevices()
-        }
-    }
-
-    // MARK: - SRSensorReaderDelegate
-
-    func sensorReader(_ reader: SRSensorReader, didChange authorizationStatus: SRAuthorizationStatus) {
-        if authorizationStatus == .authorized {
-            reader.startRecording()
-        }
-    }
-
-    func sensorReader(_ reader: SRSensorReader, didFetch devices: [SRDevice]) {
-        for device in devices {
-            let request = SRFetchRequest()
-            request.device = device
-            request.from = SRAbsoluteTime(CFAbsoluteTimeGetCurrent() - 86400 * 3)
-            request.to = SRAbsoluteTime(CFAbsoluteTimeGetCurrent() - 86400)
-            reader.fetch(request)
-        }
-    }
-
-    func sensorReader(
-        _ reader: SRSensorReader,
-        fetching request: SRFetchRequest,
-        didFetchResult result: SRFetchResult<AnyObject>
-    ) -> Bool {
-        var samples = collectedSamples[reader.sensor] ?? []
-        samples.append(result.sample)
-        collectedSamples[reader.sensor] = samples
-        return true
-    }
-
-    func sensorReader(_ reader: SRSensorReader, didCompleteFetch request: SRFetchRequest) {
-        let count = collectedSamples[reader.sensor]?.count ?? 0
-        print("Fetched \(count) samples for \(reader.sensor)")
-    }
-
-    func sensorReader(
-        _ reader: SRSensorReader,
-        fetching request: SRFetchRequest,
-        failedWithError error: any Error
-    ) {
-        print("Fetch error for \(reader.sensor): \(error)")
-    }
-
-    func sensorReader(_ reader: SRSensorReader, fetchDevicesDidFailWithError error: any Error) {
-        print("Device fetch error for \(reader.sensor): \(error)")
+```swift
+@available(iOS 27, *)
+func setRecording<S: SRDataSensor>(_ active: Bool, on reader: SRReader<S>) async throws {
+    if active {
+        guard reader.authorizationStatus == .authorized else { return }
+        try await reader.startRecording()
+    } else {
+        try await reader.stopRecording()
     }
 }
 ```
+
+For iOS 26, keep the readers in a dictionary keyed by `SRSensor`, assign
+a retained delegate to each, and select the sample type by `reader.sensor`.
 
 ## Ambient Light Samples
 
@@ -708,17 +634,23 @@ func processSpeechMetrics(_ result: SRFetchResult<AnyObject>) {
 
 ## Face Metrics
 
-`SRFaceMetrics` provides face anchor data and expression analysis. Requires
-a device with a TrueDepth camera (Face ID).
+Import ARKit to read `SRFaceMetrics.faceAnchor.blendShapes`. Only use
+`faceAnchor` on physical iOS devices. Keep the expression handling separate
+so the example builds for Simulator and Mac Catalyst.
 
 ```swift
+#if canImport(ARKit)
+import ARKit
+#endif
+import SensorKit
+
 func processFaceMetrics(_ result: SRFetchResult<AnyObject>) {
     guard let face = result.sample as? SRFaceMetrics else { return }
 
     let sessionID = face.sessionIdentifier
     let context = face.context
+    print("Session: \(sessionID)")
 
-    // Context indicates what triggered the capture
     if context.contains(.deviceUnlock) {
         print("Face captured during device unlock")
     }
@@ -726,7 +658,6 @@ func processFaceMetrics(_ result: SRFetchResult<AnyObject>) {
         print("Face captured during messaging")
     }
 
-    // Face expressions
     for expression in face.wholeFaceExpressions {
         print("Expression \(expression.identifier): \(expression.value)")
     }
@@ -735,12 +666,13 @@ func processFaceMetrics(_ result: SRFetchResult<AnyObject>) {
         print("Partial \(expression.identifier): \(expression.value)")
     }
 
-    // ARKit face anchor (full blend shapes)
+    #if os(iOS) && !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
     let anchor = face.faceAnchor
     let blendShapes = anchor.blendShapes
     if let smile = blendShapes[.mouthSmileLeft] {
         print("Left smile: \(smile)")
     }
+    #endif
 }
 ```
 
@@ -832,33 +764,37 @@ func processPPG(_ result: SRFetchResult<AnyObject>) {
 
 ## SRAbsoluteTime Utilities
 
-`SRAbsoluteTime` wraps `CFAbsoluteTime` for SensorKit time ranges:
+SensorKit measures time across sleep and reboots. Pass `SRAbsoluteTime.current()`
+from the caller. Convert wall-clock instants with `SRAbsoluteTime.fromCFAbsoluteTime(_cf:)`
+and convert back with `timestamp.toCFAbsoluteTime()`. A query covers `(from, to]`.
+For incremental fetches, use the last committed sample time for that device
+and sensor as the next lower bound.
 
 ```swift
-let now = SRAbsoluteTime.current()
-let twoDaysAgo = SRAbsoluteTime(CFAbsoluteTimeGetCurrent() - 86400 * 2)
-let cfTime = now.toCFAbsoluteTime()
-let date = Date(timeIntervalSinceReferenceDate: cfTime)
-
-func buildWeekFetchRequest(for device: SRDevice) -> SRFetchRequest {
+func buildWeekFetchRequest(for device: SRDevice, now: SRAbsoluteTime) -> SRFetchRequest {
     let request = SRFetchRequest()
     request.device = device
-    request.from = SRAbsoluteTime(CFAbsoluteTimeGetCurrent() - 86400 * 7)
-    request.to = SRAbsoluteTime(CFAbsoluteTimeGetCurrent() - 86400)
+    request.from = SRAbsoluteTime(now.rawValue - 7 * 86_400)
+    request.to = SRAbsoluteTime(now.rawValue - 86_400)
     return request
 }
 ```
 
 ## Deletion Records
 
-The framework deletes sensor data for various reasons. Handle `SRDeletionRecord`
-in the fetch results delegate:
+On iOS 27+, request deletion records separately. Apply their time ranges to
+the matching device and sensor in the study store before marking sync complete.
 
 ```swift
-func processDeletionRecord(_ result: SRFetchResult<AnyObject>) {
-    guard let deletion = result.sample as? SRDeletionRecord else { return }
-    // Reasons: .userInitiated, .systemInitiated, .lowDiskSpace, .ageLimit, .noInterestedClients
-    print("Data deleted (\(deletion.reason)): \(deletion.startTime) to \(deletion.endTime)")
+@available(iOS 27, *)
+func reconcileDeletions<S: SRDataSensor>(
+    from reader: SRReader<S>,
+    request: SRFetchRequest,
+    apply: (SRDeletionRecord) throws -> Void
+) async throws {
+    for try await response in reader.deletionRecords(matching: request) {
+        try apply(response.sample.get())
+    }
 }
 ```
 

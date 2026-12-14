@@ -107,5 +107,7 @@ See `scrollview.md` for the full scroll edge effect and `backgroundExtensionEffe
 
 ## Pitfalls
 
-- Avoid heavy custom layouts inside a `List` row; use `ScrollView` + `LazyVStack` instead.
+- For complex custom rows, measure `ScrollView` with `LazyVStack` against `List`. On iOS 27+, lazy stacks support `.reorderable()`, `.reorderContainer` and `.swipeActionsContainer()`.
+- If `List` builds far more rows than are visible, profile with and without per-row `.id(_:)`. Rely on stable `Identifiable` values where possible. [List or LazyVStack](https://fatbobman.com/en/posts/list-or-lazyvstack/) describes this behavior on tested releases.
+- For diagnosing row-height snapping and residual `VStack` spacing jumps when row content collapses inside `List`, see [Taming Row Height and Spacing Jumps in SwiftUI List with a Custom Layout](https://fatbobman.com/en/posts/taming-row-height-and-spacing-jumps/).
 - Be careful mixing `List` and nested `ScrollView`; it can cause gesture conflicts.

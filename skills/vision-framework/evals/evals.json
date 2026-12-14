@@ -39,6 +39,19 @@
         "Uses `CoreMLRequest` only for an already-prepared classifier model and handles classifier output as `ClassificationObservation`.",
         "Keeps Core ML conversion and deployment out of scope instead of expanding model lifecycle guidance in the Vision answer."
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "Our warehouse team uses a SwiftUI app on iOS 26. It wraps `DataScannerViewController` in `UIViewControllerRepresentable` to scan barcodes and serial numbers. We added `dataScannerDidChangeUnavailabilityReasons(_:)` to our delegate and it compiles cleanly, yet nothing happens when camera access is revoked or restricted while the scanner is open. We also call `try? controller.startScanning()` inside `updateUIViewController` and sometimes see a frozen preview with no error feedback. As a fallback for scanning packing slips on older hardware, we present `VNDocumentCameraViewController` assuming every iOS 13+ device supports it. How should we handle startup, camera loss and dismissal? Can we rely on the document camera, and how can workers keep entering items if neither scanner works?",
+      "expected_output": "A concise VisionKit review that replaces the invalid unavailability delegate method with `dataScanner(_:becameUnavailableWithError:)`, fixes SwiftUI scanner startup timing, error surfacing, and teardown, checks `VNDocumentCameraViewController.isSupported` independently, and provides a recovery path so users can keep entering data.",
+      "files": [],
+      "assertions": [
+        "Identifies that `dataScannerDidChangeUnavailabilityReasons` is absent from `DataScannerViewControllerDelegate` and replaces it with `dataScanner(_:becameUnavailableWithError:)` handling `DataScannerViewController.ScanningUnavailable`.",
+        "Starts `startScanning()` on the main actor only after the scanner is presented in the view hierarchy and catches thrown startup errors so early `updateUIViewController` timing or `try?` cannot hide failures.",
+        "Stops scanning with `stopScanning()` during teardown or dismissal and keeps presentation or scanning state synchronized for reuse.",
+        "Checks `VNDocumentCameraViewController.isSupported` independently before presenting the document camera fallback because unsupported hardware cannot run document scanning even on iOS 13+.",
+        "Recovers from camera withdrawal or startup failure by closing or disabling the broken scanner and giving users a working path to keep entering items such as manual entry. A Settings link alone cannot help on unsupported hardware."
+      ]
     }
   ]
 }

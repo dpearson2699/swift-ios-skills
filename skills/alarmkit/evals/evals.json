@@ -3,12 +3,12 @@
   "evals": [
     {
       "id": 0,
-      "prompt": "I'm adding a wake-up alarm feature to an iOS 26 app. Sketch the AlarmKit scheduling code for a one-time 7:00 AM alarm with a Snooze button, and call out the Info.plist and authorization pieces I need.",
+      "prompt": "I'm adding a wake-up alarm feature to an app that supports iOS 26.0 through iOS 27. Sketch the AlarmKit scheduling code for a one-time 7:00 AM alarm with a Snooze button, note whether button intents are needed for standard Stop and Snooze behavior versus app cleanup or custom actions, and call out the Info.plist and authorization pieces I need.",
       "expected_output": "A source-grounded AlarmKit implementation outline that requests authorization, includes NSAlarmKitUsageDescription, schedules with AlarmManager using AlarmAttributes/AlarmPresentation, and configures snooze with CountdownDuration.postAlert rather than the .alarm convenience alone.",
       "files": [],
       "expectations": [
         "Mentions NSAlarmKitUsageDescription and user authorization through AlarmManager before relying on scheduling.",
-        "Uses AlarmAttributes and AlarmPresentation.Alert with the current alert initializer shape that does not require a custom stopButton.",
+        "Uses AlarmAttributes and AlarmPresentation.Alert, omitting stopButton on iOS 26.1+ and providing it only in the iOS 26.0 fallback.",
         "Configures snooze by providing Alarm.CountdownDuration with postAlert and the countdown-style AlarmConfiguration initializer, not only AlarmConfiguration.alarm(...).",
         "Treats stopIntent and secondaryIntent as optional API parameters while recommending them when button actions need app cleanup or custom behavior."
       ]

@@ -2,26 +2,26 @@
 
 > **Scope:** The 10 most dangerous security anti-patterns that AI coding assistants generate for iOS apps. Each entry includes the vulnerability explanation, realistic ❌ insecure code, ✅ correct replacement, detection heuristic, and OWASP risk mapping. This is the skill's backbone — the single most important file for correcting AI-generated security code.
 >
-> **Cross-references:** `biometric-authentication.md` (anti-pattern #3 deep dive), `keychain-fundamentals.md` (anti-pattern #4 CRUD patterns), `keychain-access-control.md` (anti-pattern #5 protection classes), `cryptokit-symmetric.md` (anti-patterns #6–7), `credential-storage-patterns.md` (anti-patterns #1–2 token lifecycle), `migration-legacy-stores.md` (anti-pattern #9 first-launch cleanup), `compliance-owasp-mapping.md` (full OWASP/MASVS mapping).
+> **Cross-references** `biometric-authentication.md` (anti-pattern #3 deep dive), `keychain-fundamentals.md` (anti-pattern #4 CRUD patterns), `keychain-access-control.md` (anti-pattern #5 protection classes), `cryptokit-symmetric.md` (anti-patterns #6–7), `credential-storage-patterns.md` (anti-patterns #1–2 token lifecycle), `migration-legacy-stores.md` (anti-pattern #9 first-launch session handling and migration), `compliance-owasp-mapping.md` (full OWASP/MASVS mapping).
 
 ---
 
 ## Contents
 
 - [Why AI Generates Insecure iOS Code](#why-ai-generates-insecure-ios-code)
-- [Anti-Pattern #1 — Storing Secrets in UserDefaults](#anti-pattern-1-storing-secrets-in-userdefaults)
-- [Anti-Pattern #2 — Hardcoded API Keys](#anti-pattern-2-hardcoded-api-keys)
-- [Anti-Pattern #3 — LAContext-Only Biometric Authentication](#anti-pattern-3-lacontext-only-biometric-authentication)
-- [Anti-Pattern #4 — Ignoring SecItem Error Codes](#anti-pattern-4-ignoring-secitem-error-codes)
-- [Anti-Pattern #5 — Wrong or Missing Data Protection Class](#anti-pattern-5-wrong-or-missing-data-protection-class)
-- [Anti-Pattern #6 — Nonce Reuse in AES-GCM](#anti-pattern-6-nonce-reuse-in-aes-gcm)
-- [Anti-Pattern #7 — MD5/SHA-1 for Security Purposes](#anti-pattern-7-md5sha-1-for-security-purposes)
-- [Anti-Pattern #8 — Logging Sensitive Data](#anti-pattern-8-logging-sensitive-data)
-- [Anti-Pattern #9 — Not Clearing Keychain on First Launch](#anti-pattern-9-not-clearing-keychain-on-first-launch)
-- [Anti-Pattern #10 — Non-Cryptographic RNG for Security Operations](#anti-pattern-10-non-cryptographic-rng-for-security-operations)
+- [Anti-Pattern #1 — Storing Secrets in UserDefaults](#anti-pattern-1--storing-secrets-in-userdefaults)
+- [Anti-Pattern #2 — Hardcoded API Keys](#anti-pattern-2--hardcoded-api-keys)
+- [Anti-Pattern #3 — LAContext-Only Biometric Authentication](#anti-pattern-3--lacontext-only-biometric-authentication)
+- [Anti-Pattern #4 — Ignoring SecItem Error Codes](#anti-pattern-4--ignoring-secitem-error-codes)
+- [Anti-Pattern #5 — Wrong or Missing Data Protection Class](#anti-pattern-5--wrong-or-missing-data-protection-class)
+- [Anti-Pattern #6 — Nonce Reuse in AES-GCM](#anti-pattern-6--nonce-reuse-in-aes-gcm)
+- [Anti-Pattern #7 — MD5/SHA-1 for Security Purposes](#anti-pattern-7--md5sha-1-for-security-purposes)
+- [Anti-Pattern #8 — Logging Sensitive Data](#anti-pattern-8--logging-sensitive-data)
+- [Anti-Pattern #9 — Broad First-Launch Keychain Wipes and Unsafe Auto-Restore](#anti-pattern-9--broad-first-launch-keychain-wipes-and-unsafe-auto-restore)
+- [Anti-Pattern #10 — Non-Cryptographic RNG for Security Operations](#anti-pattern-10--non-cryptographic-rng-for-security-operations)
 - [Quick Reference Matrix](#quick-reference-matrix)
 - [CI/CD Detection Strategy](#cicd-detection-strategy)
-- [iOS 26 / WWDC 2025 Implications](#ios-26-wwdc-2025-implications)
+- [iOS 26 / WWDC 2025 Implications](#ios-26--wwdc-2025-implications)
 - [Summary Checklist](#summary-checklist)
 
 ## Why AI Generates Insecure iOS Code
@@ -122,36 +122,12 @@ class PaymentService {
 let key = Bundle.main.infoDictionary?["API_KEY"] as? String
 ```
 
-**✅ Secure — server proxy + Keychain cache:**
-
-```swift
-class SecureAPIKeyManager {
-    static let shared = SecureAPIKeyManager()
-
-    /// Best: proxy through your server (key never on device)
-    func secureRequest(endpoint: String, params: [String: Any]) async throws -> Data {
-        var request = URLRequest(
-            url: URL(string: "https://api.myserver.com/proxy/\(endpoint)")!)
-        request.httpMethod = "POST"
-        request.httpBody = try JSONSerialization.data(withJSONObject: params)
-        let (data, _) = try await URLSession.shared.data(for: request)
-        return data
-    }
-
-    /// If client must hold key: fetch at runtime, cache in Keychain
-    func getAPIKey() async throws -> String {
-        if let cached = try? readFromKeychain(service: "api-keys", account: "primary") {
-            return String(data: cached, encoding: .utf8)!
-        }
-        let (data, _) = try await URLSession.shared.data(
-            from: URL(string: "https://api.myserver.com/config/key")!)
-        try saveToKeychain(data, service: "api-keys", account: "primary")
-        return String(data: data, encoding: .utf8)!
-    }
-}
-```
-
-Apple's DeviceCheck and App Attest frameworks provide server-side device verification without embedding secrets. WWDC 2019-709 advises storing credentials in Keychain, not in code.
+**Keep private service keys on the server.** For a payment, send an
+authenticated order identifier and an idempotency key to your backend.
+The server checks account ownership, calculates the amount from trusted
+order data and calls the provider. Authenticate the user even if you also
+use App Attest to verify the app instance. Downloading the service key
+after launch still exposes it to the client.
 
 **MASTG tests:** MASTG-TEST-0213, MASTG-TEST-0214. **MASWE:** MASWE-0005. **Legacy:** MSTG-STORAGE-12. **CISA/FBI:** CWE-798 — Product Security Bad Practices v2.0 (January 2025).
 
@@ -534,64 +510,24 @@ grep -rn 'os_log.*%{public}' --include="*.swift" | \
 
 ---
 
-## Anti-Pattern #9 — Not Clearing Keychain on First Launch
+## Anti-Pattern #9 — Broad First-Launch Keychain Wipes and Unsafe Auto-Restore
 
-**Severity:** MEDIUM | **OWASP:** M9 (Insecure Data Storage) | **Fix effort:** Low
+**HIGH** · A missing `UserDefaults` marker does not prove a reinstall.
+Keychain persistence after uninstall is undocumented. A previously stored
+token could belong to someone else.
 
-Keychain items persist in a system-wide encrypted database managed by `securityd`, outside the app sandbox. App deletion removes the sandbox but keychain items survive. Apple DTS engineer Quinn "The Eskimo!" confirmed this as "currently expected behaviour despite being an obvious privacy concern." Consequences: stale credentials on reinstall, cross-user data leakage on device resale, and Firebase SDK authentication errors on reinstall. Full migration patterns: see `migration-legacy-stores.md`.
+- Avoid startup deletion and silent restoration. Hold session-dependent SDKs
+  until sign-in or validation succeeds. Retry locked reads after unlock.
+- A class-only `SecItemDelete` can remove credentials from every accessible
+  group, including a companion app or extension. `kSecAttrSynchronizableAny`
+  also matches synced credentials. Deleting those affects other devices.
+- For local sign-out, match the exact class, service, account, group and
+  local sync setting. Check `OSStatus` off the main actor. Use the
+  [startup and sign-out example](migration-legacy-stores.md#one-local-credential).
 
-**❌ The missing pattern — AI never generates this:**
-
-```swift
-@main
-struct MyApp: App {
-    var body: some Scene {
-        WindowGroup { ContentView() }
-    }
-    // Stale keychain items from previous install persist silently
-}
-```
-
-**✅ Secure — first-launch keychain cleanup:**
-
-```swift
-@main
-struct MyApp: App {
-    init() { clearKeychainIfFirstLaunch() }
-
-    var body: some Scene {
-        WindowGroup { ContentView() }
-    }
-
-    private func clearKeychainIfFirstLaunch() {
-        let defaults = UserDefaults.standard
-        guard !defaults.bool(forKey: "hasLaunchedBefore") else { return }
-
-        // UserDefaults was cleared on uninstall → this is first launch
-        for secClass in [kSecClassGenericPassword, kSecClassInternetPassword,
-                         kSecClassCertificate, kSecClassKey, kSecClassIdentity] {
-            SecItemDelete([
-                kSecClass: secClass,
-                kSecAttrSynchronizable: kSecAttrSynchronizableAny
-            ] as NSDictionary)
-        }
-        defaults.set(true, forKey: "hasLaunchedBefore")
-    }
-}
-```
-
-Place this before initializing any SDKs (Firebase, analytics) that read from Keychain. Including `kSecAttrSynchronizableAny` ensures iCloud Keychain items are also cleared.
-
-**MASTG tests:** MASTG-TEST-0300, MASTG-TEST-0301. **Legacy:** MSTG-STORAGE-11.
-
-**Detection heuristic:**
-
-```bash
-grep -rn "SecItemAdd\|SecItemCopyMatching" --include="*.swift" -l | \
-  xargs grep -L "hasLaunchedBefore\|isFirstLaunch\|firstRun"
-grep -rn "SecItemDelete" --include="*.swift" -l | \
-  xargs grep "hasLaunchedBefore\|isFirstLaunch"
-```
+Review loops that pass a class variable into a deletion query, app-domain
+resets and ignored statuses. Check what happens when the device is locked
+or the last session belongs to a different account.
 
 ---
 
@@ -655,14 +591,14 @@ grep -rn "GKARC4RandomSource\|GKMersenneTwisterRandomSource" --include="*.swift"
 | #   | Anti-Pattern             | OWASP 2024 | MASTG Test      | Dangerous API              | Secure API                          | Fix Effort |
 | --- | ------------------------ | ---------- | --------------- | -------------------------- | ----------------------------------- | ---------- |
 | 1   | UserDefaults secrets     | M9         | MASTG-TEST-0302 | `UserDefaults.set`         | `SecItemAdd` + Keychain             | Medium     |
-| 2   | Hardcoded API keys       | M1         | MASTG-TEST-0213 | String literals            | Server proxy + Keychain cache       | High       |
+| 2   | Hardcoded API keys       | M1         | MASTG-TEST-0213 | String literals            | Authenticated server proxy          | High       |
 | 3   | LAContext-only biometric | M3         | MASTG-TEST-0266 | `evaluatePolicy`           | `SecAccessControlCreateWithFlags`   | Medium     |
 | 4   | Ignored SecItem errors   | M8         | MASTG-TEST-0300 | Unchecked `SecItemAdd`     | OSStatus switch + `SecItemUpdate`   | Low        |
 | 5   | Wrong data protection    | M9         | MASTG-TEST-0299 | `kSecAttrAccessibleAlways` | `WhenUnlockedThisDeviceOnly`        | Low        |
 | 6   | Nonce reuse AES-GCM      | M10        | MASTG-TEST-0317 | `AES.GCM.Nonce(data:)`     | Omit nonce (auto-random)            | Medium     |
 | 7   | MD5/SHA-1 for security   | M10        | MASTG-TEST-0211 | `Insecure.MD5/.SHA1`       | `SHA256`+ / KDF for passwords       | Low        |
 | 8   | Logging sensitive data   | M9         | MASTG-TEST-0297 | `print(token)`             | `Logger` + `.private`               | Low        |
-| 9   | No keychain cleanup      | M9         | MASTG-TEST-0300 | Missing cleanup            | UserDefaults flag + `SecItemDelete` | Low        |
+| 9   | Broad startup wipes      | M9         | MASTG-TEST-0300 | Class-only `SecItemDelete` + `kSecAttrSynchronizableAny` | Deferred unlock check, reauth, scoped local delete | Low        |
 | 10  | Non-crypto RNG           | M10        | MASTG-TEST-0311 | `arc4random()`             | `SecRandomCopyBytes`                | Low        |
 
 ---
@@ -696,13 +632,13 @@ WWDC 2025-314 introduced the most significant CryptoKit expansion since 2019:
 When reviewing iOS code for security anti-patterns, verify each item:
 
 1. **No secrets in UserDefaults** — tokens, passwords, API keys, JWTs use Keychain with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` or stricter
-1. **No hardcoded keys in source** — API keys fetched at runtime via server proxy or authenticated endpoint; no high-entropy string literals, no secrets in `.xcconfig` or `Info.plist`
+1. **No hardcoded keys in source** — Keep third-party service secrets on the server behind authenticated, scoped app requests, avoid downloading long-lived service keys to the device, and keep secrets out of string literals, `.xcconfig`, and `Info.plist`
 1. **Biometrics bound to Keychain** — `evaluatePolicy` is never used alone to gate sensitive actions; `SecAccessControlCreateWithFlags` with `.biometryCurrentSet` protects keychain items
 1. **All SecItem calls checked** — `SecItemAdd` handles `errSecDuplicateItem` with `SecItemUpdate` fallback; `SecItemCopyMatching` handles `errSecItemNotFound`; no discarded `OSStatus` return values
 1. **Explicit data protection class** — every `SecItemAdd` includes `kSecAttrAccessible` or `kSecAttrAccessControl`; no `kSecAttrAccessibleAlways`; `ThisDeviceOnly` variants used for non-syncing items
 1. **No nonce reuse** — `AES.GCM.seal` called without explicit `nonce:` parameter (auto-random); no stored/global/counter-based nonce variables
 1. **No broken hashes** — no `Insecure.MD5`, `Insecure.SHA1`, `CC_MD5`, `CC_SHA1` for security purposes; passwords use a password KDF such as Argon2id, bcrypt, or PBKDF2-HMAC-SHA256 with at least 600,000 iterations
 1. **No sensitive data in logs** — `print()` and `NSLog()` never contain tokens, keys, or credentials; `os_log` uses `%{private}@`; `Logger` uses `.private` or `.private(mask: .hash)`
-1. **First-launch keychain cleanup** — `UserDefaults` flag + `SecItemDelete` for all classes runs before SDK initialization at app startup
+1. **Session recovery** — A missing marker requires sign-in or validation. Check deletion scope on sign-out.
 1. **Cryptographic RNG only** — `SecRandomCopyBytes` or CryptoKit APIs for tokens, nonces, salts, keys; no `arc4random` / `rand()` / `drand48()` / GameplayKit RNG in security contexts
 1. **iOS 26 readiness** — symmetric keys use `.bits256`; no deprecated algorithms; aware of post-quantum CryptoKit APIs for forward-looking implementations

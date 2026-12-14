@@ -39,6 +39,19 @@
         "The output does not expand AccessorySetupKit into characteristic read/write implementation.",
         "The output describes the handoff from selected accessory identity to Core Bluetooth communication."
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "Our iOS 26+ app finds a Bluetooth thermometer. We create the central on launch, test Channel Sounding immediately, connect by scanning, then put every distance reading and a directional arrow on screen. We also want updates while locked. Review this plan for iOS 27 and describe a fallback.",
+      "expected_output": "Correct the pairing and power-on order, gate the ranging API, describe invalid and interrupted measurements, and separate distance, direction and signal strength.",
+      "files": [],
+      "assertions": [
+        "Pairs with AccessorySetupKit before creating the central and retains the selected Bluetooth identifier through connection.",
+        "Checks iOS 27 availability and CBCentralManager.supports(.channelSounding) after .poweredOn and requires compatible hardware.",
+        "Rejects negative distance sentinels, handles failures and avoids displaying stale results.",
+        "Explains the foreground limit and uses Nearby Interaction with camera assistance for direction.",
+        "Offers coarse RSSI proximity or a supported alternative for iOS 26 without representing RSSI as a distance."
+      ]
     }
   ]
 }

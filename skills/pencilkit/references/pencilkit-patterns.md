@@ -239,28 +239,15 @@ let drawing = PKDrawing(strokes: [stroke])
 
 Handle backward compatibility when sharing drawings across OS versions.
 
+| Required version | Content |
+|---|---|
+| `.version1` | Pen, pencil and marker |
+| `.version2` | Monoline, fountain pen, watercolor and crayon |
+| `.version3` | Updated fountain pen and Apple Pencil Pro barrel-roll stroke data (iOS/iPadOS 17.5+, macOS 14.5+) |
+| `.version4` | Reed pen (iOS 26+) |
+| `.version5` | Stroke render state (iOS 27+) |
+
 ```swift
-// Check if a drawing uses features beyond a version
-let drawing = canvasView.drawing
-let version = drawing.requiredContentVersion
-
-switch version {
-case .version1:
-    // iPadOS 14-era inks: marker, pen, pencil
-    break
-case .version2:
-    // iPadOS 17 inks: monoline, fountain pen, watercolor, crayon
-    break
-case .version3:
-    // Barrel-roll angle data
-    break
-case .version4:
-    // Reed pen
-    break
-@unknown default:
-    break
-}
-
 // Limit both canvas and picker to a specific version.
 // Use .version1 when saved drawings must load on pre-iPadOS 17 systems.
 if #available(iOS 17.0, *) {
@@ -277,7 +264,7 @@ func drawingForPreiPadOS17Sync(_ drawing: PKDrawing) -> PKDrawing? {
     switch drawing.requiredContentVersion {
     case .version1:
         return drawing
-    case .version2, .version3, .version4:
+    case .version2, .version3, .version4, .version5:
         let fallback = version1Fallback(from: drawing)
         guard fallback.requiredContentVersion == .version1 else {
             // Reusing paths can preserve newer metadata, such as barrel-roll data.

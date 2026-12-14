@@ -16,6 +16,7 @@ patterns, and aggregate queries.
 - [Background Fetch Patterns with `@ModelActor`](#background-fetch-patterns-with-modelactor)
 - [Aggregate Queries](#aggregate-queries)
 - [Enumerate for Large Datasets](#enumerate-for-large-datasets)
+- [Real-Time and Remote Observation (iOS 27+)](#real-time-and-remote-observation-ios-27)
 
 ## `@Query` Initializer Variants
 
@@ -40,32 +41,32 @@ fetches and observes persistent model data. All variants are `@MainActor`.
 ```swift
 @Query(
     filter: #Predicate<Trip> { $0.isFavorite == true },
-    sort: [SortDescriptor(\.startDate, order: .reverse)]
+    sort: [SortDescriptor(\Trip.startDate, order: .reverse)]
 )
 private var favoriteTrips: [Trip]
 
-// With animation
 @Query(
     filter: #Predicate<Trip> { $0.isFavorite == true },
-    sort: [SortDescriptor(\.startDate, order: .reverse)],
+    sort: [SortDescriptor(\Trip.startDate, order: .reverse)],
     animation: .default
 )
-private var favoriteTrips: [Trip]
+private var animatedFavoriteTrips: [Trip]
 ```
 
 ### Filter + KeyPath Sort
 
+Name the root type in `@Query(sort:)` when no typed `#Predicate` supplies the element type.
+
 ```swift
 @Query(
     filter: #Predicate<Trip> { $0.destination != "" },
-    sort: \.startDate,
+    sort: \Trip.startDate,
     order: .forward
 )
-private var upcomingTrips: [Trip]
+private var namedDestinationTrips: [Trip]
 
-// With optional key path sort
 @Query(
-    sort: \.endDate,  // KeyPath<Trip, Date?> -- optional sort key
+    sort: \Trip.endDate,
     order: .reverse
 )
 private var tripsByEndDate: [Trip]
@@ -74,22 +75,27 @@ private var tripsByEndDate: [Trip]
 ### FetchDescriptor
 
 ```swift
-static var recentDescriptor: FetchDescriptor<Trip> {
-    let now = Date()
-    var d = FetchDescriptor<Trip>(
-        predicate: #Predicate { $0.startDate > now },
-        sortBy: [SortDescriptor(\.startDate)]
-    )
-    d.fetchLimit = 10
-    return d
+struct RecentTripsView: View {
+    static var recentDescriptor: FetchDescriptor<Trip> {
+        var descriptor = FetchDescriptor<Trip>(
+            sortBy: [SortDescriptor(\Trip.startDate, order: .reverse)]
+        )
+        descriptor.fetchLimit = 10
+        return descriptor
+    }
+
+    @Query(RecentTripsView.recentDescriptor)
+    private var recentTrips: [Trip]
+
+    var body: some View {
+        List(recentTrips) { trip in
+            Text(trip.name)
+        }
+    }
 }
-
-@Query(RecentTripsView.recentDescriptor) private var recentTrips: [Trip]
-
-// With animation
-@Query(RecentTripsView.recentDescriptor, animation: .default)
-private var recentTrips: [Trip]
 ```
+
+Pass `animation: .default` as the second argument to `@Query(RecentTripsView.recentDescriptor, animation: .default)` to animate updates.
 
 ### Query Properties
 
@@ -99,18 +105,20 @@ private var recentTrips: [Trip]
 | `modelContext` | `ModelContext` | The context used for fetching |
 | `fetchError` | `(any Error)?` | Error from most recent fetch, if any |
 
-Access `fetchError` to detect query failures:
+Read `fetchError` from the `_`-prefixed `Query` storage property inside `body`. When a fetch fails, `wrappedValue` keeps results from the last successful fetch until a later fetch succeeds.
 
 ```swift
-struct TripListView: View {
+struct TripFetchStatusView: View {
     @Query private var trips: [Trip]
 
     var body: some View {
         Group {
-            if let error = $trips.fetchError {
-                ContentUnavailableView("Fetch Error",
+            if let error = _trips.fetchError {
+                ContentUnavailableView(
+                    "Fetch Error",
                     systemImage: "exclamationmark.triangle",
-                    description: Text(error.localizedDescription))
+                    description: Text(error.localizedDescription)
+                )
             } else {
                 List(trips) { trip in
                     Text(trip.name)
@@ -156,29 +164,38 @@ func fetchPage(page: Int, pageSize: Int) throws -> [Trip] {
 
 ### includePendingChanges
 
-When `true` (default), the fetch includes objects inserted or modified in the
-current context but not yet saved. Set to `false` for read-only queries against
-the persisted store only.
+By default, a fetch matches unsaved changes in the context. Set
+[`includePendingChanges`](https://sosumi.ai/documentation/swiftdata/fetchdescriptor/includependingchanges)
+to `false` to match persisted values. Save first if unsaved rows must qualify.
 
 ```swift
 var descriptor = FetchDescriptor<Trip>()
-descriptor.includePendingChanges = false  // Only persisted data
+descriptor.includePendingChanges = false
 ```
 
-Note: `includePendingChanges: true` cannot be used with batched fetches
-(`fetch(_:batchSize:)`). This will throw
-`SwiftDataError.includePendingChangesWithBatchSize`.
+Set `includePendingChanges = false` before calling `fetch(_:batchSize:)`,
+`fetchIdentifiers(_:batchSize:)`, or `fetchIdentifiers(_:)` with `sortBy`.
+Leaving the default `true` throws `SwiftDataError.includePendingChangesWithBatchSize`
+for batched fetches and `SwiftDataError.sortingPendingChangesWithIdentifiers`
+for sorted identifier fetches.
 
 ### propertiesToFetch (Partial Loading)
 
-Load only specific attributes to reduce memory footprint:
+Request a subset using [`propertiesToFetch`](https://sosumi.ai/documentation/swiftdata/fetchdescriptor/propertiestofetch).
+An empty list requests all attributes. Reading an omitted attribute can incur
+a second fetch. The property describes which values you need, without
+guaranteeing a particular SQL projection.
 
 ```swift
 var descriptor = FetchDescriptor<Trip>()
 descriptor.propertiesToFetch = [\.name, \.destination, \.startDate]
 let trips = try modelContext.fetch(descriptor)
-// Only name, destination, startDate are loaded; other properties fault on access
 ```
+
+If the fetch still reads large blobs, inspect the generated SQL and allocations
+on the target OS. [Fatbobman observed full-row reads](https://fatbobman.com/en/posts/swiftdata-optimization-starts-with-modeling/)
+even with a narrow request. Move expensive detail fields behind a relationship
+or use `fetchIdentifiers(_:)` when only identity is needed.
 
 ### relationshipKeyPathsForPrefetching
 
@@ -208,20 +225,24 @@ let trips = try modelContext.fetch(descriptor)
 ### FetchResultsCollection (Batched Fetch)
 
 ```swift
+var descriptor = FetchDescriptor<Trip>(
+    sortBy: [SortDescriptor(\Trip.name)]
+)
+descriptor.includePendingChanges = false
+
 let results: FetchResultsCollection<Trip> = try modelContext.fetch(
-    FetchDescriptor<Trip>(sortBy: [SortDescriptor(\.name)]),
+    descriptor,
     batchSize: 100
 )
 
-// Iterate lazily -- only 100 objects in memory at a time
 for trip in results {
     print(trip.name)
 }
 ```
 
-Requirements for batched fetch:
-- `includePendingChanges` must be `false` (or will throw).
-- Results are read-only snapshots.
+`FetchResultsCollection` loads batches on demand during iteration or
+subscripting. Restrict each batch to saved rows using the same descriptor
+for models and identifiers.
 
 ---
 
@@ -230,30 +251,25 @@ Requirements for batched fetch:
 ### Single Sort
 
 ```swift
-SortDescriptor(\.name, order: .forward)    // A-Z
-SortDescriptor(\.name, order: .reverse)    // Z-A
-SortDescriptor(\.startDate)                // Ascending (default)
+SortDescriptor(\Trip.name, order: .forward)
+SortDescriptor(\Trip.name, order: .reverse)
+SortDescriptor(\Trip.startDate)
 ```
 
 ### Multi-Level Sort
 
+For a SwiftData model such as `Trip`, sort on comparable values. The
+`Bool` overload requires an `NSObject` subclass. To prioritize favorites,
+use a numeric rank or group by `isFavorite` after fetching.
+
 ```swift
 let descriptor = FetchDescriptor<Trip>(
     sortBy: [
-        SortDescriptor(\.isFavorite, order: .reverse),  // Favorites first
-        SortDescriptor(\.startDate, order: .forward),    // Then by date
-        SortDescriptor(\.name, order: .forward)          // Then alphabetical
+        SortDescriptor(\Trip.destination, order: .forward),
+        SortDescriptor(\Trip.startDate, order: .forward),
+        SortDescriptor(\Trip.name, order: .forward)
     ]
 )
-```
-
-### Optional Key Path Sort
-
-Sort on optional properties -- nil values sort to the end:
-
-```swift
-@Query(sort: \.endDate, order: .reverse) private var trips: [Trip]
-// endDate is Date? -- trips without endDate appear last
 ```
 
 ### Dynamic Sort Switching
@@ -284,9 +300,9 @@ struct SortedTripList: View {
 
     init(sortKey: TripSortKey, sortOrder: SortOrder) {
         let sortDescriptor: SortDescriptor<Trip> = switch sortKey {
-        case .name: SortDescriptor(\.name, order: sortOrder)
-        case .date: SortDescriptor(\.startDate, order: sortOrder)
-        case .destination: SortDescriptor(\.destination, order: sortOrder)
+        case .name: SortDescriptor(\Trip.name, order: sortOrder)
+        case .date: SortDescriptor(\Trip.startDate, order: sortOrder)
+        case .destination: SortDescriptor(\Trip.destination, order: sortOrder)
         }
         _trips = Query(sort: [sortDescriptor])
     }
@@ -303,33 +319,19 @@ struct SortedTripList: View {
 
 ## Sectioned Queries Pattern
 
-Current Apple docs include `sectionBy:` `Query` initializers for sectioned
-queries in iOS 27 / Xcode 27 beta. Use them only when the deployment target and
-SDK support those beta APIs.
-
-For iOS 26-compatible guidance, custom grouping, or section keys derived from
-formatters/business logic, build sectioned views manually:
-
-### Using Dictionary Grouping
+On iOS 27.0+, SwiftData provides `sectionBy:` `@Query` macros and `SectionedResults<Element, String>` (plus `_items.sections` on `[Element]` queries). Both `KeyPath<Element, String>` and `KeyPath<Element, String?>` section keys produce `String` section titles (`nil` maps to `""`).
 
 ```swift
-struct SectionedTripListView: View {
-    @Query(sort: \.startDate) private var trips: [Trip]
-
-    private var sections: [(String, [Trip])] {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMMM yyyy"
-        let grouped = Dictionary(grouping: trips) { trip in
-            formatter.string(from: trip.startDate)
-        }
-        return grouped.sorted { $0.key < $1.key }
-    }
+@available(iOS 27.0, *)
+struct SectionedTripsView: View {
+    @Query(sort: \Trip.name, sectionBy: \Trip.destination)
+    private var tripSections: SectionedResults<Trip, String>
 
     var body: some View {
         List {
-            ForEach(sections, id: \.0) { section, trips in
-                Section(section) {
-                    ForEach(trips) { trip in
+            ForEach(tripSections) { section in
+                Section(section.title) {
+                    ForEach(section) { trip in
                         TripRow(trip: trip)
                     }
                 }
@@ -338,6 +340,44 @@ struct SectionedTripListView: View {
     }
 }
 ```
+
+For dynamic sectioned queries in `init`, configure `_trips = Query(filter: filter, sort: [sortDescriptor], sectionBy: sectionBy)` and read `_trips.sections`.
+
+Build sectioned views manually for iOS 26 targets, custom grouping, or section keys derived from formatters/business logic.
+
+### Using Dictionary Grouping
+
+```swift
+struct SectionedTripListView: View {
+    @Query(sort: \Trip.startDate) private var trips: [Trip]
+    @Environment(\.calendar) private var calendar
+
+    private var sections: [(month: Date, trips: [Trip])] {
+        let grouped = Dictionary(grouping: trips) { trip in
+            calendar.dateInterval(of: .month, for: trip.startDate)?.start ?? trip.startDate
+        }
+        return grouped.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+    }
+
+    var body: some View {
+        List {
+            ForEach(sections, id: \.month) { group in
+                Section {
+                    ForEach(group.trips) { trip in
+                        TripRow(trip: trip)
+                    }
+                } header: {
+                    Text(group.month, format: .dateTime.month(.wide).year())
+                }
+            }
+        }
+    }
+}
+```
+
+Use month boundaries as keys so localized titles can change without reordering
+the list alphabetically. For large result sets, measure the grouping work
+and avoid recomputing it on unrelated view updates.
 
 ### Using Enum-Based Sections
 
@@ -349,15 +389,15 @@ enum TripStatus: String, CaseIterable {
 }
 
 struct StatusSectionedView: View {
-    @Query(sort: \.startDate) private var trips: [Trip]
+    @Query(sort: \Trip.startDate) private var trips: [Trip]
+    let referenceDate: Date
 
     private func trips(for status: TripStatus) -> [Trip] {
-        let now = Date()
-        return trips.filter { trip in
+        trips.filter { trip in
             switch status {
-            case .upcoming: trip.startDate > now
-            case .current: trip.startDate <= now && trip.endDate >= now
-            case .past: trip.endDate < now
+            case .upcoming: trip.startDate > referenceDate
+            case .current: trip.startDate <= referenceDate && trip.endDate >= referenceDate
+            case .past: trip.endDate < referenceDate
             }
         }
     }
@@ -434,21 +474,32 @@ struct FilteredTripList: View {
 struct AdvancedTripList: View {
     @Query private var trips: [Trip]
 
-    init(
+    init<Value: Comparable>(
         destination: String?,
         minDate: Date?,
-        sortKey: KeyPath<Trip, some Comparable>,
+        sortKey: KeyPath<Trip, Value> & Sendable,
         ascending: Bool,
         limit: Int?
     ) {
         var descriptor = FetchDescriptor<Trip>(
-            sortBy: [SortDescriptor(\.startDate, order: ascending ? .forward : .reverse)]
+            sortBy: [SortDescriptor(sortKey, order: ascending ? .forward : .reverse)]
         )
 
-        if let destination {
+        switch (destination, minDate) {
+        case let (destination?, minDate?):
+            descriptor.predicate = #Predicate<Trip> { trip in
+                trip.destination == destination && trip.startDate >= minDate
+            }
+        case let (destination?, nil):
             descriptor.predicate = #Predicate<Trip> { trip in
                 trip.destination == destination
             }
+        case let (nil, minDate?):
+            descriptor.predicate = #Predicate<Trip> { trip in
+                trip.startDate >= minDate
+            }
+        case (nil, nil):
+            break
         }
 
         if let limit {
@@ -475,12 +526,12 @@ struct AdvancedTripList: View {
 ```swift
 @ModelActor
 actor TripDataHandler {
-    func fetchUpcomingTrips() throws -> [PersistentIdentifier] {
-        let now = Date()
-        let descriptor = FetchDescriptor<Trip>(
-            predicate: #Predicate { $0.startDate > now },
-            sortBy: [SortDescriptor(\.startDate)]
+    func fetchUpcomingTrips(after referenceDate: Date) throws -> [PersistentIdentifier] {
+        var descriptor = FetchDescriptor<Trip>(
+            predicate: #Predicate<Trip> { $0.startDate > referenceDate },
+            sortBy: [SortDescriptor(\Trip.startDate)]
         )
+        descriptor.includePendingChanges = false
         return try modelContext.fetchIdentifiers(descriptor)
     }
 
@@ -515,6 +566,9 @@ struct TripDashboardView: View {
 
 ### Background Import with Progress
 
+Use the `Sendable` `TripRecord` defined in the concurrency example. Each save
+commits one batch, so report progress only after the save succeeds.
+
 ```swift
 @ModelActor
 actor ImportHandler {
@@ -523,7 +577,7 @@ actor ImportHandler {
         progress: @Sendable (Int) -> Void
     ) throws -> Int {
         var imported = 0
-        for (index, record) in records.enumerated() {
+        for record in records {
             let trip = Trip(
                 name: record.name,
                 destination: record.destination,
@@ -533,13 +587,11 @@ actor ImportHandler {
             modelContext.insert(trip)
             imported += 1
 
-            // Save periodically to flush memory
-            if index % 500 == 0 {
+            if imported.isMultiple(of: 500) || imported == records.count {
                 try modelContext.save()
                 progress(imported)
             }
         }
-        try modelContext.save()
         return imported
     }
 }
@@ -547,11 +599,15 @@ actor ImportHandler {
 
 ### Resolving Identifiers on MainActor
 
+`modelContext.model(for:)` is non-throwing and returns `any PersistentModel`.
+When an identifier is absent from the context, `model(for:)` returns a
+placeholder model carrying that identifier, so refetch with a predicate when
+concurrent deletions can race with resolution.
+
 ```swift
 @ModelActor
-actor DataHandler {
+actor DuplicateFinder {
     func findDuplicateIDs() throws -> [PersistentIdentifier] {
-        // Complex logic to find duplicates
         let all = try modelContext.fetch(FetchDescriptor<Trip>())
         var seen = Set<String>()
         var duplicateIDs: [PersistentIdentifier] = []
@@ -565,7 +621,6 @@ actor DataHandler {
     }
 }
 
-// On MainActor, resolve IDs to objects
 struct DuplicateReviewView: View {
     @Environment(\.modelContext) private var modelContext
     @State private var duplicates: [Trip] = []
@@ -575,11 +630,11 @@ struct DuplicateReviewView: View {
             Text(trip.name)
         }
         .task {
-            let handler = DataHandler(modelContainer: modelContext.container)
+            let handler = DuplicateFinder(modelContainer: modelContext.container)
             let ids = (try? await handler.findDuplicateIDs()) ?? []
             duplicates = ids.compactMap { id in
-                modelContext.registeredModel(for: id) as Trip?
-                    ?? (try? modelContext.model(for: id) as? Trip)
+                modelContext.registeredModel(for: id)
+                    ?? (modelContext.model(for: id) as? Trip)
             }
         }
     }
@@ -614,7 +669,7 @@ let minBudget = trips.map(\.budget).min() ?? 0
 
 ### Efficient Aggregates with Partial Fetch
 
-Fetch only the property needed for aggregation:
+Request just the budget, then sum the returned models in memory. Measure the fetch cost on the target store.
 
 ```swift
 var descriptor = FetchDescriptor<Trip>()
@@ -658,23 +713,89 @@ actor StatsHandler {
 
 ## Enumerate for Large Datasets
 
-Use `enumerate` instead of `fetch` when processing many records to keep memory
-usage constant:
+Use `enumerate` to walk results in batches. Keep the default
+`allowEscapingMutations: false` for a read-only pass on a clean context.
+Pass `true` when the closure leaves unsaved changes in the context.
 
 ```swift
-// Process all trips without loading all into memory
 try modelContext.enumerate(
-    FetchDescriptor<Trip>(sortBy: [SortDescriptor(\.startDate)]),
+    FetchDescriptor<Trip>(sortBy: [SortDescriptor(\Trip.startDate)]),
     batchSize: 1000,
-    allowEscapingMutations: false
+    allowEscapingMutations: true
 ) { trip in
-    // Process each trip
     trip.isProcessed = true
 }
 try modelContext.save()
 ```
 
-Parameters:
-- `batchSize`: Objects per batch (default 5000). Lower values use less memory.
-- `allowEscapingMutations`: When `false`, objects are autoreleased after the
-  block. Set to `true` only if mutations must persist beyond the block.
+`batchSize` controls how many models SwiftData fetches at a time. A context
+can retain edited models across batches. Measure peak memory and split large
+updates into separate saves when the operation allows partial progress.
+
+---
+
+## Real-Time and Remote Observation (iOS 27+)
+
+Retain observers alongside the context or container they monitor. Recreate
+them when that owner changes. Avoid constructing one on every `body` evaluation.
+
+### `ResultsObserver<Element, SectionTitle>`
+
+`ResultsObserver` tracks local edits in the same `ModelContext`, saves from other contexts in the container, and remote/CloudKit or cross-process changes matching a `FetchDescriptor` or filter/sort criteria. Use `Never` as `SectionTitle` for unsectioned results, or `String` with `sectionBy:` for sectioned results (`sections`, `element(at:)`, `indexPath(for:)`).
+
+```swift
+@available(iOS 27.0, *)
+@MainActor
+@Observable
+final class TripFeedStore {
+    let observer: ResultsObserver<Trip, Never>
+
+    init(modelContext: ModelContext) throws {
+        self.observer = try ResultsObserver<Trip, Never>(
+            filterBy: #Predicate { $0.isFavorite },
+            sortBy: [SortDescriptor(\.startDate)],
+            modelContext: modelContext
+        )
+    }
+
+    var trips: FetchResultsCollection<Trip> {
+        observer.results
+    }
+}
+
+@available(iOS 27.0, *)
+func makeSectionedObserver(context: ModelContext) throws -> ResultsObserver<Trip, String> {
+    try ResultsObserver<Trip, String>(
+        sectionBy: \.destination,
+        modelContext: context
+    )
+}
+```
+
+### `HistoryObserver`
+
+`HistoryObserver` (`@Observable`, `Sendable`) listens for `ModelContainer` remote store changes incrementally via `historyTokens`, filtered by `observedModels` and `authors`, and increments `eventCounter` when relevant transactions arrive. Pair it with `fetchIdentifiers(_:)` or targeted fetches when widgets, app extensions, or background actors update the store.
+
+```swift
+@available(iOS 27, *)
+func makeHistoryObserver(in container: ModelContainer) throws -> HistoryObserver {
+    try HistoryObserver(observedModels: [Trip.self], modelContainer: container)
+}
+
+@available(iOS 27.0, *)
+struct SyncBannerView: View {
+    let historyObserver: HistoryObserver
+    let refreshAction: () async -> Void
+
+    var body: some View {
+        Color.clear
+            .task(id: historyObserver.eventCounter) {
+                await refreshAction()
+            }
+    }
+}
+```
+
+`.task(id:)` runs once on appearance, then restarts as the counter changes. Make refreshes idempotent and handle cancellation. The counter indicates that changes exist. Use history tokens for incremental processing.
+
+[ResultsObserver](https://sosumi.ai/documentation/swiftdata/resultsobserver) · [HistoryObserver](https://sosumi.ai/documentation/swiftdata/historyobserver)

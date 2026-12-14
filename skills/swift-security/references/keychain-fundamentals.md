@@ -4,7 +4,7 @@
 >
 > **Key APIs:** `SecItemAdd`, `SecItemCopyMatching`, `SecItemUpdate`, `SecItemDelete`, `kSecClassGenericPassword`, `kSecClassInternetPassword`, `kSecClassKey`, `kSecClassCertificate`, `kSecClassIdentity`
 >
-> **Apple Documentation:** [Keychain Services](https://sosumi.ai/documentation/security/keychain_services), [TN3137](https://sosumi.ai/documentation/technotes/tn3137-on-mac-keychains), Quinn "The Eskimo!" DTS posts: "SecItem: Fundamentals" and "SecItem: Pitfalls and Best Practices"
+> Reference [Keychain Services](https://sosumi.ai/documentation/security/keychain-services), [TN3137](https://sosumi.ai/documentation/technotes/tn3137-on-mac-keychains), and Quinn "The Eskimo!" DTS posts "SecItem: Fundamentals" and "SecItem: Pitfalls and Best Practices".
 
 ---
 
@@ -19,7 +19,7 @@
   - [String Keys vs. kSec\* Constants](#string-keys-vs-ksec-constants)
 - [Centralized Query Builder](#centralized-query-builder)
 - [OSStatus Error Handling](#osstatus-error-handling)
-- [Actor-Isolated Keychain Manager (iOS 17+ / macOS 14+)](#actor-isolated-keychain-manager-ios-17-macos-14)
+- [Actor-Isolated Keychain Manager (iOS 17+ / macOS 14+)](#actor-isolated-keychain-manager-ios-17--macos-14)
   - [Why Actors over GCD](#why-actors-over-gcd)
   - [Legacy GCD Pattern (iOS 13–16 codebases)](#legacy-gcd-pattern-ios-1316-codebases)
 - [Performance Architecture](#performance-architecture)
@@ -75,7 +75,7 @@ Other attributes like `kSecAttrGeneric`, `kSecAttrLabel`, or `kSecAttrDescriptio
 
 For `kSecClassInternetPassword`, the uniqueness set includes: `kSecAttrAccount` + `kSecAttrServer` + `kSecAttrProtocol` + `kSecAttrAuthenticationType` + `kSecAttrPort` + `kSecAttrPath` + `kSecAttrSecurityDomain` + `kSecAttrAccessGroup` + `kSecAttrSynchronizable`.
 
-**Immutable attributes:** `kSecAttrAccount` and `kSecClass` cannot be changed via `SecItemUpdate`. To change them, delete and re-add the item (see `keychain-item-classes.md`).
+Apple's [Updating and deleting keychain items](https://sosumi.ai/documentation/security/updating-and-deleting-keychain-items) guide demonstrates changing `kSecAttrAccount` with `SecItemUpdate`. Keep `kSecClass` in the search query dictionary because the update dictionary accepts only mutable item attributes and values (see `keychain-item-classes.md`).
 
 ---
 
@@ -98,6 +98,8 @@ func savePassword(_ password: String, account: String) {
     // If item exists → errSecDuplicateItem (-25299) — password never saved
 }
 ```
+
+The examples in this file assume a single-group app whose only Keychain group is its own application identifier. When an app also holds Keychain Access Groups or App Groups entitlements, omitting [`kSecAttrAccessGroup`](https://sosumi.ai/documentation/security/ksecattraccessgroup) writes new items to the first access group in `SecItemAdd` while `SecItemCopyMatching`, `SecItemUpdate`, and `SecItemDelete` search every access group the app belongs to. In multi-group apps, pass the exact authorized `kSecAttrAccessGroup` and keep local items non-synced as shown in `credential-storage-patterns.md`.
 
 ✅ **Correct add-or-update with exhaustive OSStatus handling:**
 
@@ -332,6 +334,8 @@ class SettingsViewModel: ObservableObject {
     }
 }
 ```
+
+This `KeychainManager` assumes a single-group app. In multi-group apps, pass the exact authorized `kSecAttrAccessGroup` and non-synced scope on every query as shown in `credential-storage-patterns.md`.
 
 ✅ **Actor-isolated keychain manager with full CRUD:**
 
@@ -584,7 +588,7 @@ The `kSecAttrAccessible` attribute controls when a keychain item's secret data c
 
 | Source                                                                                                                          | Relevance                                          |
 | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| [Keychain Services](https://sosumi.ai/documentation/security/keychain_services)                                       | Main API landing page                              |
+| [Keychain Services](https://sosumi.ai/documentation/security/keychain-services)                                       | Main API landing page                              |
 | [TN3137: On Mac Keychain APIs and Implementations](https://sosumi.ai/documentation/technotes/tn3137-on-mac-keychains) | macOS data protection vs file-based routing        |
 | Quinn "The Eskimo!" — "SecItem: Fundamentals" / "SecItem: Pitfalls and Best Practices"                                          | Most practical DTS reference, updated through 2025 |
 | [Apple Platform Security Guide](https://support.apple.com/guide/security/welcome/web) — Keychain Data Protection chapter        | Two-tier encryption architecture                   |

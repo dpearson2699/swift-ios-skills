@@ -42,6 +42,34 @@
         "States that compatible Codable structs or enums can be stored as SwiftData model properties without asserting an unsupported iOS 18+ threshold for Codable value storage.",
         "Avoids expanding into a standalone Core Data stack tutorial."
       ]
+    },
+    {
+      "id": 4,
+      "name": "ios27-observers-sections-codable",
+      "prompt": "We are adding iOS 27 features to a SwiftData app (supporting iOS 26+): (1) display trips grouped by `destination` in SwiftUI; (2) observe matching trips in a non-View controller/service with live updates, and detect remote widget/CloudKit changes incrementally; (3) persist `MKMapItem.Identifier?` on `Trip`. Give exact APIs, availability gates, and iOS 26 fallbacks.",
+      "expected_output": "Uses @Query(..., sectionBy:) with SectionedResults (iOS 27.0+, manual grouping fallback for iOS 26), ResultsObserver and HistoryObserver (iOS 27.0+), and @Attribute(.codable) (iOS 27.0+) while keeping Schema.CompositeAttribute on iOS 17+ clear.",
+      "files": [],
+      "assertions": [
+        "Uses `@Query(..., sectionBy:)` with `SectionedResults<Trip, String>` (or `_trips.sections`) gated to iOS 27.0+, and provides manual grouping as the iOS 26 fallback.",
+        "Uses `ResultsObserver` (`@Observable`, iOS 27.0+) to observe live matching models outside `@Query`.",
+        "Uses `HistoryObserver` (`@Observable`, `Sendable`, iOS 27.0+) scoped with `observedModels` (and optional `authors`) to observe remote store changes incrementally via `eventCounter`.",
+        "Uses `@Attribute(.codable)` gated to iOS 27.0+ for persisting an external `Codable` type like `MKMapItem.Identifier?`, without misstating `Schema.CompositeAttribute` (iOS 17+) availability."
+      ]
+    },
+    {
+      "id": 5,
+      "name": "batched-fetches-sorted-ids-enumerate",
+      "prompt": "In our SwiftData @ModelActor, fetchIdentifiers(_:) throws when I sort Trip by startDate. Both fetch(_:batchSize:) and fetchIdentifiers(_:batchSize:) fail with a default descriptor, even on a clean context. I also need a newly inserted trip to appear. Separately, our backfill sets trip.isProcessed in enumerate with batchSize 1000 and allowEscapingMutations false. We assume it saves each batch automatically and keeps memory flat. Explain the failures and show corrected Swift code.",
+      "expected_output": "Set includePendingChanges to false for batched fetches and sorted identifiers. Save new rows first when needed. Opt into escaping mutations for the backfill, save explicitly and measure how retaining edited models affects memory.",
+      "files": [],
+      "assertions": [
+        "Identifies that calling fetchIdentifiers(_:) with sortBy while includePendingChanges stays at its default true throws SwiftDataError.sortingPendingChangesWithIdentifiers even on a clean context, and fixes it by setting descriptor.includePendingChanges = false.",
+        "Identifies that calling fetch(_:batchSize:) or fetchIdentifiers(_:batchSize:) while includePendingChanges stays at its default true throws SwiftDataError.includePendingChangesWithBatchSize, and fixes both by setting descriptor.includePendingChanges = false.",
+        "Explains that setting includePendingChanges = false queries persisted rows alone and omits unsaved inserts or edits, so newly inserted Trip rows require calling try modelContext.save() before running those fetches.",
+        "Passes allowEscapingMutations: true to modelContext.enumerate(_:batchSize:allowEscapingMutations:block:) when the closure leaves unsaved mutations in the context, keeping allowEscapingMutations: false for read-only passes on a clean context.",
+        "Calls try modelContext.save() after mutating models in enumerate, and notes that batchSize controls fetch batch size while edited models can stay retained in the context across batches so large updates should measure peak memory and split into separate saves when partial progress is acceptable.",
+        "Avoids guessing an undocumented error case, crash, or rollback outcome when allowEscapingMutations: false is violated."
+      ]
     }
   ]
 }

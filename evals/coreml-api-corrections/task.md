@@ -2,9 +2,9 @@
 
 ## Problem
 
-A Swift team is building an iOS 26 Core ML prediction service. Their draft loads a compiled model with `MLModel(contentsOf:)`, calls `try await model.prediction(from:)` for ordinary stateless inference, uses `model.predictions(from: batchProvider)` for a no-options batch path, and documents "async prediction is available on iOS 17."
+A Swift team supports iOS 26 and 27. The app loads a compiled model on the main thread with `MLModel(contentsOf:)`. Several queues call synchronous prediction on that shared model. The app recompiles a downloaded `.mlpackage` on every launch.
 
-Review the draft and provide corrected Swift snippets and availability notes. Keep the answer focused on Swift Core ML integration; do not turn it into Python conversion, quantization, or framework-selection guidance.
+Review the service. Can the team keep `try await model.prediction(from: input)` for a live stream and `model.predictions(from: batchProvider)` for batches without explicit options? Show corrected Swift snippets, concurrency and memory limits, and API availability. Keep the review focused on app integration.
 
 ## Output
 

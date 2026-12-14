@@ -1,31 +1,26 @@
 # Credential Storage Patterns
 
-> Scope: Secure lifecycle patterns for client-side credentials on Apple platforms, including storage, refresh, rotation, migration, and logout cleanup.
-
-The iOS Keychain is the only Apple-sanctioned storage mechanism for OAuth tokens, API keys, passwords, and other credentials. Cybernews found in 2025 that 71% of iOS apps leak at least one hardcoded secret — primarily through `UserDefaults`, `Info.plist`, or `.xcconfig` files that produce plaintext artifacts trivially extractable from device backups or IPA bundles. This reference covers the complete credential lifecycle: secure storage via Keychain Services, OAuth2/OIDC authentication flows, atomic token refresh with rotation, runtime secret fetching, key rotation strategies, and comprehensive logout cleanup.
-
-Authoritative sources: Apple Developer Documentation (Keychain Services, Authentication Services), Apple Platform Security Guide (December 2024), WWDC 2019 Session 516 "What's New in Authentication", WWDC 2021 Session 10105 "Secure login with iCloud Keychain verification codes", WWDC 2024 Session 10125 "Streamline sign-in with passkey upgrades and credential managers", OWASP Mobile Top 10 2024, MASVS v2.1.0 (January 2024), MASTG v2, CISA/FBI "Product Security Bad Practices" advisory v2.0 (January 2025), and the Cybernews iOS app security research (March 2025).
-
----
+Keep credentials in the Keychain. Choose an access policy, update a
+rotated token pair as one item, and clear session data on logout. Keep
+long-lived service secrets on a backend.
 
 ## Contents
 
 - [The Six Anti-Patterns AI Code Generators Reproduce](#the-six-anti-patterns-ai-code-generators-reproduce)
-  - [Anti-Pattern 1 — Tokens in UserDefaults](#anti-pattern-1-tokens-in-userdefaults)
-  - [Anti-Pattern 2 — Hardcoded API Keys in Source Code](#anti-pattern-2-hardcoded-api-keys-in-source-code)
-  - [Anti-Pattern 3 — Production Secrets in .xcconfig](#anti-pattern-3-production-secrets-in-xcconfig)
-  - [Anti-Pattern 4 — Missing kSecAttrAccessible Specification](#anti-pattern-4-missing-ksecattraccessible-specification)
-  - [Anti-Pattern 5 — Non-Atomic Token Refresh](#anti-pattern-5-non-atomic-token-refresh)
-  - [Anti-Pattern 6 — Incomplete Credential Clearing on Logout](#anti-pattern-6-incomplete-credential-clearing-on-logout)
+  - [Anti-Pattern 1 — Tokens in UserDefaults](#anti-pattern-1--tokens-in-userdefaults)
+  - [Anti-Pattern 2 — Hardcoded API Keys in Source Code](#anti-pattern-2--hardcoded-api-keys-in-source-code)
+  - [Anti-Pattern 3 — Production Secrets in .xcconfig](#anti-pattern-3--production-secrets-in-xcconfig)
+  - [Anti-Pattern 4 — Missing kSecAttrAccessible Specification](#anti-pattern-4--missing-ksecattraccessible-specification)
+  - [Anti-Pattern 5 — Non-Atomic Token Refresh](#anti-pattern-5--non-atomic-token-refresh)
+  - [Anti-Pattern 6 — Incomplete Credential Clearing on Logout](#anti-pattern-6--incomplete-credential-clearing-on-logout)
   - [Correct Baseline for Credential Storage](#correct-baseline-for-credential-storage)
 - [Data Protection Class Selection for Credentials](#data-protection-class-selection-for-credentials)
-- [Actor-Based KeychainManager — Thread-Safe Credential Storage](#actor-based-keychainmanager-thread-safe-credential-storage)
+- [Actor-Based KeychainManager — Thread-Safe Credential Storage](#actor-based-keychainmanager--thread-safe-credential-storage)
 - [OAuth2 Token Storage and Retrieval Cycle](#oauth2-token-storage-and-retrieval-cycle)
   - [Token Model](#token-model)
-  - [ASWebAuthenticationSession + PKCE Flow](#aswebauthenticationsession-pkce-flow)
 - [Atomic Token Refresh with Rotation Support](#atomic-token-refresh-with-rotation-support)
-  - [Refresh Coordinator with Promise Coalescing](#refresh-coordinator-with-promise-coalescing)
-- [Runtime API Key Fetching with Keychain Cache and TTL](#runtime-api-key-fetching-with-keychain-cache-and-ttl)
+  - [Sharing a refresh task](#sharing-a-refresh-task)
+- [Server-side secrets and scoped tokens](#server-side-secrets-and-scoped-tokens)
 - [Comprehensive Credential Clearing on Logout](#comprehensive-credential-clearing-on-logout)
 - [Key Rotation and Versioned Migration](#key-rotation-and-versioned-migration)
   - [Rotation Strategies by Secret Type](#rotation-strategies-by-secret-type)
@@ -36,7 +31,6 @@ Authoritative sources: Apple Developer Documentation (Keychain Services, Authent
 - [iOS 17+ and 18+ Modernizations](#ios-17-and-18-modernizations)
 - [Static Analysis and CI/CD Guardrails](#static-analysis-and-cicd-guardrails)
 - [OWASP MASTG Compliance Mapping](#owasp-mastg-compliance-mapping)
-- [Conclusion](#conclusion)
 - [Summary Checklist](#summary-checklist)
 
 ## The Six Anti-Patterns AI Code Generators Reproduce
@@ -115,37 +109,41 @@ func logout() {
 
 ### Correct Baseline for Credential Storage
 
-✅ Store credentials in Keychain, not `UserDefaults`/plist/source literals.
-✅ Set `kSecAttrAccessible` explicitly for each item based on access pattern.
-✅ Use add-or-update semantics and handle all `OSStatus` outcomes.
-✅ Delete all credential artifacts (access token, refresh token, derived caches) on logout.
-
----
+- Keep the local session in Keychain and the vendor secret on the server.
+- Choose an explicit access policy. Check each `OSStatus`.
+- Update replaceable tokens in place. Create long-lived identities only once.
+- On sign-out, remove only the signed-in session and its derived data.
 
 ## Data Protection Class Selection for Credentials
 
-Choosing the correct `kSecAttrAccessible` value is the highest-ROI decision for credential confidentiality. The Keychain encrypts items using dual AES-256-GCM keys: a metadata key (cached for fast searches) and a per-row secret key that always requires a Secure Enclave round trip (Apple Platform Security Guide, December 2024; full architecture: `keychain-fundamentals.md` § Two-Tier Encryption and Query Cost).
+Choose the narrowest access window that supports the operation.
 
 | Accessibility Class                                | Device-Bound | Background Access       | Primary Use Case              | Risk Note                                                           |
 | -------------------------------------------------- | ------------ | ----------------------- | ----------------------------- | ------------------------------------------------------------------- |
-| `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`     | Yes          | No                      | OAuth tokens, API keys        | **Recommended default** — strongest for credentials                 |
+| `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`     | Yes          | No                      | Foreground OAuth tokens       | Use for ordinary foreground sessions                 |
 | `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`  | Yes          | No                      | Highest-assurance secrets     | Item permanently destroyed if user removes passcode                 |
 | `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` | Yes          | Yes (post-first unlock) | Background token refresh      | Larger exposure window; use only when background access is required |
 | `kSecAttrAccessibleAfterFirstUnlock`               | No           | Yes                     | Background + backup migration | Transfers via encrypted backup; avoid for sensitive tokens          |
 
-**Rule of thumb:** Default to `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` for all OAuth tokens and API keys. Use `AfterFirstUnlockThisDeviceOnly` only when background refresh is required (e.g., silent push notification handling). Never use `kSecAttrSynchronizable` for app tokens — iCloud Keychain sync is designed for website passwords, not application secrets.
-
-> For complete accessibility constant selection criteria, data protection tier explanations, and `SecAccessControl` interaction rules, see `keychain-access-control.md` § The "When" Layer: Seven Accessibility Constants.
-
----
+Keep local tokens non-synced. Use `AfterFirstUnlockThisDeviceOnly` only
+when background access is required. See [access control](keychain-access-control.md)
+for additional user-presence and passcode requirements.
 
 ## Actor-Based KeychainManager — Thread-Safe Credential Storage
 
-The `SecItemAdd`, `SecItemCopyMatching`, `SecItemUpdate`, and `SecItemDelete` functions (all iOS 2.0+) are synchronous C functions performing IPC to the `securityd` daemon. They are thread-safe for independent items, but concurrent modifications to the same item produce race conditions — notably `errSecDuplicateItem` (-25299) when two threads both try to add a missing item simultaneously. A Swift actor (iOS 13+, idiomatic from iOS 17+ with mature concurrency) provides a serial executor that eliminates these races.
+Use a single manager per service and access group. Its synchronous actor
+methods serialize this instance's writes. Other processes and other
+managers can still modify shared items. Handle duplicate and missing
+items even with an actor.
+
+When [`kSecAttrAccessGroup`](https://sosumi.ai/documentation/security/ksecattraccessgroup)
+is omitted, an add uses the first group. Reads, updates and deletes search
+all authorized groups. An app with Keychain Sharing or App Groups should
+supply the exact entitled group on every operation. Use
+[`kSecAttrSynchronizable`](https://sosumi.ai/documentation/security/ksecattrsynchronizable)
+set to `false` for a local session.
 
 ```swift
-// ✅ CORRECT — Actor-based KeychainManager with proper kSecAttrAccessible
-// Requires: iOS 13+ (actors), recommended iOS 17+ for mature concurrency
 import Foundation
 import Security
 
@@ -161,527 +159,217 @@ public actor KeychainManager {
 
     public init(service: String, accessGroup: String? = nil,
                 accessibility: CFString = kSecAttrAccessibleWhenUnlockedThisDeviceOnly) {
-        self.service = service; self.accessGroup = accessGroup; self.accessibility = accessibility
+        self.service = service
+        self.accessGroup = accessGroup
+        self.accessibility = accessibility
     }
 
     func baseQuery(account: String) -> [CFString: Any] {
         var q: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword, kSecAttrService: service,
-            kSecAttrAccount: account, kSecAttrAccessible: accessibility
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecAttrAccount: account,
+            kSecAttrSynchronizable: false
         ]
         if let accessGroup { q[kSecAttrAccessGroup] = accessGroup }
         #if os(macOS)
-        q[kSecUseDataProtectionKeychain] = true   // iOS-style data protection on macOS
+        q[kSecUseDataProtectionKeychain] = true
         #endif
         return q
     }
 
-    /// Add-or-update semantics: try update first, fall back to add.
     public func save(account: String, data: Data) throws {
-        var searchQ = baseQuery(account: account)
-        searchQ.removeValue(forKey: kSecAttrAccessible)
-        let attrs: [CFString: Any] = [kSecValueData: data, kSecAttrAccessible: accessibility]
-        var status = SecItemUpdate(searchQ as CFDictionary, attrs as CFDictionary)
-        if status == errSecItemNotFound {
-            var addQ = baseQuery(account: account); addQ[kSecValueData] = data
-            status = SecItemAdd(addQ as CFDictionary, nil)
+        let identity = baseQuery(account: account)
+        let attributes: [CFString: Any] = [kSecValueData: data, kSecAttrAccessible: accessibility]
+        var item = identity
+        item[kSecValueData] = data
+        item[kSecAttrAccessible] = accessibility
+        var status = SecItemAdd(item as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            status = SecItemUpdate(identity as CFDictionary, attributes as CFDictionary)
         }
         guard status == errSecSuccess else { throw KeychainError.unexpectedStatus(status) }
     }
 
     public func load(account: String) throws -> Data {
         var q = baseQuery(account: account)
-        q.removeValue(forKey: kSecAttrAccessible)
-        q[kSecReturnData] = kCFBooleanTrue; q[kSecMatchLimit] = kSecMatchLimitOne
+        q[kSecReturnData] = true
+        q[kSecMatchLimit] = kSecMatchLimitOne
         var result: AnyObject?
         let status = SecItemCopyMatching(q as CFDictionary, &result)
         switch status {
-        case errSecSuccess: guard let d = result as? Data else { throw KeychainError.decodingFailed }; return d
+        case errSecSuccess:
+            guard let data = result as? Data else { throw KeychainError.decodingFailed }
+            return data
         case errSecItemNotFound: throw KeychainError.itemNotFound
         default: throw KeychainError.unexpectedStatus(status)
         }
     }
 
     public func delete(account: String) throws {
-        var q = baseQuery(account: account); q.removeValue(forKey: kSecAttrAccessible)
-        let s = SecItemDelete(q as CFDictionary)
-        guard s == errSecSuccess || s == errSecItemNotFound else { throw KeychainError.unexpectedStatus(s) }
-    }
-
-    /// Delete ALL items for this service — used during logout.
-    public func deleteAll() throws {
-        var q: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service as CFString]
-        if let accessGroup { q[kSecAttrAccessGroup] = accessGroup as CFString }
-        #if os(macOS)
-        q[kSecUseDataProtectionKeychain] = true
-        #endif
-        let s = SecItemDelete(q as CFDictionary)
-        guard s == errSecSuccess || s == errSecItemNotFound else { throw KeychainError.unexpectedStatus(s) }
+        let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError.unexpectedStatus(status)
+        }
     }
 }
 ```
 
-**Why an actor?** The actor's serial executor guarantees that `save`, `load`, `delete`, and `deleteAll` never interleave. Two concurrent callers hitting `save` for the same account queue instead of racing. The synchronous `SecItem*` C calls execute safely within the actor — callers `await` access, suspending rather than blocking the cooperative thread pool.
-
-**Global actor alternative** — when Keychain serialization must span multiple modules:
-
-```swift
-// ✅ Pattern: Global actor for cross-module Keychain serialization
-// Requires: iOS 13.0+ (global actors via Swift 5.5+)
-@globalActor
-actor KeychainActor {
-    static let shared = KeychainActor()
-}
-
-@KeychainActor
-func saveCredential(_ data: Data, account: String) throws {
-    let query: [CFString: Any] = [
-        kSecClass: kSecClassGenericPassword,
-        kSecAttrService: "com.myapp.auth" as CFString,
-        kSecAttrAccount: account as CFString,
-        kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        kSecValueData: data
-    ]
-    let status = SecItemAdd(query as CFDictionary, nil)
-    guard status == errSecSuccess else {
-        throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-    }
-}
-```
-
----
+Keychain calls block the thread executing them. Keep them off the main
+actor. If sustained blocking is a concern, isolate them on a dedicated
+serial queue. An actor can accept other work whenever a method suspends.
 
 ## OAuth2 Token Storage and Retrieval Cycle
 
-`ASWebAuthenticationSession` (iOS 12.0+) is the mandatory standard for secure web-based login flows. Using legacy web views like `WKWebView` or `SFSafariViewController` for OAuth is a significant anti-pattern — they allow the host app to inspect web content or steal credentials. WWDC 2019 "What's New in Authentication" formally recommended migrating from the deprecated `SFAuthenticationSession` to `ASWebAuthenticationSession`.
+Use `authentication` for OAuth presentation and callback checks. After a
+successful code exchange, persist the token pair under a single service
+and account with `save(account:data:)`. Tie the account to the signed-in
+session so an old request cannot overwrite a later login.
 
 ### Token Model
 
 ```swift
-// ✅ CORRECT — Codable token model with expiry tracking
-struct OAuthTokens: Codable {
+nonisolated struct OAuthTokens: Codable, Sendable {
     let accessToken: String
     let refreshToken: String
     let expiresAt: Date
     let tokenType: String
-
-    var isExpired: Bool {
-        Date() >= expiresAt
-    }
-
-    /// Proactive refresh before expiry.
-    /// Both providers agree: refresh at 75–90% of lifetime or with a fixed
-    /// buffer (e.g., 60 seconds) to account for network latency and clock skew.
-    var shouldRefresh: Bool {
-        let buffer: TimeInterval = 60
-        return Date() >= expiresAt.addingTimeInterval(-buffer)
-    }
 }
 ```
-
-### ASWebAuthenticationSession + PKCE Flow
-
-```swift
-// ✅ CORRECT — ASWebAuthenticationSession + PKCE + Keychain storage
-// Requires: iOS 13.0+ (for prefersEphemeralWebBrowserSession)
-import AuthenticationServices
-import CryptoKit
-
-final class OAuthManager: NSObject, ASWebAuthenticationPresentationContextProviding {
-
-    private let keychain = KeychainManager(
-        service: "com.myapp.auth",
-        accessibility: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-    )
-    private let clientID = "mobile-app-client" // public client, no secret needed
-    private let redirectScheme = "com.myapp.auth"
-
-    func startAuthentication() async throws -> OAuthTokens {
-        let codeVerifier = generateCodeVerifier()  // RFC 7636 PKCE
-        let codeChallenge = generateCodeChallenge(from: codeVerifier)
-
-        var components = URLComponents(string: "https://auth.example.com/authorize")!
-        components.queryItems = [
-            URLQueryItem(name: "response_type", value: "code"),
-            URLQueryItem(name: "client_id", value: clientID),
-            URLQueryItem(name: "redirect_uri", value: "\(redirectScheme)://callback"),
-            URLQueryItem(name: "scope", value: "openid profile offline_access"),
-            URLQueryItem(name: "code_challenge", value: codeChallenge),
-            URLQueryItem(name: "code_challenge_method", value: "S256"),
-            URLQueryItem(name: "state", value: UUID().uuidString)
-        ]
-
-        let callbackURL: URL = try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(
-                url: components.url!, callbackURLScheme: redirectScheme
-            ) { url, error in
-                if let error { continuation.resume(throwing: error) }
-                else if let url { continuation.resume(returning: url) }
-            }
-            session.prefersEphemeralWebBrowserSession = true  // iOS 13+: no cookie sharing
-            session.presentationContextProvider = self
-            session.start()
-        }
-
-        guard let code = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "code" })?.value else {
-            throw OAuthError.missingAuthorizationCode
-        }
-
-        let tokens = try await exchangeCodeForTokens(code: code, codeVerifier: codeVerifier)
-        try await keychain.save(account: "oauth_tokens", data: JSONEncoder().encode(tokens))
-        return tokens
-    }
-
-    // MARK: - PKCE helpers (RFC 7636)
-
-    private func generateCodeVerifier() -> String {
-        var buffer = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, buffer.count, &buffer)
-        return Data(buffer).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
-
-    private func generateCodeChallenge(from verifier: String) -> String {
-        // CryptoKit SHA256 (iOS 13.0+) — replaces legacy CC_SHA256
-        let hash = SHA256.hash(data: Data(verifier.utf8))
-        return Data(hash).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
-
-    private func exchangeCodeForTokens(code: String, codeVerifier: String) async throws -> OAuthTokens {
-        // Standard OAuth2 token exchange — implement with your authorization server
-        fatalError("Implement token exchange")
-    }
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { ASPresentationAnchor() }
-    enum OAuthError: Error { case missingAuthorizationCode }
-}
-```
-
-**iOS 17.4+ improvement:** `ASWebAuthenticationSession.Callback` enables HTTPS universal link callbacks instead of custom URL schemes. Universal links provide a cryptographic guarantee of domain ownership, making them significantly less susceptible to interception (RFC 8252, OAuth 2.0 for Native Apps).
-
-**Privacy vs SSO trade-off:** Setting `prefersEphemeralWebBrowserSession = true` maximizes privacy and session isolation but breaks Single Sign-On. Toggle based on whether your app prioritizes strict isolation or seamless SSO.
-
----
 
 ## Atomic Token Refresh with Rotation Support
 
-When a server implements Refresh Token Rotation (RTR) — as Okta, Auth0, and others do — each refresh response includes a new refresh token and the old one is immediately invalidated. If the app stores the new access token but crashes before persisting the new refresh token, the user is locked out. The solution: update both tokens atomically within the actor's serial execution context.
-
-Servers typically provide a short grace period (e.g., 30 seconds per Okta's configuration) during which the previous refresh token remains valid to handle network retries. If a previously invalidated token is reused outside the grace period, the server invalidates the entire token family — a strong signal of credential compromise.
+A provider may invalidate the previous refresh token on rotation. Encode
+the replacement pair together and [update the existing item](https://sosumi.ai/documentation/security/updating-and-deleting-keychain-items).
+Deleting it first can lose the only local copy if the app stops between
+writes. A missing item during refresh may indicate logout. Propagate the
+error instead of restoring that session.
 
 ```swift
-// ✅ CORRECT — Atomic token refresh with rotation support
-// Requires: iOS 13.0+ (actor serialization guarantees no interleaving)
 extension KeychainManager {
-    func atomicTokenUpdate(oldAccount: String = "oauth_tokens", newTokens: OAuthTokens) throws {
-        let newData = try JSONEncoder().encode(newTokens) // Encode BEFORE mutation
-
-        var delQ: [CFString: Any] = [kSecClass: kSecClassGenericPassword,
-                                      kSecAttrService: self.service as CFString,
-                                      kSecAttrAccount: oldAccount as CFString]
-        #if os(macOS)
-        delQ[kSecUseDataProtectionKeychain] = true
-        #endif
-        let delStatus = SecItemDelete(delQ as CFDictionary)
-        guard delStatus == errSecSuccess || delStatus == errSecItemNotFound else {
-            throw KeychainError.unexpectedStatus(delStatus)
-        }
-
-        var addQ = baseQuery(account: oldAccount); addQ[kSecValueData] = newData
-        let addStatus = SecItemAdd(addQ as CFDictionary, nil)
-        guard addStatus == errSecSuccess else { throw KeychainError.unexpectedStatus(addStatus) }
+    func replaceTokens(_ tokens: OAuthTokens, account: String) throws {
+        let data = try JSONEncoder().encode(tokens)
+        let query = baseQuery(account: account)
+        let changes: [CFString: Any] = [kSecValueData: data]
+        let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+        if status == errSecItemNotFound { throw KeychainError.itemNotFound }
+        guard status == errSecSuccess else { throw KeychainError.unexpectedStatus(status) }
     }
 }
 ```
 
-### Refresh Coordinator with Promise Coalescing
+This local write cannot commit the server's rotation and the Keychain
+update together. Handle interrupted writes according to the provider's
+recovery policy. Reauthenticate if the rotated credentials are lost.
 
-If multiple concurrent callers detect an expired token, only one refresh request should fire and all callers share the result:
+### Sharing a refresh task
+
+Share one coordinator per signed-in session. Store the task before the
+first suspension so concurrent readers share the same load and refresh.
+Inject the provider's exchange and a clock for expiry checks.
 
 ```swift
-// ✅ CORRECT — Single-flight refresh coordinator
-// Requires: iOS 13.0+
 actor TokenRefreshCoordinator {
-
     private let keychain: KeychainManager
-    private let tokenEndpoint: URL
-    private var refreshTask: Task<OAuthTokens, Error>?
+    private let account: String
+    private let now: @Sendable () -> Date
+    private let exchange: @Sendable (String) async throws -> OAuthTokens
+    private var pending: Task<String, Error>?
+    private var signedOut = false
 
-    init(keychain: KeychainManager, tokenEndpoint: URL) {
-        self.keychain = keychain; self.tokenEndpoint = tokenEndpoint
+    init(keychain: KeychainManager, account: String, now: @escaping @Sendable () -> Date,
+         exchange: @escaping @Sendable (String) async throws -> OAuthTokens) {
+        self.keychain = keychain
+        self.account = account
+        self.now = now
+        self.exchange = exchange
     }
 
-    /// Returns a valid access token, refreshing if necessary.
     func validAccessToken() async throws -> String {
-        guard let data = try? await keychain.load(account: "oauth_tokens"),
-              let tokens = try? JSONDecoder().decode(OAuthTokens.self, from: data) else {
-            throw TokenError.notAuthenticated
+        guard !signedOut else { throw CancellationError() }
+        if let pending {
+            let token = try await pending.value
+            guard !signedOut else { throw CancellationError() }
+            return token
         }
-        guard tokens.shouldRefresh else { return tokens.accessToken }
-
-        // Coalesce: reuse in-flight refresh if one exists
-        if let existing = refreshTask { return try await existing.value.accessToken }
-
-        let task = Task<OAuthTokens, Error> {
-            defer { refreshTask = nil }
-            return try await performRefresh(currentRefreshToken: tokens.refreshToken)
+        let task = Task {
+            let data = try await keychain.load(account: account)
+            let tokens = try JSONDecoder().decode(OAuthTokens.self, from: data)
+            try Task.checkCancellation()
+            if tokens.expiresAt.timeIntervalSince(now()) > 60 { return tokens.accessToken }
+            let updated = try await exchange(tokens.refreshToken)
+            try Task.checkCancellation()
+            try await keychain.replaceTokens(updated, account: account)
+            try Task.checkCancellation()
+            return updated.accessToken
         }
-        refreshTask = task
-        return try await task.value.accessToken
+        pending = task
+        defer { pending = nil }
+        let token = try await task.value
+        guard !signedOut else { throw CancellationError() }
+        return token
     }
 
-    private func performRefresh(currentRefreshToken: String) async throws -> OAuthTokens {
-        var request = URLRequest(url: tokenEndpoint)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.httpBody = "grant_type=refresh_token&refresh_token=\(currentRefreshToken)".data(using: .utf8)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw TokenError.networkError }
-
-        switch http.statusCode {
-        case 200:
-            // Decode server response (access_token, refresh_token?, expires_in, token_type)
-            let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-            let newTokens = OAuthTokens(
-                accessToken: json["access_token"] as! String,
-                refreshToken: (json["refresh_token"] as? String) ?? currentRefreshToken,
-                expiresAt: Date().addingTimeInterval(json["expires_in"] as! TimeInterval),
-                tokenType: json["token_type"] as! String
-            )
-            try await keychain.atomicTokenUpdate(newTokens: newTokens)
-            return newTokens
-        case 400, 401:
-            try? await keychain.deleteAll()  // Refresh token revoked — force re-auth
-            throw TokenError.refreshTokenExpired
-        default:
-            throw TokenError.serverError(http.statusCode)
-        }
-    }
-
-    enum TokenError: Error {
-        case notAuthenticated, refreshTokenExpired, networkError, serverError(Int)
+    func invalidate() {
+        signedOut = true
+        pending?.cancel()
     }
 }
 ```
 
----
+Call `invalidate()` before revoking or deleting credentials on sign-out.
+A locked Keychain (`errSecInteractionNotAllowed`) or a transient network
+failure allows recovery. Surface the error and preserve credentials.
 
-## Runtime API Key Fetching with Keychain Cache and TTL
+## Server-side secrets and scoped tokens
 
-The most secure pattern for API keys is a backend proxy — the key never reaches the device. When that is not feasible, fetch the key from a secure backend at runtime and cache it in the Keychain with a time-to-live. The Keychain has no native TTL mechanism, so store expiry metadata alongside the secret.
-
-Use App Attest (`DCAppAttestService`, iOS 14.0+) to prove app integrity before the backend issues secrets. The app generates a hardware-backed key pair in the Secure Enclave and requests an attestation object from Apple. The backend validates this object, ensuring the app is untampered and running on a genuine device, before delivering short-lived API keys.
-
-```swift
-// ✅ CORRECT — Runtime secret fetching with TTL-based Keychain cache
-// Requires: iOS 13.0+
-actor RuntimeSecretManager {
-
-    private struct CachedSecret: Codable {
-        let value: String; let fetchedAt: Date; let ttlSeconds: TimeInterval
-        var isExpired: Bool { Date().timeIntervalSince(fetchedAt) >= ttlSeconds }
-    }
-
-    private let keychain: KeychainManager
-    private let secretsEndpoint: URL
-    private let defaultTTL: TimeInterval
-    private var memoryCache: [String: CachedSecret] = [:]
-
-    init(keychain: KeychainManager, secretsEndpoint: URL, defaultTTL: TimeInterval = 3600) {
-        self.keychain = keychain; self.secretsEndpoint = secretsEndpoint; self.defaultTTL = defaultTTL
-    }
-
-    /// Three-tier lookup: memory → Keychain → network
-    func secret(forKey key: String) async throws -> String {
-        if let c = memoryCache[key], !c.isExpired { return c.value }
-
-        if let data = try? await keychain.load(account: "secret_\(key)"),
-           let c = try? JSONDecoder().decode(CachedSecret.self, from: data), !c.isExpired {
-            memoryCache[key] = c; return c.value
-        }
-
-        let freshValue = try await fetchFromBackend(key: key)
-        let cached = CachedSecret(value: freshValue, fetchedAt: Date(), ttlSeconds: defaultTTL)
-        try await keychain.save(account: "secret_\(key)", data: JSONEncoder().encode(cached))
-        memoryCache[key] = cached
-        return freshValue
-    }
-
-    private func fetchFromBackend(key: String) async throws -> String {
-        var request = URLRequest(url: secretsEndpoint.appendingPathComponent(key))
-        // Authenticate with App Attest (iOS 14.0+) before backend issues secret
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              let json = try? JSONDecoder().decode([String: String].self, from: data),
-              let value = json["value"] else { throw SecretFetchError.serverError }
-        return value
-    }
-
-    enum SecretFetchError: Error { case serverError }
-}
-```
-
----
+Make vendor requests on the backend. Keep its long-lived key there, even
+when the app uses App Attest. Authenticate the user, authorize the operation
+and return only the result or a short-lived token scoped to that user.
+For a renewable session, use the [refresh coordinator](#sharing-a-refresh-task)
+with the server's expiry time and an injected clock.
 
 ## Comprehensive Credential Clearing on Logout
 
-A secure logout must clear every credential artifact: access token, refresh token, cached secrets, user profile data, and in-memory caches. It must also revoke tokens server-side when possible. Group all auth-related Keychain items under a single `kSecAttrService` value so `SecItemDelete` can wipe them in one call — no forgotten refresh tokens, no orphaned API keys.
-
-```swift
-// ✅ CORRECT — Complete credential clearing on logout
-// OWASP MASVS-STORAGE-1, MASVS-STORAGE-2 compliant | iOS 13.0+
-actor SessionManager {
-
-    private let keychain = KeychainManager(service: "com.myapp.auth",
-                                            accessibility: kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
-
-    func logout() async {
-        // 1. Server-side revocation (best-effort)
-        if let data = try? await keychain.load(account: "oauth_tokens"),
-           let tokens = try? JSONDecoder().decode(OAuthTokens.self, from: data) {
-            try? await revoke(token: tokens.refreshToken)
-            try? await revoke(token: tokens.accessToken)
-        }
-        // 2. Nuclear Keychain cleanup — ALL items for this service
-        try? await keychain.deleteAll()
-        // 3. Clear cookies for auth domain
-        HTTPCookieStorage.shared.cookies(for: URL(string: "https://auth.example.com")!)?
-            .forEach { HTTPCookieStorage.shared.deleteCookie($0) }
-        // 4. Clear URL cache
-        URLCache.shared.removeAllCachedResponses()
-    }
-
-    private func revoke(token: String) async throws {
-        var req = URLRequest(url: URL(string: "https://auth.example.com/oauth/revoke")!)
-        req.httpMethod = "POST"
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.httpBody = "token=\(token)".data(using: .utf8)
-        _ = try await URLSession.shared.data(for: req)
-    }
-}
-```
-
-**Server-driven revocation signals:** Backends can signal revocation via HTTP 401/403 with custom reason codes (e.g., `token_revoked`) or via silent push notifications (APNs) to trigger background logout and Keychain clearing.
-
----
+1. Invalidate the session coordinator, cancel work, and prevent new authenticated requests.
+2. Revoke tokens with the provider when supported. A network failure must not block local sign-out.
+3. Delete the signed-in session's Keychain item using exact `kSecAttrService`, exact session `kSecAttrAccount`, exact authorized `kSecAttrAccessGroup` in multi-group apps, and non-synced scope (`kSecAttrSynchronizable` set to `false`). Delete any derived session secrets by their explicit account names, check every `OSStatus`, and handle failures.
+4. Clear account-specific profile data, caches, and app-owned cookies. Verify a delayed refresh cannot restore the session or affect a later login.
 
 ## Key Rotation and Versioned Migration
 
 ### Rotation Strategies by Secret Type
 
-**OAuth refresh tokens** — rely on server-driven RTR. Okta's model issues a new refresh token on every use with a configurable grace period (0–60 seconds). If a previously invalidated token is reused outside the grace period, the server invalidates the entire token family.
-
-**Long-lived API keys** — rotation is a planned event: generate a new least-privilege key, deploy it, verify operation, then revoke the old one. Maintain emergency playbooks for compromise scenarios.
+Use the provider's rotation and reuse-detection policy for refresh
+tokens. Rotate a vendor key on the server, verify the replacement and
+revoke the old key.
 
 ### Versioned Keychain Items for Migration
 
-Version Keychain items using the `kSecAttrAccount` key to enable backward-compatible migration during rotation:
-
-```swift
-// ✅ CORRECT — Versioned Keychain migration during rotation
-// Requires: iOS 13.0+
-actor TokenMigrationManager {
-
-    private let keychain: KeychainManager
-    private static let currentVersion = 2
-
-    init(keychain: KeychainManager) { self.keychain = keychain }
-
-    /// Call on app launch to migrate old token formats.
-    func migrateIfNeeded() async throws {
-        if let _ = try? await keychain.load(account: "oauth_tokens_v2") {
-            return // Already current
-        }
-        if let oldData = try? await keychain.load(account: "oauth_tokens") {
-            let migrated = try migrateV1ToV2(oldData)
-            try await keychain.save(account: "oauth_tokens_v2", data: migrated)
-            try await keychain.delete(account: "oauth_tokens") // Clean up old
-        }
-    }
-
-    private func migrateV1ToV2(_ data: Data) throws -> Data {
-        // Implement format conversion between versions
-        return data
-    }
-}
-```
+Pause other writers. Add a new versioned account with the intended policy
+and read it back before removing the old account. A duplicate can mean a
+previous attempt succeeded or a different credential exists. Verify the
+destination's identity, protection and value first. On a conflict or
+locked read, keep both copies. See [retryable migration](migration-legacy-stores.md#retryable-migration).
 
 ### Detecting Compromised Credentials
 
-Four strategies: (1) **Token reuse detection** — server invalidates the entire token family when an already-rotated refresh token is presented. (2) **Anomaly monitoring** — geographic or temporal anomalies in token usage patterns. (3) **Proactive refresh** — refresh tokens at 75–90% of their lifetime rather than waiting for expiry. (4) **Breach database checks** — services like AWS Cognito check credentials against known breach databases during authentication.
-
----
+If the server confirms token reuse or revocation, invalidate the session
+and require sign-in. Keep transport errors separate from confirmed rejection.
 
 ## Device Binding and Backup Implications
 
-Using `ThisDeviceOnly` variants prevents credential cloning but introduces friction during device upgrades. Because `ThisDeviceOnly` secrets are non-migratory, they will not transfer when a user restores an iCloud backup to a new device. The application must detect missing credentials on first launch and gracefully route the user through re-authentication.
-
-```swift
-// ✅ Pattern: Detect missing credentials after device restore
-func handleAppLaunch() async {
-    do {
-        let _ = try await keychain.load(account: "oauth_tokens_v2")
-        // Tokens present — proceed normally
-    } catch KeychainManager.KeychainError.itemNotFound {
-        // Likely a fresh install or device restore
-        // Route to authentication flow
-        await presentLoginScreen()
-    } catch {
-        // Unexpected error — log and route to auth
-        logger.error("Keychain load failed: \(error)")
-        await presentLoginScreen()
-    }
-}
-```
-
-**Why not `kSecAttrSynchronizable` for app tokens?** Setting it to `true` syncs the item across all trusted Apple devices via iCloud Keychain. While appropriate for website passwords managed by the Passwords app, this significantly increases the attack surface for OAuth tokens and API keys. Omit this attribute to keep secrets local.
-
----
+A `ThisDeviceOnly` credential does not migrate to a different device through
+backup restore. A missing item calls for sign-in. An unavailable item may
+be readable after unlock. A stored token still requires validation before
+restoring a session. Follow [startup and reinstall](migration-legacy-stores.md#startup-and-reinstall).
 
 ## Biometric Protection for High-Value Credentials
 
-For user-initiated, high-value operations (e.g., payment authorization, viewing sensitive data), add `SecAccessControl` with biometric gating. Avoid biometric protection for refresh tokens that require headless background renewal.
-
-```swift
-// ✅ CORRECT — Maximum OWASP MASTG L2 compliance configuration
-// Requires: iOS 11.3+ (for .or compound constraint)
-func createHighSecurityKeychainItem(account: String, secret: Data) throws {
-    var error: Unmanaged<CFError>?
-    guard let accessControl = SecAccessControlCreateWithFlags(
-        kCFAllocatorDefault,
-        kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
-        [.biometryCurrentSet, .or, .devicePasscode],
-        &error
-    ) else {
-        throw error!.takeRetainedValue() as Error
-    }
-
-    let query: [CFString: Any] = [
-        kSecClass: kSecClassGenericPassword,
-        kSecAttrService: "com.myapp.auth" as CFString,
-        kSecAttrAccount: account as CFString,
-        kSecValueData: secret,
-        kSecAttrAccessControl: accessControl,
-        kSecUseDataProtectionKeychain: true
-    ]
-
-    let status = SecItemAdd(query as CFDictionary, nil)
-    guard status == errSecSuccess else {
-        throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-    }
-}
-```
-
-**Cross-reference:** See `biometric-authentication.md` for detailed `LAContext` integration patterns and the LAContext-only bypass vulnerability. See `keychain-access-control.md` for the full accessibility class decision tree.
-
----
+For user-initiated operations such as payment authorization, bind the
+credential to [an access control policy](keychain-access-control.md).
+Use [LocalAuthentication](biometric-authentication.md) to configure the
+prompt. Keep background refresh independent of an interactive prompt.
 
 ## iOS 17+ and 18+ Modernizations
 
@@ -729,23 +417,15 @@ The legacy test identifiers MSTG-STORAGE-1 and MSTG-STORAGE-2 map to the depreca
 
 ---
 
-## Conclusion
-
-The Keychain is not optional — it is the only mechanism Apple provides that encrypts credentials via the Secure Enclave and enforces data protection classes tied to device lock state. Three architectural decisions eliminate the majority of credential vulnerabilities: (1) use a Swift actor as the single Keychain access point to eliminate race conditions in token refresh; (2) fetch secrets at runtime from a backend proxy using App Attest for app attestation rather than embedding them in the binary; (3) group all auth-related Keychain items under a single `kSecAttrService` so logout can clear everything in one call.
-
-The future trajectory — passkeys, non-copyable secret types, HTTPS callbacks — reinforces rather than replaces these fundamentals.
-
----
-
 ## Summary Checklist
 
-1. **Keychain-only storage** — all tokens, API keys, and credentials stored exclusively in the Keychain with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`; never in `UserDefaults`, `Info.plist`, `.xcconfig`, or hardcoded in source
-2. **Actor-serialized access** — all Keychain operations routed through a Swift `actor` (or `@globalActor`) to prevent race conditions and `errSecDuplicateItem` errors from concurrent access
-3. **ASWebAuthenticationSession + PKCE** — OAuth2 flows use `ASWebAuthenticationSession` with `prefersEphemeralWebBrowserSession = true` and PKCE (RFC 7636); never `WKWebView` or `SFSafariViewController`
-4. **Atomic token refresh** — refresh token rotation handled atomically within the actor: encode new tokens before any mutation, delete old, store new; promise coalescing prevents duplicate refresh requests
-5. **Runtime secret fetching** — API keys fetched from an attested backend (App Attest / DeviceCheck, iOS 14.0+) and cached in Keychain with application-layer TTL; three-tier lookup: memory → Keychain → network
-6. **Comprehensive logout** — `deleteAll()` by `kSecAttrService` clears all credential items in one call; also revokes tokens server-side, clears cookies, and clears `URLCache`
-7. **No `kSecAttrSynchronizable` for app tokens** — iCloud Keychain sync is for website passwords, not application secrets; `ThisDeviceOnly` variants prevent backup exfiltration
+1. **Local credentials** — persist a session only in the Keychain under an explicit access policy.
+2. **Serialized access** — share a Keychain manager per service and handle concurrent writes from other processes.
+3. **Web sign-in** — use `ASWebAuthenticationSession` with PKCE and validate state before exchanging a code.
+4. **Token rotation** — share concurrent refreshes and write the pair with one `SecItemUpdate`. Never delete the current item before replacing it.
+5. **Server-side vendor secrets** — keep private long-lived third-party API keys on your backend proxy and issue only short-lived scoped user tokens to the client, caching them in Keychain with server-issued expiry metadata and an injected clock
+6. **Logout** — invalidate the coordinator, revoke tokens when possible, and delete the signed-in session account and any explicitly named derived accounts using exact service, authorized access group, and non-synced scope alongside cookies and caches
+7. **Local scope** — use `kSecAttrSynchronizable` set to `false` for local sessions.
 8. **Device restore detection** — app detects missing `ThisDeviceOnly` credentials after device restore and gracefully routes to re-authentication
 9. **Versioned migration** — Keychain items versioned via `kSecAttrAccount` naming (e.g., `oauth_tokens_v2`) to support format changes and rollback during rotation
 10. **CI/CD secret scanning** — static analysis (truffleHog, gitleaks, `strings`) integrated into build pipeline to catch hardcoded secrets before deployment; fail the build on detection

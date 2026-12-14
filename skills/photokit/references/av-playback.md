@@ -200,16 +200,19 @@ final class PlayerManager {
     private var timeObserver: Any?
 
     func startObserving() {
-        // Fire every 0.5 seconds on the main queue
+        stopObserving()
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: interval,
             queue: .main
         ) { [weak self] time in
-            guard let self else { return }
-            self.currentTime = time.seconds
-            self.duration = self.player.currentItem?.duration.seconds ?? 0
-            self.isPlaying = self.player.timeControlStatus == .playing
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.currentTime = time.seconds
+                let duration = self.player.currentItem?.duration.seconds ?? 0
+                self.duration = duration.isFinite ? duration : 0
+                self.isPlaying = self.player.timeControlStatus == .playing
+            }
         }
     }
 
@@ -220,7 +223,7 @@ final class PlayerManager {
         }
     }
 
-    deinit {
+    isolated deinit {
         if let observer = timeObserver {
             player.removeTimeObserver(observer)
         }
@@ -270,14 +273,40 @@ player.publisher(for: \.timeControlStatus)
 
 ### Detecting Playback End
 
+Keep the observer with the playback owner. Pass a specific item so an empty
+player cannot subscribe to every item’s notifications. Call `stop()` before
+replacing the item and observe its replacement. This example rewinds the
+current item for replay. Use `AVPlayerLooper` for continuous looping.
+
 ```swift
-NotificationCenter.default.addObserver(
-    forName: .AVPlayerItemDidPlayToEndTime,
-    object: player.currentItem,
-    queue: .main
-) { _ in
-    // Playback finished -- loop, show replay button, or advance
-    player.seek(to: .zero)  // Loop
+@MainActor
+final class PlaybackEndObserver {
+    private var token: (any NSObjectProtocol)?
+
+    func observe(_ item: AVPlayerItem, for player: AVPlayer) {
+        stop()
+        token = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
+            object: item,
+            queue: .main
+        ) { [weak player, weak item] _ in
+            guard let item, player?.currentItem === item else { return }
+            player?.seek(to: .zero)
+        }
+    }
+
+    func stop() {
+        if let token {
+            NotificationCenter.default.removeObserver(token)
+            self.token = nil
+        }
+    }
+
+    isolated deinit {
+        if let token {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
 }
 ```
 
@@ -359,38 +388,73 @@ func configureAudioSession(forPlayback: Bool = true) throws {
 try AVAudioSession.sharedInstance().setCategory(
     .playAndRecord,
     mode: .videoChat,
-    options: [.defaultToSpeaker, .allowBluetooth]
+    options: [.defaultToSpeaker, .allowBluetoothHFP]
 )
 ```
 
 ### Handling Audio Interruptions
 
-```swift
-NotificationCenter.default.addObserver(
-    forName: AVAudioSession.interruptionNotification,
-    object: AVAudioSession.sharedInstance(),
-    queue: .main
-) { notification in
-    guard let info = notification.userInfo,
-          let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
-          let type = AVAudioSession.InterruptionType(rawValue: typeValue) else {
-        return
-    }
+Use [deactivation](https://sosumi.ai/documentation/avfaudio/avaudiosession/didbecomeinactivenotification) and [resumption recommendations](https://sosumi.ai/documentation/avfaudio/avaudiosession/resumptionrecommendationnotification) on iOS 27+.
+Keep the user’s intent separate from the system pause. Resume only if the same
+item was playing before interruption and the user hasn’t paused or switched
+items since. On iOS 26, derive the same events from `interruptionNotification`.
 
-    switch type {
-    case .began:
-        // Pause playback -- system has interrupted audio
-        player.pause()
-    case .ended:
-        let options = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-        if AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) {
-            player.play()
+```swift
+import AVFoundation
+
+func observePlaybackSession(
+    _ session: AVAudioSession,
+    center: NotificationCenter,
+    pauseForSystem: @escaping @Sendable () -> Void,
+    resumeIfStillWanted: @escaping @Sendable () -> Void
+) -> [any NSObjectProtocol] {
+    if #available(iOS 27, *) {
+        let inactive = center.addObserver(
+            forName: AVAudioSession.didBecomeInactiveNotification,
+            object: session, queue: .main
+        ) { note in
+            let value = note.userInfo?[AVAudioSession.deactivationContextKey]
+            guard let context = value as? AVAudioSession.DeactivationContext,
+                  context.source == .system else { return }
+            pauseForSystem()
         }
-    @unknown default:
-        break
+        let resume = center.addObserver(
+            forName: AVAudioSession.resumptionRecommendationNotification,
+            object: session, queue: .main
+        ) { note in
+            let value = note.userInfo?[AVAudioSession.resumptionContextKey]
+            guard let context = value as? AVAudioSession.ResumptionContext,
+                  context.recommendation == .shouldResume else { return }
+            resumeIfStillWanted()
+        }
+        return [inactive, resume]
+    } else {
+        let token = center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: session, queue: .main
+        ) { note in
+            guard let info = note.userInfo,
+                  let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            switch type {
+            case .began:
+                pauseForSystem()
+            case .ended:
+                let options = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                if AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) {
+                    resumeIfStillWanted()
+                }
+            @unknown default:
+                break
+            }
+        }
+        return [token]
     }
 }
 ```
+
+Keep the tokens for the playback session. Avoid retaining the owner from
+the callbacks and call `center.removeObserver(token)` for each token on teardown.
 
 ### Handling Route Changes
 
@@ -461,8 +525,9 @@ func deactivateAudioSession() {
 
 ## Now Playing Info Center
 
-Update `MPNowPlayingInfoCenter` so the system displays track information on
-the lock screen, Control Center, and connected accessories (CarPlay, AirPods).
+For custom controls on iOS 27+, use `nowplaying` and `MediaSession`. Disable
+AVKit’s automatic publication. Use the following MediaPlayer examples on iOS
+26 only. Combining both stacks for local playback is undefined.
 
 Docs: [MPNowPlayingInfoCenter](https://sosumi.ai/documentation/mediaplayer/mpnowplayinginfocenter)
 
@@ -510,8 +575,8 @@ func updateElapsedTime(_ seconds: TimeInterval, rate: Float = 1.0) {
 
 ## MPRemoteCommandCenter
 
-Register handlers for lock screen, Control Center, and accessory controls
-(play, pause, skip, seek). Without these, the system controls won't work.
+On iOS 27+, use `MediaCommand` for playback actions. On iOS 26, register
+MediaPlayer handlers for the supported actions and remove them at teardown.
 
 Docs: [MPRemoteCommandCenter](https://sosumi.ai/documentation/mediaplayer/mpremotecommandcenter)
 
@@ -633,61 +698,94 @@ controller.allowsPictureInPicturePlayback = true  // true by default
 
 ### With a Custom Player
 
+Retain the manager and player layer while Picture in Picture is active. Set `restoreUserInterface` to an async main-actor closure that restores the actual player screen and returns whether it succeeded. Use `togglePiP()` for a user action. Invalidate observation and clear the delegate with `teardown()` when playback ends.
+
 ```swift
+import AVFoundation
 import AVKit
+import Observation
 
 @Observable
 @MainActor
 final class PiPManager: NSObject, AVPictureInPictureControllerDelegate {
     private var pipController: AVPictureInPictureController?
+    private var possibleObservation: NSKeyValueObservation?
     var isPiPActive = false
     var isPiPPossible = false
+    var restoreUserInterface: (@MainActor () async -> Bool)?
 
     func setup(playerLayer: AVPlayerLayer) {
         guard AVPictureInPictureController.isPictureInPictureSupported() else {
             return
         }
 
-        pipController = AVPictureInPictureController(playerLayer: playerLayer)
-        pipController?.delegate = self
+        teardown()
+        guard let controller = AVPictureInPictureController(playerLayer: playerLayer) else {
+            return
+        }
+        controller.delegate = self
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
 
-        // Auto-start PiP when app goes to background
-        pipController?.canStartPictureInPictureAutomaticallyFromInline = true
+        possibleObservation = controller.observe(
+            \.isPictureInPicturePossible,
+            options: [.initial, .new]
+        ) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                isPiPPossible = pipController?.isPictureInPicturePossible ?? false
+            }
+        }
+        pipController = controller
+    }
+
+    func teardown() {
+        possibleObservation?.invalidate()
+        possibleObservation = nil
+        pipController?.delegate = nil
+        pipController = nil
+        isPiPActive = false
+        isPiPPossible = false
     }
 
     func togglePiP() {
         guard let pipController else { return }
         if pipController.isPictureInPictureActive {
             pipController.stopPictureInPicture()
-        } else {
+        } else if pipController.isPictureInPicturePossible {
             pipController.startPictureInPicture()
         }
     }
 
-    // MARK: - AVPictureInPictureControllerDelegate
-
-    nonisolated func pictureInPictureControllerWillStartPictureInPicture(
+    nonisolated func pictureInPictureControllerDidStartPictureInPicture(
         _ controller: AVPictureInPictureController
     ) {
-        Task { @MainActor in isPiPActive = true }
+        updateActiveState()
+    }
+
+    nonisolated func pictureInPictureController(
+        _ controller: AVPictureInPictureController,
+        failedToStartPictureInPictureWithError error: any Error
+    ) {
+        updateActiveState()
     }
 
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(
         _ controller: AVPictureInPictureController
     ) {
-        Task { @MainActor in isPiPActive = false }
+        updateActiveState()
     }
 
-    nonisolated func pictureInPictureController(
-        _ controller: AVPictureInPictureController,
-        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler
-        completionHandler: @escaping (Bool) -> Void
-    ) {
-        // Restore your player UI here, then call the handler
-        Task { @MainActor in
-            // Navigate back to the player view
-            completionHandler(true)
+    private nonisolated func updateActiveState() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            isPiPActive = pipController?.isPictureInPictureActive ?? false
         }
+    }
+
+    nonisolated func pictureInPictureControllerRestoreUserInterfaceForPictureInPictureStop(
+        _ controller: AVPictureInPictureController
+    ) async -> Bool {
+        await restoreUserInterface?() ?? false
     }
 }
 ```
@@ -697,5 +795,4 @@ final class PiPManager: NSObject, AVPictureInPictureControllerDelegate {
 - [ ] `UIBackgroundModes` includes `audio` in Info.plist
 - [ ] `AVAudioSession` category set to `.playback`
 - [ ] Check `AVPictureInPictureController.isPictureInPictureSupported()` before setup
-- [ ] Implement `restoreUserInterfaceForPictureInPictureStop` delegate method
-- [ ] Call completion handler in the restore delegate method (failure to call causes hangs)
+- [ ] Return the restoration result from the async delegate after restoring the player UI. With the callback form, invoke its completion handler exactly once.

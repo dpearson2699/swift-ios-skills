@@ -10,7 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-This repository is a maintained collection of Agent Skills for modern Apple platform development, centered on **iOS and iPadOS 26+**, **Swift 6.3**, and current Apple frameworks.
+This repository is a maintained collection of Agent Skills for modern Apple platform development, centered on **iOS and iPadOS 27**, **Xcode 27**, and **Swift 6.4**. Keep iOS 26 deployment paths usable. Gate newer APIs by their actual availability and explain what to do on earlier systems.
 
 This is not a buildable app or Swift package. The main work here is **authoring, refining, and reorganizing skill content** so the skills are accurate, discoverable, and useful to future agents.
 
@@ -119,12 +119,9 @@ When reviewing changes, check:
 
 When writing GitHub release notes or CHANGELOG entries, always wrap Swift symbols that start with `@` in backticks (e.g. `@Observable`, `@MainActor`, `@AppStorage`). GitHub renders bare `@word` as a user mention, which tags random accounts.
 
-## Beta-sensitive areas
+## Fast-moving APIs
 
-Re-check current Apple documentation before making strong claims about fast-moving or beta-era APIs referenced in:
-- `permissionkit`
-- `energykit`
-- PaperKit references inside `pencilkit-drawing`
+Check the shipping SDK and current Apple documentation for platform limits, entitlements, and behavior that is available only for testing. In particular, check PermissionKit, EnergyKit, PaperKit, HomeExtensions, and AudioAccessoryKit before recommending them for production.
 
 ## Reddit: Use Playwright, not WebFetch
 

@@ -1,0 +1,1 @@
+Entitlement, authorization gating, fail-safe fallback, consumption reporting, and signedPayload

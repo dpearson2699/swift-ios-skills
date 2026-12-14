@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent configures AVSystemRouting Info.plist keys accurately, checks availability and observer registration, adds sessions before starting, uses seek(to:tolerance:), retains dataDelegate strongly, and handles player-mode nil data channels.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Info.plist launch mode keys",
+      "description": "Declares `MDESupportedProtocols` as a dictionary mapping `media-device-protocol.example` to `com.example.receiverapp` (for `.application` mode) and `MDESupportsUniversalURLPlayback` set to `true` (for `.player` mode).",
+      "max_score": 20
+    },
+    {
+      "name": "Observer availability and cleanup",
+      "description": "Checks `AVSystemRouteController.supportedExtensionAvailable`, checks the `Bool` return of `AVSystemRouteController.shared.addObserver(_:)`, and calls `removeObserver(_:)` on cleanup.",
+      "max_score": 15
+    },
+    {
+      "name": "Add before start and single-use",
+      "description": "Calls `route.addSession(session)` and verifies its `Bool` result before awaiting `session.start()`, treats `AVSystemRouteSession` as single-use, and cleans up via `stop()` and `removeSession(_:)`.",
+      "max_score": 25
+    },
+    {
+      "name": "MainActor seek contract",
+      "description": "Accesses `mediaSession.playbackControl` (`AVPlaybackUserInterfaceControllable`) on `@MainActor` and seeks with `seek(to:tolerance:)` rather than assigning a non-existent settable playback-position property.",
+      "max_score": 20
+    },
+    {
+      "name": "Data channel and availability",
+      "description": "Strongly retains `AVSystemRouteDataDelegate` (since `dataDelegate` is weak), unwraps `mediaSession.dataChannel` (noting it is `nil` in `.player` mode), and notes iOS/iPadOS 27.0+ availability.",
+      "max_score": 20
+    }
+  ]
+}

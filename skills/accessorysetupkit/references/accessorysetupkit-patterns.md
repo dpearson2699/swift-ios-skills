@@ -18,113 +18,88 @@ error handling, authorization management, and picker display settings.
 
 ## Custom Filtering
 
-The default picker shows all matching accessories automatically. For apps that
-need to inspect over-the-air data before showing an accessory (e.g., verifying
-authenticity, checking pairing mode), use custom filtering with
-`ASPickerDisplaySettings` on iOS 26+. Showing filtered discovered accessories
-requires `ASDiscoveredAccessory`, `ASDiscoveredDisplayItem`, `updatePicker`, and
-`finishPickerDiscovery` on iOS 26.1+.
+The picker normally shows accessories that match your descriptors. Keep this
+path on iOS 26.0. Starting in iOS 26.1 the app can screen discovered
+accessories before showing them.
 
 ### Enabling Filtered Discovery
 
-```swift
-import AccessorySetupKit
-
-let settings = ASPickerDisplaySettings.default
-settings.options.insert(.filterDiscoveryResults)
-settings.discoveryTimeout = .unbounded  // No time limit for filtering
-session.pickerDisplaySettings = settings
-```
+Use the session from the [full manager](#full-manager-pattern).
+[Configure its settings](#combining-settings) before showing the picker.
+Enable `filterDiscoveryResults` only when the session handles discovery
+events. Otherwise the picker can time out with no results.
 
 ### Processing Discovered Accessories
 
-When filtering is enabled, the session delivers `.accessoryDiscovered` events
-instead of automatically populating the picker. Inspect each accessory and
-decide whether to display it:
+Forward `.accessoryDiscovered` from the existing main-queue event handler
+to this filter. Supply a parser for the vendor's documented payload. Check
+the company identifier, known model and pairing state before returning a
+candidate. Map the model to a local name and image asset.
 
 ```swift
-session.activate(on: .main) { [weak self] event in
-    guard let self else { return }
+import AccessorySetupKit
+import CoreBluetooth
+import UIKit
 
-    switch event.eventType {
-    case .accessoryDiscovered:
-        guard let discovered = event.accessory as? ASDiscoveredAccessory else { return }
-        processDiscoveredAccessory(discovered)
-    case .accessoryAdded:
-        guard let accessory = event.accessory else { return }
-        handleAccessoryAdded(accessory)
-    @unknown default:
-        break
+struct PairingCandidate: Sendable {
+    let displayName: String
+    let modelAssetName: String
+}
+
+@MainActor
+struct DiscoveryFilter {
+    let fallbackImage: UIImage
+    let parsePairingCandidate: (Data) -> PairingCandidate?
+
+    func process(
+        _ event: ASAccessoryEvent,
+        in session: ASAccessorySession,
+        onFailure: @escaping @MainActor (any Error) -> Void
+    ) {
+        guard #available(iOS 26.1, *),
+              event.eventType == .accessoryDiscovered,
+              let discovered = event.accessory as? ASDiscoveredAccessory,
+              let rssi = discovered.bluetoothRSSI, (-60...0).contains(rssi),
+              let data = discovered.bluetoothAdvertisementData?[
+                  CBAdvertisementDataManufacturerDataKey
+              ] as? Data,
+              let candidate = parsePairingCandidate(data) else { return }
+
+        let item = ASDiscoveredDisplayItem(
+            name: candidate.displayName,
+            productImage: UIImage(named: candidate.modelAssetName) ?? fallbackImage,
+            accessory: discovered
+        )
+        session.updatePicker(showing: [item]) { @Sendable error in
+            guard let error else { return }
+            Task { @MainActor in onFailure(error) }
+        }
     }
 }
 ```
 
 ### Validating and Displaying Accessories
 
-Use advertisement data and RSSI to validate accessories before adding them to
-the picker:
-
-```swift
-func processDiscoveredAccessory(_ discovered: ASDiscoveredAccessory) {
-    // Check RSSI for proximity
-    guard let rssi = discovered.bluetoothRSSI, rssi > -60 else { return }
-
-    // Inspect manufacturer data for authenticity
-    guard let advertisementData = discovered.bluetoothAdvertisementData,
-          isAuthentic(advertisementData) else { return }
-
-    // Create a customized display item for this specific accessory
-    let displayItem = ASDiscoveredDisplayItem(
-        name: extractProductName(from: advertisementData),
-        productImage: loadImageForModel(advertisementData),
-        accessory: discovered
-    )
-
-    session.updatePicker(showing: [displayItem]) { error in
-        if let error {
-            print("Failed to update picker: \(error)")
-        }
-    }
-}
-
-private func isAuthentic(_ advertisementData: [AnyHashable: Any]?) -> Bool {
-    guard let data = advertisementData,
-          let manufacturerData = data["kCBAdvDataManufacturerData"] as? Data else {
-        return false
-    }
-    // Verify manufacturer-specific authentication bytes
-    return manufacturerData.count >= 4
-}
-```
+The RSSI range is an example proximity heuristic. Neither signal strength
+nor the shape of an advertisement authenticates the device. When identity
+matters, verify a vendor signature or use a cryptographic challenge on the
+connected transport before trusting the accessory. Keep that check on the
+descriptor-only path too.
 
 ### Finishing Discovery Early
 
-If the app completes filtering before the timeout, or if no accessories pass
-validation, end discovery explicitly:
-
-```swift
-func finishFilteredDiscovery() {
-    session.finishPickerDiscovery { error in
-        if let error {
-            print("Finish discovery error: \(error)")
-        }
-        // If no items were added, the picker shows a timeout message
-    }
-}
-```
+Prefer a finite timeout. Reserve `.unbounded` on iOS 26.1+ for work such as
+fetching artwork. Give that work a deadline. If no item qualifies, call
+[finishPickerDiscovery](https://sosumi.ai/documentation/accessorysetupkit/asaccessorysession/finishpickerdiscovery(completionhandler:))
+to show the timeout and handle the completion error. The call has no effect
+once the app has updated the picker with results. Cancel pending work on
+dismissal or invalidation.
 
 ### Retry After Timeout
 
-If the expected accessory was not found, wait for picker dismissal and try
-again. Suggest the user verify the accessory is powered on and nearby:
-
-```swift
-case .pickerDidDismiss:
-    if !accessoryFound {
-        // Prompt user to check that the accessory is powered on
-        showRetryPrompt()
-    }
-```
+The system limits how many accessories it exposes. After a timeout, suggest
+checking power and proximity. Wait for `.pickerDidDismiss` before offering
+another attempt. A user cancellation needs no retry prompt.
 
 ## Multiple Accessory Types
 
@@ -135,43 +110,40 @@ a scrollable carousel.
 ### Distinct Models with Different Service UUIDs
 
 ```swift
-func showMultiModelPicker() {
-    let sensorDescriptor = ASDiscoveryDescriptor()
-    sensorDescriptor.bluetoothServiceUUID = CBUUID(string: "AAAA1111-...")
-    sensorDescriptor.bluetoothNameSubstring = "TempSensor"
+@MainActor
+func modelItems(
+    sensorService: CBUUID,
+    sensorImage: UIImage,
+    hubService: CBUUID,
+    hubImage: UIImage
+) -> [ASPickerDisplayItem] {
+    let sensor = ASDiscoveryDescriptor()
+    sensor.bluetoothServiceUUID = sensorService
+    sensor.bluetoothNameSubstring = "TempSensor"
 
-    let hubDescriptor = ASDiscoveryDescriptor()
-    hubDescriptor.bluetoothServiceUUID = CBUUID(string: "BBBB2222-...")
-    hubDescriptor.bluetoothNameSubstring = "SmartHub"
+    let hub = ASDiscoveryDescriptor()
+    hub.bluetoothServiceUUID = hubService
+    hub.bluetoothNameSubstring = "SmartHub"
 
-    let sensorItem = ASPickerDisplayItem(
-        name: "Temperature Sensor",
-        productImage: UIImage(named: "sensor-image")!,
-        descriptor: sensorDescriptor
-    )
-
-    let hubItem = ASPickerDisplayItem(
-        name: "Smart Hub",
-        productImage: UIImage(named: "hub-image")!,
-        descriptor: hubDescriptor
-    )
-
-    session.showPicker(for: [sensorItem, hubItem]) { error in
-        if let error {
-            print("Picker error: \(error)")
-        }
-    }
+    return [
+        ASPickerDisplayItem(name: "Temperature Sensor", productImage: sensorImage, descriptor: sensor),
+        ASPickerDisplayItem(name: "Smart Hub", productImage: hubImage, descriptor: hub)
+    ]
 }
 ```
 
+Pass the returned items to the activated manager. Declare both service UUIDs
+and both name substrings in the app's AccessorySetupKit settings.
+
 ### Mixed Bluetooth and Wi-Fi Accessories
 
-A single descriptor can specify both Bluetooth and Wi-Fi properties. The
-system grants access to both interfaces with one tap:
+A descriptor can specify Bluetooth and Wi-Fi properties. Include both
+transports in the app’s declarations and finish any partial authorization
+before using the second interface.
 
 ```swift
-var descriptor = ASDiscoveryDescriptor()
-descriptor.bluetoothServiceUUID = CBUUID(string: "AAAA1111-...")
+let descriptor = ASDiscoveryDescriptor()
+descriptor.bluetoothServiceUUID = CBUUID(string: "12345678-1234-1234-1234-123456789ABC")
 descriptor.ssid = "MyAccessory-WiFi"
 descriptor.supportedOptions = [.bluetoothPairingLE]
 ```
@@ -182,12 +154,12 @@ When multiple accessories share a company identifier but differ by
 manufacturer data:
 
 ```swift
-var modelA = ASDiscoveryDescriptor()
+let modelA = ASDiscoveryDescriptor()
 modelA.bluetoothCompanyIdentifier = ASBluetoothCompanyIdentifier(0x1234)
 modelA.bluetoothManufacturerDataBlob = Data([0x01, 0x00])
 modelA.bluetoothManufacturerDataMask = Data([0xFF, 0x00])
 
-var modelB = ASDiscoveryDescriptor()
+let modelB = ASDiscoveryDescriptor()
 modelB.bluetoothCompanyIdentifier = ASBluetoothCompanyIdentifier(0x1234)
 modelB.bluetoothManufacturerDataBlob = Data([0x02, 0x00])
 modelB.bluetoothManufacturerDataMask = Data([0xFF, 0x00])
@@ -203,8 +175,8 @@ Match accessories by service data instead of manufacturer data. Service data
 filters require a service UUID, and the blob and mask must have the same length:
 
 ```swift
-var descriptor = ASDiscoveryDescriptor()
-descriptor.bluetoothServiceUUID = CBUUID(string: "AAAA1111-...")
+let descriptor = ASDiscoveryDescriptor()
+descriptor.bluetoothServiceUUID = CBUUID(string: "12345678-1234-1234-1234-123456789ABC")
 descriptor.bluetoothServiceDataBlob = Data([0xAB, 0xCD])
 descriptor.bluetoothServiceDataMask = Data([0xFF, 0xFF])
 ```
@@ -290,20 +262,21 @@ scales the image to fit.
 
 ### Dynamic Image Loading
 
-When using custom filtering, load images dynamically based on the discovered
-accessory's advertisement data:
+After checking the company identifier, decode the model according to the
+vendor's packet format. This example assumes the first byte after the
+two-byte company identifier selects the model. Pass an existing image to
+cover missing assets and unknown models.
 
 ```swift
-func loadImageForModel(_ advertisementData: [AnyHashable: Any]?) -> UIImage {
-    guard let data = advertisementData,
-          let modelByte = (data["kCBAdvDataManufacturerData"] as? Data)?.first else {
-        return UIImage(named: "generic-accessory")!
-    }
+import UIKit
 
-    switch modelByte {
-    case 0x01: return UIImage(named: "model-a")!
-    case 0x02: return UIImage(named: "model-b")!
-    default: return UIImage(named: "generic-accessory")!
+@MainActor
+func loadImageForModel(_ manufacturerData: Data, fallback: UIImage) -> UIImage {
+    guard let model = manufacturerData.dropFirst(2).first else { return fallback }
+    switch model {
+    case 0x01: return UIImage(named: "model-a") ?? fallback
+    case 0x02: return UIImage(named: "model-b") ?? fallback
+    default: return fallback
     }
 }
 ```
@@ -312,34 +285,32 @@ func loadImageForModel(_ advertisementData: [AnyHashable: Any]?) -> UIImage {
 
 ### Discovery Timeout
 
-Control how long the picker searches before timing out:
-
-```swift
-let settings = ASPickerDisplaySettings.default
-settings.discoveryTimeout = .medium  // Moderate search duration
-session.pickerDisplaySettings = settings
-```
+Set the discovery timeout on `ASPickerDisplaySettings` starting in iOS 26.0.
 
 | Timeout | Use Case |
 |---|---|
 | `.short` | Accessory expected to be immediately nearby |
 | `.medium` | Standard discovery |
 | `.long` | Accessory may take time to become discoverable |
-| `.unbounded` | Custom filtering, no automatic timeout |
-
-Custom timeout values use `TimeInterval`:
-
-```swift
-settings.discoveryTimeout = ASPickerDisplaySettings.DiscoveryTimeout(rawValue: 30.0)
-```
+| `.unbounded` | iOS 26.1+ only, requires an app-managed timeout |
 
 ### Combining Settings
 
+Call this before presenting the picker. Use the same session for
+`showPicker(for:completionHandler:)` and updates from `DiscoveryFilter`.
+On iOS 26.0 the descriptor picker keeps the finite timeout.
+
 ```swift
-let settings = ASPickerDisplaySettings.default
-settings.discoveryTimeout = .unbounded
-settings.options.insert(.filterDiscoveryResults)
-session.pickerDisplaySettings = settings
+@available(iOS 26.0, *)
+@MainActor
+func applyPickerSettings(to session: ASAccessorySession, filter: DiscoveryFilter?) {
+    let settings = ASPickerDisplaySettings.default
+    settings.discoveryTimeout = .medium
+    if #available(iOS 26.1, *), filter != nil {
+        settings.options.insert(.filterDiscoveryResults)
+    }
+    session.pickerDisplaySettings = settings
+}
 ```
 
 ## Authorization Management
@@ -386,20 +357,27 @@ func rejectAccessory(_ accessory: ASAccessory) {
 
 ### Updating Authorization
 
-Update the discovery descriptor for an already-authorized accessory:
+On iOS 26+, [updateAuthorization](https://sosumi.ai/documentation/accessorysetupkit/asaccessorysession/updateauthorization(for:descriptor:completionhandler:))
+presents a Wi-Fi Aware upgrade for a previously authorized SSID-based
+accessory. Supply the service and role for that accessory. On older
+systems, retain the existing SSID connection.
 
 ```swift
-func updateAccessoryDescriptor(_ accessory: ASAccessory) {
-    var updatedDescriptor = ASDiscoveryDescriptor()
-    updatedDescriptor.bluetoothServiceUUID = CBUUID(string: "NEW-UUID-...")
-
-    session.updateAuthorization(
-        for: accessory,
-        descriptor: updatedDescriptor
-    ) { error in
-        if let error {
-            print("Update failed: \(error)")
-        }
+@available(iOS 26.0, *)
+@MainActor
+func requestWiFiAwareUpgrade(
+    in session: ASAccessorySession,
+    accessory: ASAccessory,
+    service: String,
+    role: ASDiscoveryDescriptor.WiFiAwareServiceRole,
+    onFailure: @escaping @MainActor (any Error) -> Void
+) {
+    let descriptor = ASDiscoveryDescriptor()
+    descriptor.wifiAwareServiceName = service
+    descriptor.wifiAwareServiceRole = role
+    session.updateAuthorization(for: accessory, descriptor: descriptor) { @Sendable error in
+        guard let error else { return }
+        Task { @MainActor in onFailure(error) }
     }
 }
 ```
@@ -430,7 +408,7 @@ session.finishAuthorization(for: accessory, settings: settings) { error in
 | `.invalidated` | Session was invalidated | Create a new session |
 | `.invalidRequest` | Invalid picker/descriptor configuration | Check descriptor and plist values |
 | `.extensionNotFound` | Required system extension missing | Verify OS version and entitlements |
-| `.pickerRestricted` | Picker restricted by MDM or parental controls | Inform the user |
+| `.pickerRestricted` | Picker unavailable while the app is in the background | Present the picker only when the app is active in the foreground |
 | `.pickerAlreadyActive` | Another picker is already showing | Wait for current picker to dismiss |
 | `.userCancelled` | User dismissed the picker | No action needed |
 | `.userRestricted` | User restricted from adding accessories | Inform the user |
@@ -439,46 +417,67 @@ session.finishAuthorization(for: accessory, settings: settings) { error in
 
 ### Robust Error Handling
 
-```swift
-session.showPicker(for: items) { error in
-    guard let error = error as? ASError else { return }
+`ASAccessorySession` picker completion handlers are `@Sendable` and can run off the
+main actor. Capture `self` weakly and hop to `@MainActor` before updating UI
+state or deferring foreground presentation on `.pickerRestricted`.
 
-    switch error.code {
-    case .userCancelled:
-        // Normal dismissal, no action needed
-        break
-    case .pickerAlreadyActive:
-        // Wait for current picker to finish
-        break
-    case .discoveryTimeout:
-        self.showRetryPrompt(
-            message: "Accessory not found. Check that it's powered on and nearby."
-        )
-    case .connectionFailed:
-        self.showRetryPrompt(
-            message: "Connection failed. Move closer and try again."
-        )
-    case .invalidRequest:
-        // Developer error — check descriptor and Info.plist configuration
-        assertionFailure("Invalid AccessorySetupKit request")
-    @unknown default:
-        self.showErrorAlert(error)
+```swift
+@MainActor
+final class PickerPresenter {
+    private let session: ASAccessorySession
+    private(set) var retryMessage: String?
+    private(set) var alertMessage: String?
+    private(set) var shouldRetryWhenActive = false
+
+    init(session: ASAccessorySession) { self.session = session }
+
+    func presentPicker(items: [ASPickerDisplayItem]) {
+        retryMessage = nil
+        alertMessage = nil
+        shouldRetryWhenActive = false
+        session.showPicker(for: items) { @Sendable [weak self] error in
+            guard let error else { return }
+            Task { @MainActor [weak self] in self?.handlePickerError(error) }
+        }
+    }
+
+    private func handlePickerError(_ error: any Error) {
+        guard let asError = error as? ASError else {
+            alertMessage = error.localizedDescription
+            return
+        }
+        switch asError.code {
+        case .userCancelled, .pickerAlreadyActive:
+            break
+        case .pickerRestricted:
+            shouldRetryWhenActive = true
+        case .discoveryTimeout:
+            retryMessage = "Accessory not found. Verify it is powered on and nearby."
+        case .connectionFailed:
+            retryMessage = "Connection failed. Move closer and try again."
+        case .invalidRequest:
+            alertMessage = "Check the accessory descriptor and app configuration."
+        default:
+            alertMessage = asError.localizedDescription
+        }
     }
 }
 ```
 
 ### Handling Picker Events for Error States
 
-```swift
-case .pickerSetupFailed:
-    if let error = event.error {
-        handleSetupFailure(error)
-    }
-```
+Check `event.error` on `.pickerSetupFailed`. Keep the picker marked
+as presented until dismissal and drop any pending setup callback.
 
 ## Full Manager Pattern
 
-A complete `AccessoryManager` class handling the full lifecycle:
+Retain this manager for the feature's lifetime. It activates on the main
+queue and tracks one picker at a time. After invalidation, offer an
+explicit retry with a new session. An authorized accessory still needs a
+separate connection through the transport API. Include the
+[filter type](#processing-discovered-accessories) and
+[settings helper](#combining-settings) above. Pass a filter only for a
+picker that needs manual discovery.
 
 ```swift
 import AccessorySetupKit
@@ -486,16 +485,28 @@ import CoreBluetooth
 import UIKit
 
 @Observable
+@MainActor
 final class AccessoryManager {
     private(set) var pairedAccessories: [ASAccessory] = []
+    private(set) var isActivated = false
     private(set) var isPickerPresented = false
 
+    private let filter: DiscoveryFilter?
     private var session = ASAccessorySession()
+    private var isActivating = false
+    private var pickerRequestID = 0
     private var pendingAccessory: ASAccessory?
-    private var centralManager: CBCentralManager?
+    private(set) var errorMessage: String?
     private var onAccessoryReady: ((ASAccessory) -> Void)?
 
+    init(filter: DiscoveryFilter? = nil) {
+        self.filter = filter
+    }
+
     func activate() {
+        guard !isActivated, !isActivating else { return }
+        isActivating = true
+        errorMessage = nil
         session.activate(on: .main) { [weak self] event in
             self?.handleEvent(event)
         }
@@ -505,29 +516,57 @@ final class AccessoryManager {
         items: [ASPickerDisplayItem],
         onReady: @escaping (ASAccessory) -> Void
     ) {
+        guard isActivated, !isPickerPresented else { return }
+        pickerRequestID += 1
+        let requestID = pickerRequestID
+        isPickerPresented = true
+        errorMessage = nil
+        pendingAccessory = nil
         onAccessoryReady = onReady
-        session.showPicker(for: items) { error in
+        if #available(iOS 26.0, *) {
+            applyPickerSettings(to: session, filter: filter)
+        }
+        session.showPicker(for: items) { @Sendable [weak self] error in
             if let error {
-                print("Picker error: \(error)")
+                Task { @MainActor [weak self] in
+                    guard let self, self.pickerRequestID == requestID else { return }
+                    if (error as? ASError)?.code != .userCancelled {
+                        self.errorMessage = error.localizedDescription
+                    }
+                    self.pickerRequestID += 1
+                    self.pendingAccessory = nil
+                    self.onAccessoryReady = nil
+                    self.isPickerPresented = false
+                }
             }
         }
     }
 
     func remove(_ accessory: ASAccessory) {
-        session.removeAccessory(accessory) { error in
-            if let error {
-                print("Remove error: \(error)")
-            }
+        guard isActivated else { return }
+        session.removeAccessory(accessory) { @Sendable [weak self] error in
+            guard let error else { return }
+            Task { @MainActor in self?.errorMessage = error.localizedDescription }
         }
     }
 
     private func handleEvent(_ event: ASAccessoryEvent) {
         switch event.eventType {
         case .activated:
+            isActivating = false
+            isActivated = true
             pairedAccessories = session.accessories
+        case .accessoryDiscovered:
+            guard isPickerPresented else { return }
+            let requestID = pickerRequestID
+            filter?.process(event, in: session) { [weak self] error in
+                guard let self, self.pickerRequestID == requestID else { return }
+                self.errorMessage = error.localizedDescription
+            }
         case .accessoryAdded:
-            pendingAccessory = event.accessory
-            if let accessory = event.accessory {
+            if isPickerPresented { pendingAccessory = event.accessory }
+            if let accessory = event.accessory,
+               !pairedAccessories.contains(accessory) {
                 pairedAccessories.append(accessory)
             }
         case .accessoryRemoved:
@@ -543,14 +582,29 @@ final class AccessoryManager {
             isPickerPresented = true
         case .pickerDidDismiss:
             isPickerPresented = false
-            if let accessory = pendingAccessory {
-                pendingAccessory = nil
-                onAccessoryReady?(accessory)
+            pickerRequestID += 1
+            let accessory = pendingAccessory
+            let onReady = onAccessoryReady
+            pendingAccessory = nil
+            onAccessoryReady = nil
+            if let accessory {
+                onReady?(accessory)
             }
+        case .pickerSetupFailed:
+            errorMessage = event.error?.localizedDescription ?? "Accessory setup failed."
+            pendingAccessory = nil
+            onAccessoryReady = nil
         case .invalidated:
+            isActivating = false
+            isActivated = false
+            isPickerPresented = false
+            pickerRequestID += 1
+            pendingAccessory = nil
+            onAccessoryReady = nil
+            pairedAccessories = []
             session = ASAccessorySession()
-            activate()
-        @unknown default:
+            errorMessage = event.error?.localizedDescription ?? "Accessory session ended."
+        default:
             break
         }
     }
@@ -568,42 +622,43 @@ import CoreBluetooth
 
 struct AccessorySetupView: View {
     @State private var manager = AccessoryManager()
-    @State private var showError = false
-    @State private var errorMessage = ""
+    @State private var selectedName: String?
 
     var body: some View {
         List {
             Section("Paired Accessories") {
-                ForEach(manager.pairedAccessories, id: \.displayName) { accessory in
+                ForEach(manager.pairedAccessories, id: \.self) { accessory in
                     HStack {
                         Text(accessory.displayName)
                         Spacer()
-                        Text(accessory.state == .authorized ? "Connected" : "Pending")
+                        Text(accessory.state == .authorized ? "Authorized" : "Pending")
                             .foregroundStyle(.secondary)
                     }
                 }
             }
 
             Section {
+                if let error = manager.errorMessage {
+                    Text(error)
+                    if !manager.isActivated {
+                        Button("Retry") { manager.activate() }
+                    }
+                }
+                if let selectedName { Text("Selected \(selectedName)") }
                 Button("Add Accessory") {
                     addAccessory()
                 }
-                .disabled(manager.isPickerPresented)
+                .disabled(!manager.isActivated || manager.isPickerPresented)
             }
         }
         .onAppear {
             manager.activate()
         }
-        .alert("Error", isPresented: $showError) {
-            Button("OK") { }
-        } message: {
-            Text(errorMessage)
-        }
     }
 
     private func addAccessory() {
-        var descriptor = ASDiscoveryDescriptor()
-        descriptor.bluetoothServiceUUID = CBUUID(string: "ABCD1234-...")
+        let descriptor = ASDiscoveryDescriptor()
+        descriptor.bluetoothServiceUUID = CBUUID(string: "ABCD1234-0000-1000-8000-00805F9B34FB")
 
         guard let image = UIImage(named: "my-accessory") else { return }
 
@@ -614,7 +669,7 @@ struct AccessorySetupView: View {
         )
 
         manager.showPicker(items: [item]) { accessory in
-            print("Accessory ready: \(accessory.displayName)")
+            selectedName = accessory.displayName
         }
     }
 }
@@ -628,7 +683,7 @@ Disable UI elements while the picker is active to prevent double presentation:
 Button("Add Accessory") {
     addAccessory()
 }
-.disabled(manager.isPickerPresented)
+.disabled(!manager.isActivated || manager.isPickerPresented)
 ```
 
 The picker runs in a separate process and occludes part of the app. Avoid

@@ -109,6 +109,11 @@ Supported Apple-platform image types include:
 | `Issue.record(_:severity:)` warnings | Swift 6.3 / Xcode 26.4 |
 | `Test.cancel(_:)` | Swift 6.3 / Xcode 26.4 |
 | Image attachment recording | Swift 6.3 / Xcode 26.4 |
+| `swift test --maximum-repetitions 10 --repeat-until fail` | Swift 6.4 / Xcode 27, Swift Testing suites only |
+| `XCUIVoiceOverService` | Xcode 27 |
+| `Testing` with `XCUIAutomation` in UI test bundles | Xcode 27.3 RC |
+
+The [Xcode 27.3 RC release notes](https://sosumi.ai/documentation/xcode-release-notes/xcode-27_3-release-notes) introduce Swift Testing for UI tests (95593221). On Xcode 27.2, imports can compile together even though the documented UI runner uses `XCTestCase`.
 
 Do not use exit tests for iOS, tvOS, or watchOS runtime targets. For iOS app code that needs fatal-path coverage, move the exit behavior behind a smaller pure Swift API, test the non-exiting branches directly, and reserve exit tests for a supported host/tool target.
 

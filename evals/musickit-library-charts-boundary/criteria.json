@@ -4,7 +4,7 @@
   "checklist": [
     {
       "name": "Chart initializer",
-      "description": "Uses or recommends MusicCatalogChartsRequest(genre:kinds:types:) with an explicit genre argument such as nil.",
+      "description": "Recognizes the supplied MusicCatalogChartsRequest as valid. The genre parameter defaults to nil, so passing genre: nil explicitly is optional.",
       "max_score": 20
     },
     {
@@ -19,7 +19,7 @@
     },
     {
       "name": "Now Playing scope",
-      "description": "Explains that ApplicationMusicPlayer handles Now Playing metadata automatically for Apple Music content and keeps manual MPNowPlayingInfoCenter updates for custom audio or explicit MediaPlayer handling.",
+      "description": "Explains that ApplicationMusicPlayer handles Now Playing metadata automatically for Apple Music content and reserves manual publication for custom playback. Accept the iOS 26 MediaPlayer path or a separate iOS 27 NowPlaying session without mixing publishers.",
       "max_score": 20
     },
     {

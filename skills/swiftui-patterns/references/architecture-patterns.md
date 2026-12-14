@@ -7,7 +7,7 @@
 
 ## MV Patterns
 
-Default to Model-View (MV) in SwiftUI. Views are lightweight state expressions; models and services own business logic. Do not introduce view models unless the existing code already requires them.
+Start with Model-View (MV). Let a view own local presentation state and move business logic to models and services. Add a view model when several views need the same workflow or it needs a separate lifetime or test boundary.
 
 ### Contents
 
@@ -24,17 +24,14 @@ Default to Model-View (MV) in SwiftUI. Views are lightweight state expressions; 
 
 - Views orchestrate UI flow using `@State`, `@Environment`, `@Query`, `.task`, and `.onChange`
 - Services and shared models live in the environment, are testable in isolation, and encapsulate complexity
-- Split large views into smaller subviews rather than introducing a view model
+- Extract a subview when the problem is a large layout or too many unrelated dependencies
 - Test models, services, and business logic; views should stay simple and declarative
 
 ### Why Not MVVM
 
-SwiftUI views are structs -- lightweight, disposable, and recreated frequently. Adding a ViewModel means fighting the framework's core design. Apple's own WWDC sessions (*Data Flow Through SwiftUI*, *Data Essentials in SwiftUI*, *Discover Observation in SwiftUI*) barely mention ViewModels.
-
-Every ViewModel adds:
-- More complexity and objects to synchronize
-- More indirection and cognitive overhead
-- Manual data fetching that duplicates SwiftUI/SwiftData mechanisms
+A separate view model can duplicate `@Query` results or leave two sources
+of truth for selection and loading state. Add one when a cohesive workflow
+needs its own lifetime or test boundary. Keep the owner explicit.
 
 ### MV Pattern in Practice
 
@@ -43,14 +40,12 @@ Every ViewModel adds:
 ```swift
 struct FeedView: View {
     @Environment(FeedClient.self) private var client
-    @Environment(AppTheme.self) private var theme
 
     enum ViewState {
         case loading, error(String), loaded([Post])
     }
 
     @State private var viewState: ViewState = .loading
-    @State private var isRefreshing = false
 
     var body: some View {
         NavigationStack {
@@ -79,8 +74,12 @@ struct FeedView: View {
     private func loadFeed() async {
         do {
             let posts = try await client.getFeed()
+            try Task.checkCancellation()
             viewState = .loaded(posts)
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             viewState = .error(error.localizedDescription)
         }
     }
@@ -258,7 +257,7 @@ Based on guidance from "SwiftUI in 2025: Forget MVVM" (Thomas Ricouard) and Appl
 - [Recommended Structure](#recommended-structure)
 - [Root Shell Example](#root-shell-example)
 - [Dependency Graph Modifier](#dependency-graph-modifier)
-- [SwiftData / ModelContainer](#swiftdata-modelcontainer)
+- [SwiftData / ModelContainer](#swiftdata--modelcontainer)
 - [Sheet Routing (Enum-Driven)](#sheet-routing-enum-driven)
 - [App Entry Point](#app-entry-point)
 - [Deep Linking](#deep-linking)
@@ -309,12 +308,17 @@ struct AppView: View {
 
 #### AppTab Enum
 
-```swift
-@MainActor
-enum AppTab: Identifiable, Hashable, CaseIterable {
-    case home, notifications, settings
-    var id: String { String(describing: self) }
+Keep tab identity nonisolated and place SwiftUI view builders in a `@MainActor` extension.
 
+```swift
+nonisolated enum AppTab: String, Identifiable, Hashable, CaseIterable, Sendable {
+    case home, notifications, settings
+
+    var id: String { rawValue }
+}
+
+@MainActor
+extension AppTab {
     @ViewBuilder
     func makeContentView() -> some View {
         switch self {
@@ -406,7 +410,7 @@ enum SheetDestination: Identifiable {
 
 extension View {
     func withSheetDestinations(sheet: Binding<SheetDestination?>) -> some View {
-        sheet(item: sheet) { destination in
+        self.sheet(item: sheet) { destination in
             switch destination {
             case .composer:
                 ComposerView().withEnvironments()

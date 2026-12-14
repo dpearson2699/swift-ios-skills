@@ -39,6 +39,19 @@
         "Mentions using @Attribute(originalName:) or equivalent rename mapping for renamed properties.",
         "Preserves standalone Core Data guidance for apps that have not adopted SwiftData."
       ]
+    },
+    {
+      "id": 4,
+      "name": "core-data-context-isolation-and-model-shape",
+      "prompt": "A team upgrading to Swift 6.4 / iOS 27 noticed passing an NSManagedObjectContext to a background actor no longer produces a compiler error and wants to share one context directly across actors without perform(). They also expose optional Double? attributes as raw NSNumber? everywhere, want validated construction for managed objects, and configured SQLite wal_checkpoint=PASSIVE with a 100 MB journal_size_limit right before shipping a schema migration during synchronous store loading at app launch. Review these choices, including what each SQLite setting actually controls and how to protect launch time.",
+      "expected_output": "Explain queue confinement and object IDs despite Sendable conformance. Hide boxed values behind typed accessors and validate inputs before inserting a new object. Explain passive checkpoints, size limits on reset and how a large WAL can stall synchronous launch migration.",
+      "files": [],
+      "assertions": [
+        "Explains that `NSManagedObjectContext` compiling across isolation domains comes from Core Data's `NS_SWIFT_NONISOLATED NS_SWIFT_SENDABLE` SDK annotation, not a change that makes off-queue context access safe.",
+        "Requires `perform(_:)` / `performAndWait(_:)` confinement and passing `NSManagedObjectID` across actor boundaries rather than sharing one context freely.",
+        "Recommends keeping `@NSManaged` raw storage (`NSNumber?`) internal/private and exposing typed Swift computed properties (`Double?`) and validated initializers.",
+        "Explains that a passive checkpoint is one attempt that busy readers or writers can leave incomplete, and that journal_size_limit bounds the WAL retained on reset. Warns that a large backlog can stall a synchronous launch migration and recommends keeping that work off the main thread."
+      ]
     }
   ]
 }

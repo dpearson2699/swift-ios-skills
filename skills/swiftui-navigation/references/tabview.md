@@ -8,7 +8,7 @@
 - [Example: direct binding without side effects](#example-direct-binding-without-side-effects)
 - [Design choices to keep](#design-choices-to-keep)
 - [Dynamic tabs pattern](#dynamic-tabs-pattern)
-- [iOS 26 Tab API](#ios-26-tab-api)
+- [iOS 26+ and iOS 27+ Tab API](#ios-26-and-ios-27-tab-api)
 - [Pitfalls](#pitfalls)
 
 ## Intent
@@ -117,9 +117,9 @@ struct AppView: View {
 - `AppTab.anyTimelineFilter(filter:)` wraps dynamic tabs in a single enum case.
 - The enum provides label/icon/title for dynamic tabs via the filter type.
 
-## iOS 26 Tab API
+## iOS 26+ and iOS 27+ Tab API
 
-iOS 26 expands the Tab API with minimize behavior, roles, and accessory placements.
+iOS 26 and iOS 27 expand the Tab API with minimize behavior, roles, and accessory placements.
 
 ### Tab Bar Minimization
 
@@ -152,6 +152,25 @@ TabView(selection: $selectedTab) {
 .tabViewSearchActivation(.searchTabSelection)
 ```
 
+### Prominent Tab Role (iOS 27.0+)
+
+Use `role: .prominent` on at most one tab to place it in a separate trailing position in supported tab bars. If no tab uses `.prominent`, a `.search` tab may receive prominent treatment by default.
+
+```swift
+TabView(selection: $selectedTab) {
+    Tab("Home", systemImage: "house", value: AppTab.home) {
+        HomeView()
+    }
+    Tab("Compose", systemImage: "square.and.pencil", value: AppTab.compose, role: .prominent) {
+        ComposeView()
+    }
+}
+```
+
+### Visible-Tab Selection Enforcement (iOS 27.0+)
+
+In apps built with the iOS 27.0 SDK, `TabView` enforces that its selection points to a visible, available tab and may crash if selection is assigned a hidden or unavailable tab. Update selection before hiding or removing the currently selected tab.
+
 ### Sidebar Customization
 
 ```swift
@@ -182,3 +201,4 @@ TabView {
 - Special tabs (compose) should not change selection.
 - Prefer `Tab(value:)` with `TabView(selection:)` over the older `.tabItem { }` API for typed tab selection.
 - `tabBarMinimizeBehavior` only works on iPhone; it has no effect on iPad or Mac.
+- On iOS 27.0+, reconcile `TabView` selection whenever tab visibility changes because assigning a hidden or unavailable tab to the selection binding can crash.

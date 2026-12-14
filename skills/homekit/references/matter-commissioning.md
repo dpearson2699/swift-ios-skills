@@ -15,6 +15,8 @@ that exceed the main skill file's scope.
 
 ### HomeKit Store with `@Observable`
 
+`HMHomeManager.primaryHome` was deprecated in iOS 16.1 and is no longer supported. Track an explicit `selectedHomeID` against `homes`, auto-select only when a single home exists, and let the user pick a home whenever `homes.count > 1`.
+
 ```swift
 import HomeKit
 import SwiftUI
@@ -22,30 +24,41 @@ import SwiftUI
 @Observable
 @MainActor
 final class HomeStore: NSObject {
-    static let shared = HomeStore()
-
     let homeManager = HMHomeManager()
 
     var homes: [HMHome] = []
-    var primaryHome: HMHome?
+    var selectedHomeID: UUID?
     var isAuthorized = false
+    private(set) var hasLoaded = false
 
     override init() {
         super.init()
         homeManager.delegate = self
     }
 
+    var selectedHome: HMHome? {
+        if let selectedHomeID,
+           let matched = homes.first(where: { $0.uniqueIdentifier == selectedHomeID }) {
+            return matched
+        }
+        return homes.count == 1 ? homes.first : nil
+    }
+
     var accessories: [HMAccessory] {
-        primaryHome?.accessories ?? []
+        selectedHome?.accessories ?? []
     }
 
     var rooms: [HMRoom] {
-        primaryHome?.rooms ?? []
+        selectedHome?.rooms ?? []
+    }
+
+    func selectHome(_ home: HMHome) {
+        selectedHomeID = home.uniqueIdentifier
     }
 
     func addHome(name: String) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            homeManager.addHome(withName: name) { home, error in
+            homeManager.addHome(withName: name) { _, error in
                 if let error {
                     continuation.resume(throwing: error)
                 } else {
@@ -54,13 +67,19 @@ final class HomeStore: NSObject {
             }
         }
     }
+
+    private func refreshHomes() {
+        isAuthorized = homeManager.authorizationStatus.contains(.authorized)
+        homes = homeManager.homes
+        selectedHomeID = selectedHome?.uniqueIdentifier
+        hasLoaded = true
+    }
 }
 
 extension HomeStore: HMHomeManagerDelegate {
     nonisolated func homeManagerDidUpdateHomes(_ manager: HMHomeManager) {
         Task { @MainActor in
-            homes = manager.homes
-            primaryHome = manager.primaryHome
+            refreshHomes()
         }
     }
 
@@ -70,6 +89,7 @@ extension HomeStore: HMHomeManagerDelegate {
     ) {
         Task { @MainActor in
             isAuthorized = status.contains(.authorized)
+            if hasLoaded { refreshHomes() }
         }
     }
 
@@ -78,7 +98,7 @@ extension HomeStore: HMHomeManagerDelegate {
         didAdd home: HMHome
     ) {
         Task { @MainActor in
-            homes = manager.homes
+            refreshHomes()
         }
     }
 
@@ -87,7 +107,7 @@ extension HomeStore: HMHomeManagerDelegate {
         didRemove home: HMHome
     ) {
         Task { @MainActor in
-            homes = manager.homes
+            refreshHomes()
         }
     }
 }
@@ -95,41 +115,92 @@ extension HomeStore: HMHomeManagerDelegate {
 
 ### Accessory List View
 
+Pass the shared `HomeStore` from the parent. Keep the home switcher available even when a home has no accessories. Include accessories that lack a named room.
+
 ```swift
 struct AccessoryListView: View {
-    @State private var homeStore = HomeStore.shared
+    let homeStore: HomeStore
 
     var body: some View {
         NavigationStack {
             Group {
-                if !homeStore.isAuthorized {
+                if !homeStore.hasLoaded {
+                    ProgressView("Loading homes")
+                } else if !homeStore.isAuthorized {
                     ContentUnavailableView(
                         "HomeKit Access Required",
                         systemImage: "house.fill",
                         description: Text("Grant access in Settings to manage your home.")
                     )
-                } else if homeStore.accessories.isEmpty {
+                } else if homeStore.homes.isEmpty {
                     ContentUnavailableView(
-                        "No Accessories",
-                        systemImage: "lightbulb",
-                        description: Text("Add accessories using the Home app.")
+                        "No Homes",
+                        systemImage: "house",
+                        description: Text("Create a home in the Home app to start adding accessories.")
                     )
+                } else if let selectedHome = homeStore.selectedHome {
+                    if selectedHome.accessories.isEmpty {
+                        ContentUnavailableView(
+                            "No Accessories",
+                            systemImage: "lightbulb",
+                            description: Text("Add accessories to \(selectedHome.name) using the Home app.")
+                        )
+                    } else {
+                        accessoryList(for: selectedHome)
+                    }
                 } else {
-                    accessoryList
+                    homePickerList
                 }
             }
-            .navigationTitle(homeStore.primaryHome?.name ?? "Home")
+            .navigationTitle(homeStore.selectedHome?.name ?? "Homes")
+            .toolbar {
+                if homeStore.homes.count > 1, homeStore.selectedHome != nil {
+                    Menu("Switch Home", systemImage: "house") {
+                        homeChoices
+                    }
+                }
+            }
         }
     }
 
-    private var accessoryList: some View {
+    private var homePickerList: some View {
         List {
-            ForEach(homeStore.rooms, id: \.uniqueIdentifier) { room in
-                Section(room.name) {
-                    let roomAccessories = homeStore.accessories.filter {
-                        $0.room?.uniqueIdentifier == room.uniqueIdentifier
+            Section("Select a Home") { homeChoices }
+        }
+    }
+
+    private var homeChoices: some View {
+        ForEach(homeStore.homes, id: \.uniqueIdentifier) { home in
+            Button(home.name) { homeStore.selectHome(home) }
+        }
+    }
+
+    private func accessoryList(for home: HMHome) -> some View {
+        let namedRoomIDs = Set(home.rooms.map(\.uniqueIdentifier))
+        let unassignedAccessories = home.accessories.filter { accessory in
+            guard let room = accessory.room else { return true }
+            return !namedRoomIDs.contains(room.uniqueIdentifier)
+        }
+        let defaultRoomName = home.roomForEntireHome().name
+        let unassignedSectionTitle = defaultRoomName.isEmpty ? "Unassigned" : defaultRoomName
+
+        return List {
+            ForEach(home.rooms, id: \.uniqueIdentifier) { room in
+                let roomAccessories = home.accessories.filter {
+                    $0.room?.uniqueIdentifier == room.uniqueIdentifier
+                }
+                if !roomAccessories.isEmpty {
+                    Section(room.name.isEmpty ? "Unnamed Room" : room.name) {
+                        ForEach(roomAccessories, id: \.uniqueIdentifier) { accessory in
+                            AccessoryRow(accessory: accessory)
+                        }
                     }
-                    ForEach(roomAccessories, id: \.uniqueIdentifier) { accessory in
+                }
+            }
+
+            if !unassignedAccessories.isEmpty {
+                Section(unassignedSectionTitle) {
+                    ForEach(unassignedAccessories, id: \.uniqueIdentifier) { accessory in
                         AccessoryRow(accessory: accessory)
                     }
                 }
@@ -149,7 +220,7 @@ struct AccessoryRow: View {
                     .font(.headline)
                 Text(accessory.isReachable ? "Reachable" : "Not Reachable")
                     .font(.caption)
-                    .foregroundStyle(accessory.isReachable ? .green : .secondary)
+                    .foregroundStyle(accessory.isReachable ? Color.green : Color.secondary)
             }
         }
     }
@@ -158,7 +229,7 @@ struct AccessoryRow: View {
         switch accessory.category.categoryType {
         case HMAccessoryCategoryTypeLightbulb: return "lightbulb.fill"
         case HMAccessoryCategoryTypeThermostat: return "thermometer"
-        case HMAccessoryCategoryTypeLock: return "lock.fill"
+        case HMAccessoryCategoryTypeDoorLock: return "lock.fill"
         case HMAccessoryCategoryTypeSwitch: return "light.switch.2"
         default: return "house.fill"
         }
@@ -172,8 +243,17 @@ struct AccessoryRow: View {
 struct LightControlView: View {
     let accessory: HMAccessory
 
+    private struct LoadedCharacteristics {
+        let accessoryID: UUID
+        let power: HMCharacteristic
+        let brightness: HMCharacteristic?
+    }
+
     @State private var isOn = false
     @State private var brightness: Double = 100
+    @State private var loaded: LoadedCharacteristics?
+    @State private var isApplying = false
+    @State private var errorMessage: String?
 
     private var lightbulbService: HMService? {
         accessory.services.first {
@@ -193,37 +273,104 @@ struct LightControlView: View {
         }
     }
 
+    private var currentLoaded: LoadedCharacteristics? {
+        guard let loaded,
+              loaded.accessoryID == accessory.uniqueIdentifier,
+              loaded.power.uniqueIdentifier == powerCharacteristic?.uniqueIdentifier,
+              loaded.brightness?.uniqueIdentifier == brightnessCharacteristic?.uniqueIdentifier else {
+            return nil
+        }
+        return loaded
+    }
+
+    private var canEdit: Bool {
+        currentLoaded != nil && !isApplying
+    }
+
     var body: some View {
         VStack {
             Toggle("Power", isOn: $isOn)
-                .onChange(of: isOn) { _, newValue in
-                    powerCharacteristic?.writeValue(newValue) { _ in }
-                }
-
-            if isOn {
+            if isOn, currentLoaded?.brightness != nil {
                 Slider(value: $brightness, in: 0...100, step: 1)
-                    .onChange(of: brightness) { _, newValue in
-                        brightnessCharacteristic?.writeValue(
-                            Int(newValue)
-                        ) { _ in }
-                    }
                 Text("Brightness: \(Int(brightness))%")
             }
+            Button("Apply") {
+                applyChanges()
+            }
+            if let errorMessage {
+                Text(errorMessage)
+            }
         }
+        .disabled(!canEdit)
         .padding()
-        .task { await readCurrentState() }
+        .task(id: accessory.uniqueIdentifier) { await readCurrentState() }
+    }
+
+    private func applyChanges() {
+        guard !isApplying, let target = currentLoaded else { return }
+        let targetIsOn = isOn
+        let targetBrightness = Int(brightness)
+
+        isApplying = true
+        errorMessage = nil
+
+        Task {
+            defer { isApplying = false }
+            do {
+                try await target.power.writeValue(targetIsOn)
+                guard !Task.isCancelled else { return }
+                if targetIsOn, let brightnessCharacteristic = target.brightness {
+                    try await brightnessCharacteristic.writeValue(targetBrightness)
+                }
+            } catch {
+                guard !Task.isCancelled, loaded?.accessoryID == target.accessoryID else { return }
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 
     private func readCurrentState() async {
-        powerCharacteristic?.readValue { _ in
-            if let value = powerCharacteristic?.value as? Bool {
-                isOn = value
-            }
+        guard !Task.isCancelled else { return }
+        let targetBrightness = brightnessCharacteristic
+        loaded = nil
+        isOn = false
+        brightness = 100
+        errorMessage = nil
+
+        guard let targetPower = powerCharacteristic else {
+            errorMessage = "Power control is unavailable."
+            return
         }
-        brightnessCharacteristic?.readValue { _ in
-            if let value = brightnessCharacteristic?.value as? Int {
-                brightness = Double(value)
+
+        do {
+            try await targetPower.readValue()
+            guard !Task.isCancelled else { return }
+            guard let powerState = targetPower.value as? Bool else {
+                errorMessage = "Invalid power state value."
+                return
             }
+
+            var loadedBrightness: Double = 100
+            if let targetBrightness {
+                try await targetBrightness.readValue()
+                guard !Task.isCancelled else { return }
+                guard let brightnessValue = targetBrightness.value as? Int else {
+                    errorMessage = "Invalid brightness value."
+                    return
+                }
+                loadedBrightness = Double(min(max(brightnessValue, 0), 100))
+            }
+
+            isOn = powerState
+            brightness = loadedBrightness
+            loaded = LoadedCharacteristics(
+                accessoryID: accessory.uniqueIdentifier,
+                power: targetPower,
+                brightness: targetBrightness
+            )
+        } catch {
+            guard !Task.isCancelled else { return }
+            errorMessage = error.localizedDescription
         }
     }
 }
@@ -442,17 +589,15 @@ final class MyMatterHandler: MatterAddDeviceExtensionRequestHandler {
 4. Pair them with your app running in Simulator or on device
 
 ```swift
-// Enable verbose logging during development
 #if DEBUG
 import os
 let homeKitLog = Logger(subsystem: "com.example.app", category: "HomeKit")
 
-func logAccessories() {
-    guard let home = homeManager.primaryHome else { return }
+func logAccessories(in home: HMHome) {
     for accessory in home.accessories {
         homeKitLog.debug("Accessory: \(accessory.name), reachable: \(accessory.isReachable)")
         for service in accessory.services {
-            homeKitLog.debug("  Service: \(service.localizedDescription ?? service.serviceType)")
+            homeKitLog.debug("  Service: \(service.localizedDescription)")
         }
     }
 }

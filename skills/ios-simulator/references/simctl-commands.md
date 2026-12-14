@@ -38,16 +38,16 @@ Common `xcrun simctl` subcommands with syntax, flags, and examples. For workflow
 xcrun simctl list devicetypes
 
 # Example output line:
-# iPhone 16 Pro (com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro)
+# iPhone 18 Pro (com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro)
 
 # List all runtimes
 xcrun simctl list runtimes
 
 # Example output line:
-# iOS 18.4 - com.apple.CoreSimulator.SimRuntime.iOS-18-4
+# iOS 27.2 - com.apple.CoreSimulator.SimRuntime.iOS-27-2
 ```
 
-Use the identifier strings (e.g., `com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro`) in `create` and `upgrade` commands.
+Use the identifier strings (e.g., `com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro`) in `create` and `upgrade` commands.
 
 ## App Lifecycle Commands
 
@@ -207,10 +207,10 @@ xcrun simctl list -j devices booted | \
 ### Find a Device by Name and Runtime
 
 ```bash
-RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-18-4"
+RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
 xcrun simctl list -j devices available | \
     jq -r --arg rt "$RUNTIME" \
-    '.devices[$rt][] | select(.name == "iPhone 16 Pro") | .udid'
+    '.devices[$rt][] | select(.name == "iPhone 18 Pro") | .udid'
 ```
 
 ### List All Available Runtimes
@@ -286,22 +286,12 @@ xcrun simctl status_bar booted override \
 The device shows state "Booting" and `simctl boot` returns "Unable to boot device in current state: Booting."
 
 ```bash
-# Step 1: force shutdown
-xcrun simctl shutdown <UDID>
-
-# Step 2: erase the device
-xcrun simctl erase <UDID>
-
-# Step 3: boot again
-xcrun simctl boot <UDID>
+xcrun simctl shutdown "$UDID"
+xcrun simctl bootstatus "$UDID" -b
 ```
 
-If erasing does not resolve it, delete and recreate the device. As a last resort, clear the CoreSimulator caches:
-
-```bash
-xcrun simctl shutdown all
-rm -rf ~/Library/Developer/CoreSimulator/Caches
-```
+If the failure recurs, compare a new device on the same runtime. Erase only
+a disposable device or one whose owner has approved loss of local data.
 
 ### Runtime Not Installed
 
@@ -314,25 +304,16 @@ xcrun simctl list runtimes
 # Download a runtime via xcodebuild
 xcodebuild -downloadPlatform iOS
 
-# Or download via Xcode > Settings > Platforms
+# Or download via Xcode > Settings > Components
 ```
 
 Runtime downloads can be large (5+ GB). In CI, pre-install runtimes in the base image.
 
-### CoreSimulator Cache Corruption
+### CoreSimulator Service Problems
 
-Symptoms: devices fail to boot, `simctl list` shows stale data, or "Unable to determine simulator device status."
-
-```bash
-# Nuclear option — reset everything
-xcrun simctl shutdown all
-xcrun simctl erase all
-rm -rf ~/Library/Developer/CoreSimulator/Caches
-# Restart CoreSimulatorService
-launchctl kickstart -k gui/$(id -u)/com.apple.CoreSimulator.CoreSimulatorService 2>/dev/null || true
-```
-
-After clearing caches, you may need to re-create custom devices. Default devices are recreated automatically by Xcode.
+If device listings are stale or multiple devices cannot boot, verify the active
+Xcode with `xcode-select --print-path`. Collect `xcrun simctl diagnose` output
+for support. Inspect diagnostics for sensitive data before sharing them.
 
 ### "Unable to boot device in current state: Shutdown"
 

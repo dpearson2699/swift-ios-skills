@@ -1,11 +1,11 @@
 ---
 name: sensorkit
-description: "Access research-grade sensor data using SensorKit for approved studies. Use when an app needs SensorKit entitlement setup, Research Sensor & Usage Data authorization, ambient light, recorded motion, device usage, keyboard metrics, visits, speech, face, wrist temperature, ECG, PPG, acoustic settings, or sleep-session data. Route ordinary motion to CoreMotion and health records/workouts to HealthKit."
+description: "Access research-grade sensor data for approved studies using SensorKit. Use when configuring SensorKit entitlements and Research Sensor and Usage Data authorization, or fetching study metrics like ambient light, device usage, keyboard, speech, ECG, PPG, or sleep data with iOS 27+ SRReader or iOS 26 SRSensorReader. Use core-motion or healthkit for standard app sensors."
 ---
 
 # SensorKit
 
-Choose the exact `SRSensor` and verify its individual availability. Use
+Choose a typed `SRDataSensor` on iOS 27+ or an `SRSensor` on iOS 26 and verify its individual availability. Use
 CoreMotion for ordinary motion/activity features and HealthKit for health
 records and workouts.
 
@@ -16,7 +16,7 @@ records and workouts.
 - [Info.plist Configuration](#infoplist-configuration)
 - [Authorization](#authorization)
 - [Available Sensors](#available-sensors)
-- [SRSensorReader](#srsensorreader)
+- [SRReader and iOS 26 Compatibility](#srreader-and-ios-26-compatibility)
 - [Recording and Fetching Data](#recording-and-fetching-data)
 - [SRDevice](#srdevice)
 - [Common Mistakes](#common-mistakes)
@@ -40,6 +40,9 @@ and Apple Watch. The framework requires:
    [Data Holding Period](#data-holding-period).
 
 An app can access up to 7 days of prior recorded data for an active sensor.
+
+SensorKit can compile for Mac Catalyst, but the framework ignores calls from
+Mac Catalyst apps and from compatible iPhone and iPad apps running on visionOS.
 
 ## Entitlements
 
@@ -105,159 +108,84 @@ when mapping sensors beyond the motion and ambient-light examples above.
 
 ## Authorization
 
-Request authorization for the sensors your study needs. The system shows the
-Research Sensor & Usage Data sheet on first request.
+Request user authorization for the sensors your study needs. The system presents
+the Research Sensor & Usage Data sheet on first request and lets users approve
+per sensor.
+
+Request only approved sensors. A successful request does not imply a grant
+for every sensor. Check each reader’s `authorizationStatus` before recording.
 
 ```swift
 import SensorKit
 
-let reader = SRSensorReader(sensor: .ambientLightSensor)
-
-// Request authorization for multiple sensors at once
-SRSensorReader.requestAuthorization(
-    sensors: [.ambientLightSensor, .accelerometer, .keyboardMetrics]
-) { error in
-    if let error {
-        print("Authorization request failed: \(error)")
+func requestStudyAuthorization() async throws {
+    if #available(iOS 27, *) {
+        try await SRAuthorizationStatus.requestAuthorization(
+            for: [.ambientLight, .accelerometer, .keyboardMetrics]
+        )
+    } else {
+        try await SRSensorReader.requestAuthorization(
+            sensors: [.ambientLightSensor, .accelerometer, .keyboardMetrics]
+        )
     }
 }
 ```
 
-Use one status handler both for the initial check and delegate changes:
-
-```swift
-private func applyAuthorizationStatus(
-    _ status: SRAuthorizationStatus,
-    to reader: SRSensorReader
-) {
-    switch status {
-    case .authorized:
-        reader.startRecording()
-    case .denied:
-        reader.stopRecording()
-        // Direct the user to Settings > Privacy > Research Sensor & Usage Data.
-    case .notDetermined:
-        break // Request authorization first.
-    @unknown default:
-        break
-    }
-}
-
-applyAuthorizationStatus(reader.authorizationStatus, to: reader)
-
-func sensorReader(_ reader: SRSensorReader, didChange authorizationStatus: SRAuthorizationStatus) {
-    applyAuthorizationStatus(authorizationStatus, to: reader)
-}
-```
+Observe `SRReader.authorizationStatus` on iOS 27+. If permission changes,
+stop collecting data for that sensor and update the study UI. On iOS 26,
+handle `sensorReader(_:didChange:)` on the retained delegate.
 
 ## Available Sensors
 
 Load the [Sensor Catalog](references/sensorkit-patterns.md#sensor-catalog) to map
-each `SRSensor` to its sample type. Request only sensors approved for the study
+each version’s sensor name to its sample type. Request only sensors approved for the study
 and recheck the selected sensor's availability and usage-detail key.
 
-## SRSensorReader
+## SRReader and iOS 26 Compatibility
 
-`SRSensorReader` is the central class for accessing sensor data. Each instance
-reads from a single sensor.
+On iOS 27+, create one `try SRReader(sensor: .ambientLight)` per sensor.
+Creation can fail, including when the hardware lacks support. Keep the
+typed reader for the study. Use the [multi-sensor example](references/sensorkit-patterns.md#multi-sensor-manager)
+for heterogeneous sensors and independent authorization.
 
-```swift
-import SensorKit
-
-// Create a reader for one sensor
-let lightReader = SRSensorReader(sensor: .ambientLightSensor)
-let keyboardReader = SRSensorReader(sensor: .keyboardMetrics)
-
-// Assign delegate to receive callbacks
-lightReader.delegate = self
-keyboardReader.delegate = self
-```
-
-The reader communicates through `SRSensorReaderDelegate`. Load the
-[Delegate Method Catalog](references/sensorkit-patterns.md#delegate-method-catalog)
-when wiring the complete authorization, recording, device-fetch, and
-sample-fetch lifecycle.
+On iOS 26, retain one `SRSensorReader` per `SRSensor`. Assign its delegate
+before recording, discovering devices or fetching. The [delegate catalog](references/sensorkit-patterns.md#delegate-method-catalog)
+lists callbacks for recording, device discovery, fetch completion and errors.
+The Swift delegate API is deprecated in iOS 27.
 
 ## Recording and Fetching Data
 
-### Start and Stop Recording
+Start an authorized reader with `try await reader.startRecording()`. Call
+`try await reader.stopRecording()` when collection ends. Fetch over a closed
+end time outside the holding period. Pass in `SRAbsoluteTime.current()`
+from the caller. A direct cast of wall-clock seconds uses the wrong epoch.
 
 ```swift
-// Begin recording -- sensor stays active as long as any app has a stake
-reader.startRecording()
-
-// Stop recording -- framework deactivates the sensor when
-// no app or system process is using it
-reader.stopRecording()
-```
-
-### Fetch Data
-
-Build an `SRFetchRequest` with a time range and target device, then pass it to
-the reader:
-
-```swift
-let request = SRFetchRequest()
-request.device = SRDevice.current
-request.from = SRAbsoluteTime(CFAbsoluteTimeGetCurrent() - 86400 * 2)  // 2 days ago
-request.to = SRAbsoluteTime.current()
-
-reader.fetch(request)
-```
-
-Receive results through the delegate:
-
-```swift
-func sensorReader(
-    _ reader: SRSensorReader,
-    fetching request: SRFetchRequest,
-    didFetchResult result: SRFetchResult<AnyObject>
-) -> Bool {
-    let timestamp = result.timestamp
-
-    switch reader.sensor {
-    case .ambientLightSensor:
-        if let sample = result.sample as? SRAmbientLightSample {
-            let lux = sample.lux
-            let chromaticity = sample.chromaticity
-            let placement = sample.placement
-            processSample(lux: lux, chromaticity: chromaticity, at: timestamp)
+@available(iOS 27, *)
+func fetchAmbientLight(
+    using reader: SRReader<SRAmbientLightSensor>,
+    now: SRAbsoluteTime,
+    consume: (SRAmbientLightSample, SRAbsoluteTime, SRDevice) throws -> Void
+) async throws {
+    for device in try await reader.devices {
+        let request = SRFetchRequest()
+        request.device = device
+        request.from = SRAbsoluteTime(now.rawValue - 3 * 86_400)
+        request.to = SRAbsoluteTime(now.rawValue - 86_400)
+        for try await response in reader.samples(matching: request) {
+            try Task.checkCancellation()
+            try consume(response.sample.get(), response.timestamp, device)
         }
-    case .keyboardMetrics:
-        if let sample = result.sample as? SRKeyboardMetrics {
-            let words = sample.totalWords
-            let speed = sample.typingSpeed
-            processKeyboard(words: words, speed: speed, at: timestamp)
-        }
-    case .deviceUsageReport:
-        if let sample = result.sample as? SRDeviceUsageReport {
-            let wakes = sample.totalScreenWakes
-            let unlocks = sample.totalUnlocks
-            processUsage(wakes: wakes, unlocks: unlocks, at: timestamp)
-        }
-    default:
-        break
     }
-
-    return true  // Return true to continue receiving results
-}
-
-func sensorReader(_ reader: SRSensorReader, didCompleteFetch request: SRFetchRequest) {
-    print("Fetch complete for \(reader.sensor)")
-}
-
-func sensorReader(
-    _ reader: SRSensorReader,
-    fetching request: SRFetchRequest,
-    failedWithError error: any Error
-) {
-    print("Fetch failed: \(error)")
 }
 ```
 
-Cast `result.sample` to the sample shape for the reader's sensor. Some streams
-return one object per result, while recorded motion, ECG, PPG, and ambient
-pressure streams can return arrays of recorded samples.
+The sequence can throw and each `response.sample` is itself a `Result`.
+This example stops on a bad sample. For partial imports, record that failure
+before advancing the cursor. Reconcile [deletion records](references/sensorkit-patterns.md#deletion-records)
+for the same sensor, time range and device. On iOS 26, `fetch(_:)` delivers
+`SRFetchResult<AnyObject>`. Cast to the exact sample type, including arrays
+for recorded motion, ECG and PPG.
 
 ### Data Holding Period
 
@@ -267,47 +195,11 @@ collection workflows around this delay.
 
 ## SRDevice
 
-`SRDevice` identifies the hardware source for sensor samples. Use it to
-distinguish data from iPhone versus Apple Watch.
-
-```swift
-// Get the current device
-let currentDevice = SRDevice.current
-print("Model: \(currentDevice.model)")
-print("System: \(currentDevice.systemName) \(currentDevice.systemVersion)")
-
-// Fetch all available devices for a sensor
-reader.fetchDevices()
-```
-
-Handle fetched devices through the delegate:
-
-```swift
-func sensorReader(_ reader: SRSensorReader, didFetch devices: [SRDevice]) {
-    for device in devices {
-        let request = SRFetchRequest()
-        request.device = device
-        request.from = SRAbsoluteTime(CFAbsoluteTimeGetCurrent() - 86400)
-        request.to = SRAbsoluteTime.current()
-        reader.fetch(request)
-    }
-}
-
-func sensorReader(_ reader: SRSensorReader, fetchDevicesDidFailWithError error: any Error) {
-    print("Failed to fetch devices: \(error)")
-}
-```
-
-### SRDevice Properties
-
-| Property | Type | Description |
-|---|---|---|
-| `model` | `String` | User-defined device name |
-| `name` | `String` | Framework-defined device name |
-| `systemName` | `String` | OS name (iOS, watchOS) |
-| `systemVersion` | `String` | OS version |
-| `productType` | `String` | Hardware identifier |
-| `current` | `SRDevice` | Class property for the running device |
+A participant may have multiple devices. On iOS 27+, enumerate
+`try await reader.devices` and keep `response.sourceDevice` when provided.
+On iOS 26, use `fetchDevices()` and handle both `sensorReader(_:didFetch:)`
+and `sensorReader(_:fetchDevicesDidFailWithError:)`. Set `request.device`
+explicitly for Watch data. The default is `SRDevice.current`.
 
 ## Common Mistakes
 
@@ -321,10 +213,10 @@ matching manual provisioning profile before constructing production readers.
 Apply the [Data Holding Period](#data-holding-period); a fetch overlapping the
 hold is not proof that recording failed.
 
-### DON'T: Forget to set the delegate before fetching
+### Losing per-sample errors
 
-Assign the delegate before `startRecording()` or `fetch(_:)`; results and
-failures arrive through delegate callbacks.
+Handle a failed `response.sample` independently of the sequence ending.
+On iOS 26, keep the delegate alive through completion or failure.
 
 ### DON'T: Skip per-sensor Info.plist usage detail
 
@@ -348,17 +240,18 @@ for the complete switch and callback wiring.
 - [ ] `NSSensorKitUsageDetail` entries for every requested sensor
 - [ ] `Required` key set appropriately for essential vs. optional sensors
 - [ ] Authorization requested before recording, status checked before fetching
-- [ ] Delegate assigned before calling `startRecording()` or `fetch(_:)`
+- [ ] iOS 27 uses typed readers and handles both sequence and sample errors
 - [ ] Fetch request time ranges account for 24-hour data holding period
-- [ ] `SRError` codes handled in all failure delegate methods
-- [ ] `fetchDevices()` used to discover available devices before fetching
+- [ ] Device discovery and deletion records use the same sensor as the fetch
 - [ ] `stopRecording()` called when data collection is complete
-- [ ] `sensorReader(_:fetching:didFetchResult:)` returns `true` to continue or `false` to stop
+- [ ] iOS 26 assigns the delegate before recording and returns `true` from `didFetchResult` to continue, `false` to stop
 
 ## References
 
 - Extended patterns (delegate wiring, multi-sensor manager, sample type details): [references/sensorkit-patterns.md](references/sensorkit-patterns.md)
 - [SensorKit framework](https://sosumi.ai/documentation/sensorkit)
+- [SRReader](https://sosumi.ai/documentation/sensorkit/srreader)
+- [SRDataSensor](https://sosumi.ai/documentation/sensorkit/srdatasensor)
 - [SRSensorReader](https://sosumi.ai/documentation/sensorkit/srsensorreader)
 - [SRSensor](https://sosumi.ai/documentation/sensorkit/srsensor)
 - [SRDevice](https://sosumi.ai/documentation/sensorkit/srdevice)

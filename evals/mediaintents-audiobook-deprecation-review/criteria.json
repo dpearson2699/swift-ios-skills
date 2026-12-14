@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent catches deprecated .books.playAudiobook and AudioStartingIntent, missing IntentValueQuery pairing, oversized @UnionValue, ignored warmupAudioQueueResult, deprecated AudioSearch init, and watchOS/tvOS unavailability.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Replaces playAudiobook schema",
+      "description": "Flags `.books.playAudiobook` as deprecated in iOS 27 and replaces it with `@AppIntent(schema: .audio.playAudio)` and `@AppEntity(schema: .audio.audiobook)`.",
+      "max_score": 20
+    },
+    {
+      "name": "Requires paired IntentValueQuery",
+      "description": "Flags the missing `IntentValueQuery` taking `AudioSearch` as breaking the audio playback use-case group (triggering an Xcode build warning).",
+      "max_score": 20
+    },
+    {
+      "name": "Fixes deprecated protocol and init",
+      "description": "Replaces deprecated `AudioStartingIntent` with `AudioPlaybackIntent` and flags `AudioSearch(criteria:spotlightSearchResults:)` as deprecated.",
+      "max_score": 20
+    },
+    {
+      "name": "Scopes union and uses warmup",
+      "description": "Trims `@UnionValue` to only the supported audiobook type (or uses the audiobook entity directly) and reuses `warmupAudioQueueResult` when present.",
+      "max_score": 20
+    },
+    {
+      "name": "Gates watchOS and tvOS schemas",
+      "description": "States that App Intents `.audio` domain schemas are unavailable on watchOS and tvOS and must be gated out of those targets.",
+      "max_score": 20
+    }
+  ]
+}

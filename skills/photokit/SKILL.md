@@ -1,11 +1,16 @@
 ---
 name: photokit
-description: "Implement, review, or improve photo picking, camera capture, and media handling in iOS apps using PhotoKit and AVFoundation. Use when working with PhotosPicker, PHPickerViewController, camera capture sessions (AVCaptureSession), photo library access, image loading and display, video recording, or media permissions. Also use when selecting photos from the library, taking pictures, recording video, processing images, or handling photo/camera privacy permissions in Swift apps."
+description: "Implement photo picking, camera capture, image loading, and media permissions with PhotoKit and AVFoundation. Use when integrating PhotosPicker, PHPickerViewController, PHPhotoLibrary access, AVCaptureSession photo or video capture, or cached image loading. Use mediaintelligence for iOS 27+ video highlights or person clustering and screencapturekit for screen recording."
 ---
 
 # PhotoKit
 
-Modern patterns for photo picking, camera capture, image loading, and media permissions targeting iOS 26+ with Swift 6.3. Patterns are backward-compatible to iOS 16 unless noted. See [references/photokit-patterns.md](references/photokit-patterns.md) for complete picker recipes and [references/camera-capture.md](references/camera-capture.md) for AVCaptureSession patterns.
+Use [picker recipes](references/photokit-patterns.md) for selection and access, [camera capture](references/camera-capture.md) for `AVCaptureSession`, and [AV playback](references/av-playback.md) for streaming and audio interruptions.
+
+For iOS 27+ highlights or face grouping, copy a picker’s temporary file to an
+app-owned URL before handing it to `mediaintelligence`. Use `screencapturekit`
+for recording the display and migrating ReplayKit. Request Photos add-only
+access if the user saves a recording to their library.
 
 ## Contents
 
@@ -247,82 +252,13 @@ Omitting a required key causes a runtime crash when the permission dialog would 
 
 ## Camera Capture Basics
 
-Own each capture session in a dedicated controller and serialize configuration, `startRunning()`, and `stopRunning()` on the same non-main executor. Never mix main-actor configuration with detached start/stop tasks: `beginConfiguration()`/`commitConfiguration()` and session state changes must not race. The representable view only displays the preview.
+Use [Camera Capture](references/camera-capture.md) for photo, video and barcode examples, preview assembly, focus and rotation. Keep each `AVCaptureSession` under one controller on a dedicated serial executor off the main actor. [Starting a session](https://sosumi.ai/documentation/avfoundation/avcapturesession/startrunning()) blocks until it starts or fails.
 
-### Minimal Camera Manager
-
-Load [Camera Capture](references/camera-capture.md) for the serialized-controller pattern, photo/video delegates, focus, torch, orientation, and scanning. The critical lifecycle is:
-
-1. Request access outside the session configuration transaction.
-2. On the capture executor, call `beginConfiguration()` and immediately install `defer { commitConfiguration() }` so every early exit balances the transaction.
-3. Add inputs and outputs only after `canAddInput`/`canAddOutput` checks.
-4. Start or stop on that same executor, then publish UI state on the main actor only after the synchronous call returns.
-5. On failure, stop, restore a fresh session fixture, fix the configuration, and rerun authorization, background/foreground, interruption, and capture checks.
-
-### Camera Preview in SwiftUI
-
-Wrap `AVCaptureVideoPreviewLayer` in a `UIViewRepresentable`. Override `layerClass` for automatic resizing:
-
-```swift
-import SwiftUI
-import AVFoundation
-
-struct CameraPreview: UIViewRepresentable {
-    let session: AVCaptureSession
-
-    func makeUIView(context: Context) -> PreviewView {
-        let view = PreviewView()
-        view.previewLayer.session = session
-        view.previewLayer.videoGravity = .resizeAspectFill
-        return view
-    }
-
-    func updateUIView(_ uiView: PreviewView, context: Context) {
-        if uiView.previewLayer.session !== session {
-            uiView.previewLayer.session = session
-        }
-    }
-}
-
-final class PreviewView: UIView {
-    override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
-    var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
-}
-```
-
-### Using the Camera in a View
-
-```swift
-struct CameraScreen: View {
-    @State private var cameraManager = CameraManager()
-
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            CameraPreview(session: cameraManager.session)
-                .ignoresSafeArea()
-
-            Button {
-                // Capture photo -- see references/camera-capture.md
-            } label: {
-                Circle()
-                    .fill(.white)
-                    .frame(width: 72, height: 72)
-                    .overlay(Circle().stroke(.gray, lineWidth: 3))
-            }
-            .padding(.bottom)
-        }
-        .task {
-            await cameraManager.configure()
-            cameraManager.start()
-        }
-        .onDisappear {
-            cameraManager.stop()
-        }
-    }
-}
-```
-
-Always call `stop()` in `onDisappear`. A running capture session holds the camera exclusively and drains battery.
+1. Attach a preview once during setup. Keep `UIViewRepresentable` limited to displaying the preview. The controller owns all subsequent session changes.
+2. Request access to each required media type before configuration. Check cancellation after every permission prompt and before starting.
+3. Pair `session.beginConfiguration()` immediately with `defer { session.commitConfiguration() }`. Check `canAddInput` and `canAddOutput` before adding either. Finish configuration before calling `startRunning()` or `stopRunning()` on the same executor.
+4. Tie the running session to the feature’s lifetime. In SwiftUI, keep the view’s `.task` alive while consuming results. Stop on the capture executor when the task ends, including on cancellation and errors. Publish readiness and results on `@MainActor` only for the current session.
+5. Run on a device. Test dismissal during authorization, denial, repeated presentation, capture interruption and camera switching. Rebuild a failed session before retrying.
 
 ## Image Loading and Display
 
@@ -348,7 +284,9 @@ AsyncImage(url: imageURL) { phase in
 .clipShape(.rect(cornerRadius: 12))
 ```
 
-`AsyncImage` does not cache images across view redraws. For production apps with many images, use a dedicated image loading library or `URLCache`-based caching.
+On iOS 27+, `AsyncImage` follows HTTP cache policy. For request headers, custom
+sessions, decoded thumbnails, prefetching or explicit caching on iOS 26, see
+[image loading and caching](references/image-loading-caching.md).
 
 ### Downsampling Large Images
 
@@ -410,18 +348,11 @@ Use `.original` for photos and artwork. Use `.template` for icons that should ad
 **DON'T:** Block the main thread loading `PhotosPickerItem` data.
 **DO:** Use `async loadTransferable(type:)` in a `Task`.
 
-**DON'T:** Forget to stop `AVCaptureSession` when the view disappears.
-**DO:** Call `session.stopRunning()` in `onDisappear` or `dismantleUIView`.
+**Camera session lifetime**
 
-**DON'T:** Assume camera access is granted without checking.
-**DO:** Check `AVCaptureDevice.authorizationStatus(for: .video)` and handle `.denied`/`.restricted`.
-
-**DON'T:** Call `session.startRunning()` on the main thread.
-**DO:** Run it on the same dedicated serial executor that owns configuration and stop operations.
-*Why:* `startRunning()` is a synchronous blocking call that can take hundreds of milliseconds while the hardware initializes.
-
-**DON'T:** Create `AVCaptureSession` inside a `UIViewRepresentable`.
-**DO:** Own the session in a separate `@Observable` model.
+- Cancel capture work when the view disappears. The controller stops the session as it unwinds. Starting and stopping in unrelated tasks can leave the camera active after dismissal.
+- Check `AVCaptureDevice.authorizationStatus(for: .video)` and handle `.denied` and `.restricted`. A system prompt can outlive the view that requested it.
+- Keep camera configuration and session control off the main actor. Never drive the session from `updateUIView` or `dismantleUIView`.
 
 ## Review Checklist
 
@@ -429,9 +360,9 @@ Use `.original` for photos and artwork. Use `.template` for icons that should ad
 - [ ] Privacy descriptions in Info.plist for camera/photo library
 - [ ] Loading states handled for async image/video loading
 - [ ] Large images downsampled with `CGImageSource` before display
-- [ ] Camera session started on background thread; stopped in `onDisappear`
+- [ ] One serial executor configures, starts and stops the session, including on cancellation
 - [ ] Permission denial handled with Settings deep link
-- [ ] `AVCaptureSession` owned by model, not created inside `UIViewRepresentable`
+- [ ] Preview displays the session without configuring it or controlling its lifetime
 - [ ] Media asset types and picker results are `Sendable` across concurrency boundaries
 
 ## References

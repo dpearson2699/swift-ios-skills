@@ -15,8 +15,7 @@ profiling decisions. Defer Swift prediction/runtime wiring to the sibling
 - [Joint Compression (Stacking Techniques)](#joint-compression-stacking-techniques)
 - [Per-Op Configuration](#per-op-configuration)
 - [Quantization-Aware Training (QAT)](#quantization-aware-training-qat)
-- [Swift Integration](#swift-integration)
-- [MLTensor (iOS 18+)](#mltensor-ios-18)
+- [Swift Integration Handoff](#swift-integration-handoff)
 - [Neural Engine Best Practices](#neural-engine-best-practices)
 - [Model Loading Optimization](#model-loading-optimization)
 - [Profiling](#profiling)
@@ -198,104 +197,9 @@ for inputs, labels in data:
 model = quantizer.finalize(inplace=True)
 ```
 
-## Swift Integration
+## Swift Integration Handoff
 
-### Loading Models
-
-```swift
-// From Xcode-compiled model (auto-generated class)
-let model = try MyImageClassifier(configuration: MLModelConfiguration())
-
-// From URL at runtime
-let config = MLModelConfiguration()
-config.computeUnits = .all
-let model = try MLModel(contentsOf: modelURL, configuration: config)
-
-// From pre-compiled model (.mlmodelc) for faster loading
-let compiledURL = try MLModel.compileModel(at: sourceModelURL)
-let model = try MLModel(contentsOf: compiledURL)
-```
-
-### MLModelConfiguration
-
-```swift
-let config = MLModelConfiguration()
-config.computeUnits = .all
-config.allowLowPrecisionAccumulationOnGPU = true
-// config.functionName = "adapter_1"  // For multifunction models (iOS 18+)
-```
-
-### Synchronous Prediction
-
-```swift
-let input = MyModelInput(image: pixelBuffer)
-let output = try model.prediction(input: input)
-let label = output.classLabel
-```
-
-### Async Prediction (iOS 17+)
-
-```swift
-let output = try await model.prediction(input: input)
-```
-
-Thread-safe, supports Task cancellation, integrates with Swift concurrency.
-~60% faster than synchronous for batch workloads.
-
-### Batch Prediction
-
-```swift
-let batchInputs: [MyModelInput] = images.map { MyModelInput(image: $0) }
-let batchOutputs = try model.predictions(inputs: batchInputs)
-```
-
-### MLFeatureProvider
-
-```swift
-let features = try MLDictionaryFeatureProvider(dictionary: [
-    "input": MLFeatureValue(pixelBuffer: pixelBuffer),
-    "threshold": MLFeatureValue(double: 0.5),
-])
-let output = try model.prediction(from: features)
-```
-
-### Vision Framework Integration
-
-```swift
-import Vision
-import CoreML
-
-let vnModel = try VNCoreMLModel(for: MyDetector().model)
-let request = VNCoreMLRequest(model: vnModel) { request, error in
-    guard let results = request.results as? [VNClassificationObservation] else { return }
-    let topResult = results.first
-    print("\(topResult?.identifier ?? ""): \(topResult?.confidence ?? 0)")
-}
-let handler = VNImageRequestHandler(cgImage: image)
-try handler.perform([request])
-```
-
-### Natural Language Integration
-
-```swift
-import NaturalLanguage
-
-let nlModel = try NLModel(mlModel: SentimentClassifier().model)
-let sentiment = nlModel.predictedLabel(for: "Great product!")
-```
-
-## MLTensor (iOS 18+)
-
-Swift type for multidimensional array operations:
-
-```swift
-import CoreML
-
-let tensor = MLTensor([1.0, 2.0, 3.0, 4.0])
-let reshaped = tensor.reshaped(to: [2, 2])
-let result = tensor.softmax()
-let matmulResult = tensorA.matmul(tensorB)
-```
+Give the app team the final model version, feature names, shapes, input preprocessing, output tolerances and validated fixtures. Use the `coreml` skill for Swift loading, prediction, `MLTensor`, `NLModel` and Vision integration. Compare single inputs, streams and known batches with the app’s actual workload. [WWDC23 session 10049](https://sosumi.ai/videos/play/wwdc2023/10049) shows how hardware, model operations and competing load affect throughput.
 
 ## Neural Engine Best Practices
 
@@ -307,11 +211,9 @@ let matmulResult = tensorA.matmul(tensorB)
 
 ## Model Loading Optimization
 
-1. Pre-compile models -- use `.mlmodelc` for instant loading after first
-   compilation
-2. Cache compiled models to a fixed location after `MLModel.compileModel(at:)`
-3. Use `bisect_model()` for very large models that are slow to load
-4. Use `MLComputePlan` (iOS 17.4+) for programmatic profiling
+1. Bundle a compiled `.mlmodelc` or persist a downloaded model’s compiled output at a stable, versioned location.
+2. Measure uncached and cached loads separately. First use may still specialize the model for a device. Expect Core ML to rebuild the cache after model or system changes.
+3. Use `MLComputePlan` (iOS 17.4+) for estimated cost and preferred device placement. Use Instruments for actual load and prediction times.
 
 ## Profiling
 
@@ -333,15 +235,7 @@ model = ct.models.MLModel("model.mlpackage",
 
 ## Common Optimization Mistakes
 
-1. **Applying quantization without checking accuracy.** Always validate after
-   compression. Use MLModelComparator to compare outputs.
-2. **Ignoring weight_threshold.** Small tensors (< 512 elements) should not be
-   quantized -- overhead outweighs the benefit.
-3. **Using synchronous predictions in async contexts.** Use async prediction
-   (iOS 17+) in Swift concurrency code.
-4. **Not pre-compiling models.** First load triggers device-specific
-   compilation, which can be slow.
-5. **Ignoring compute_units configuration.** Default `.all` is correct for
-   production. `.cpuOnly` is for debugging only.
-6. **Not testing on physical devices.** Simulator does not support Metal GPU or
-   Neural Engine.
+1. **Skipping validation after compression.** Compare outputs with the original model using fixed fixtures and task-specific tolerances.
+2. **Compressing small tensors indiscriminately.** Test `weight_threshold` against model size and dequantization cost.
+3. **Assuming a compute configuration wins everywhere.** Start with `.all`. Measure alternatives such as `.cpuOnly` when background constraints or competing GPU work affect execution.
+4. **Profiling only in Simulator.** [Simulator translates Metal calls to the host Mac GPU](https://sosumi.ai/documentation/metal/developing-metal-apps-that-run-in-simulator). Measure latency, memory and Neural Engine placement on physical target devices.

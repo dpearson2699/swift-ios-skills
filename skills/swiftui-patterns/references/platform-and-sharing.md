@@ -1,7 +1,7 @@
 # Platform And Sharing
 
 ## Contents
-- [Transferable, Drag & Drop, and ShareLink](#transferable-drag-drop-and-sharelink)
+- [Transferable, Drag & Drop, and ShareLink](#transferable-drag--drop-and-sharelink)
 - [Media Patterns](#media-patterns)
 - [Top Bar Overlays](#top-bar-overlays)
 - [Title Menus](#title-menus)
@@ -194,7 +194,7 @@ let data = try await note.exported(as: .note)
 UIPasteboard.general.setData(data, forPasteboardType: UTType.note.identifier)
 ```
 
-On macOS 13+, prefer SwiftUI's `.copyable`, `.cuttable`, and command-based `.pasteDestination(for:action:validator:)` modifiers over direct pasteboard usage when you are wiring Edit menu commands and keyboard shortcuts. Current Apple docs list those command modifiers as iOS/iPadOS/Mac Catalyst 27 beta, not iOS 26 defaults. On iOS 26 targets, use `UIPasteboard` directly for custom clipboard commands, or use SwiftUI drag/drop and `ShareLink` for Transferable-driven sharing flows.
+On macOS 13+ and iOS/iPadOS/Mac Catalyst 27.0+, prefer SwiftUI's `.copyable`, `.cuttable`, and command-based `.pasteDestination(for:action:validator:)` modifiers over direct pasteboard usage when wiring Edit menu commands and keyboard shortcuts. They are not iOS 16 or iOS 26 defaults, so on iOS 26 targets use `UIPasteboard` directly for custom clipboard commands or use SwiftUI drag/drop and `ShareLink` for Transferable-driven sharing flows.
 
 > **Docs:** [copyable(_:)](https://sosumi.ai/documentation/swiftui/view/copyable(_:)) · [cuttable(for:action:)](https://sosumi.ai/documentation/swiftui/view/cuttable(for:action:)) · [pasteDestination(for:action:validator:)](https://sosumi.ai/documentation/swiftui/view/pastedestination(for:action:validator:))
 
@@ -248,7 +248,7 @@ Use consistent patterns for loading images, previewing media, and presenting a f
 
 ### Core patterns
 
-- Use `AsyncImage` for simple remote images. `LazyImage` is from the third-party Nuke library if you need advanced caching and prefetching.
+- Use `AsyncImage` for simple remote images. On iOS 27.0+, `AsyncImage` automatically caches downloaded images using HTTP cache headers, supports `URLRequest` initializers for custom `cachePolicy`, and accepts a custom session via `.asyncImageURLSession(_:)`. `LazyImage` is from the third-party Nuke library if you need pre-iOS 27 disk caching or prefetching.
 - Prefer a lightweight preview component for inline media.
 - Use a shared viewer state (e.g., `QuickLook`) to present a full-screen media viewer.
 - Use `openWindow` for desktop/visionOS and a sheet for iOS.
@@ -331,7 +331,7 @@ if #available(iOS 26.0, *) {
   content
     .safeAreaBar(edge: .top) {
       TopSelectorView()
-        .padding(.horizontal, .layoutPadding)
+        .padding(.horizontal)
     }
 }
 ```
@@ -347,7 +347,7 @@ content
     VStack(spacing: 0) {
       TopSelectorView()
         .padding(.vertical)
-        .padding(.horizontal, .layoutPadding)
+        .padding(.horizontal)
         .background(Color.primary.opacity(0.06))
         .background(Material.ultraThin)
       Divider()
@@ -376,6 +376,8 @@ Use a title menu in the navigation bar to provide context‑specific filtering o
 
 - Use `ToolbarTitleMenu` to attach a menu to the navigation title.
 - Keep the menu content compact and grouped with dividers.
+- On Xcode 27+, `@ContentBuilder` (`typealias` for `ViewBuilder`) can replace `@ToolbarContentBuilder` and `@CommandsBuilder` for toolbar and command helper properties.
+- On iOS/iPadOS/macOS 27.0+, `LabeledContent` inside a `Menu` renders its value as the platform menu item subtitle. On iPadOS 27.0+ and macOS 27.0+, menu bar and macOS context menus hide symbol icons by default, so apply `.labelStyle(.titleAndIcon)` on menu `Label` items whose icon carries semantic meaning (such as representing an object or concept).
 
 ### Example: title menu for filters
 
@@ -490,7 +492,7 @@ struct ConversationView: View {
         }
       }
       .scrollTargetLayout()
-      .padding(.horizontal, .layoutPadding)
+      .padding(.horizontal)
     }
     .scrollPosition($scrollPosition)
     .safeAreaInset(edge: .bottom) {

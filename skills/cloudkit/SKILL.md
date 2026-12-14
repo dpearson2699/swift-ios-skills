@@ -1,6 +1,6 @@
 ---
 name: cloudkit
-description: "Implement, review, or improve CloudKit and iCloud sync in iOS/macOS apps. Use when working with CKContainer, CKRecord, CKQuery, CKSubscription, CKSyncEngine, CKShare, NSUbiquitousKeyValueStore, or iCloud Drive file coordination; when syncing SwiftData models via ModelConfiguration with cloudKitDatabase; when handling CKError codes for conflict resolution, network failures, or quota limits; or when checking iCloud account status before performing sync operations."
+description: "Implement and review CloudKit and iCloud sync in Apple apps. Use when working with CKContainer, CKRecord, CKQuery, CKSubscription, CKSyncEngine, CKShare, NSUbiquitousKeyValueStore, or iCloud Drive coordination, syncing SwiftData models through ModelConfiguration, resolving CKError conflicts or quota limits, or checking iCloud account status."
 ---
 
 # CloudKit
@@ -105,11 +105,14 @@ Query records with NSPredicate. Supported: `==`, `!=`, `<`, `>`, `<=`, `>=`,
 `distanceToLocation:fromLocation:`.
 
 `CONTAINS` tests list membership except for tokenized full-text search with
-`self CONTAINS`. `BEGINSWITH` is the string-prefix operator; unsupported
+`self CONTAINS`, while `BEGINSWITH` matches string prefixes. Unsupported
 operators, key paths, or field types fail when the query executes.
-For every encryption review, explicitly call out field eligibility: encrypted
-values cannot be queried or sorted; `CKAsset` is encrypted by default; and
-`CKRecord.Reference` cannot be encrypted because CloudKit needs it server-side.
+In every encryption review, call out field eligibility explicitly because
+encrypted values cannot be queried or sorted, `CKAsset` is encrypted by
+default, and `CKRecord.Reference` cannot be encrypted since CloudKit needs it
+server-side. CloudKit does not offer server-side count or aggregate queries,
+and multi-page `CKQueryOperation` fetches add round-trip latency, so paginate
+with cursors and trim `desiredKeys` (see [references/cloudkit-patterns.md](references/cloudkit-patterns.md#production-query-and-schema-diagnostics)).
 
 ```swift
 let predicate = NSPredicate(format: "title BEGINSWITH %@", "Meeting")
@@ -188,41 +191,42 @@ func application(
 
 ## CKSyncEngine (iOS 17+)
 
-`CKSyncEngine` is the recommended sync approach for custom model data. It
-handles scheduling, transient retries, change tokens, and database
-subscriptions, but not app-specific save failures: `CKError.serverRecordChanged`
-from `sentRecordZoneChanges.failedRecordSaves` still requires custom conflict
-resolution and rescheduling. Automatic sync timing is indeterminate. Requires
-CloudKit capability + Remote notifications; private/shared databases only.
+For custom local models, give [`CKSyncEngine`](https://sosumi.ai/documentation/cloudkit/cksyncengine-5sie5)
+a private or shared database. Enable CloudKit and the Remote notifications
+background mode. Construct the [delegate](https://sosumi.ai/documentation/cloudkit/cksyncenginedelegate-1q7g8)
+first, restore state for that account and database, then call `makeEngine`
+once. Keep the delegate and engine alive together.
 
 ```swift
 import CloudKit
 
-final class SyncManager: CKSyncEngineDelegate {
-    let syncEngine: CKSyncEngine
+protocol SyncStore: Sendable {
+    func persist(_ state: CKSyncEngine.State.Serialization) async
+    func apply(_ event: CKSyncEngine.Event) async
+    func record(for id: CKRecord.ID) async -> CKRecord?
+}
 
-    init(container: CKContainer = .default()) {
-        let config = CKSyncEngine.Configuration(
-            database: container.privateCloudDatabase,
-            stateSerialization: Self.loadState(),
-            delegate: self
-        )
-        self.syncEngine = CKSyncEngine(config)
+final class SyncManager: CKSyncEngineDelegate {
+    let store: any SyncStore
+
+    init(store: any SyncStore) {
+        self.store = store
+    }
+
+    func makeEngine(
+        database: CKDatabase,
+        savedState: CKSyncEngine.State.Serialization?
+    ) -> CKSyncEngine {
+        CKSyncEngine(.init(
+            database: database, stateSerialization: savedState, delegate: self
+        ))
     }
 
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
-        switch event {
-        case .stateUpdate(let update):
-            Self.saveState(update.stateSerialization)
-        case .accountChange(let change):
-            handleAccountChange(change)
-        case .fetchedRecordZoneChanges(let changes):
-            for mod in changes.modifications { processRemoteRecord(mod.record) }
-            for del in changes.deletions { processRemoteDeletion(del.recordID) }
-        case .sentRecordZoneChanges(let sent):
-            for saved in sent.savedRecords { markSynced(saved) }
-            for fail in sent.failedRecordSaves { handleSaveFailure(fail) }
-        default: break
+        if case .stateUpdate(let update) = event {
+            await store.persist(update.stateSerialization)
+        } else {
+            await store.apply(event)
         }
     }
 
@@ -231,25 +235,17 @@ final class SyncManager: CKSyncEngineDelegate {
         syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
         let pending = syncEngine.state.pendingRecordZoneChanges
-            .filter { context.options.zoneIDs.contains($0) }
-        return await CKSyncEngine.RecordZoneChangeBatch(
-            pendingChanges: pending
-        ) { recordID in self.recordToSend(for: recordID) }
+            .filter { context.options.scope.contains($0) }
+        return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { id in
+            await self.store.record(for: id)
+        }
     }
 }
-
-// Schedule changes
-let zoneID = CKRecordZone.ID(zoneName: "NotesZone")
-let recordID = CKRecord.ID(recordName: noteID, zoneID: zoneID)
-syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
-
-// Trigger immediate sync (pull-to-refresh)
-try await syncEngine.fetchChanges()
-try await syncEngine.sendChanges()
 ```
 
-**Key point**: persist `stateSerialization` across launches; the engine needs it
-to resume from the correct change token.
+- Implement `persist` with durable storage. In `apply`, handle account changes, merge fetched modifications and deletions, and resolve app-specific failures in `sentRecordZoneChanges.failedRecordSaves`. Requeue a merged record after `.serverRecordChanged`.
+- After saving an edit locally, call `engine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])`. The batch initializer limits the number sent at once. Returning out-of-scope changes causes `.invalidArguments`.
+- The engine schedules automatic sync and retries transient failures. Timing is indeterminate. For an explicit refresh use `try await engine.fetchChanges()` or `try await engine.sendChanges()`.
 
 ## SwiftData + CloudKit
 
@@ -379,61 +375,77 @@ func checkiCloudStatus() async throws -> CKAccountStatus {
 | `.notAuthenticated` | Prompt iCloud sign-in |
 | `.partialFailure` | Inspect `partialErrorsByItemID` per item |
 | `.changeTokenExpired` | Reset token, refetch all changes |
-| `.userDeletedZone` | Recreate zone and re-upload data |
-
-```swift
-func handleCloudKitError(_ error: Error) {
-    guard let ckError = error as? CKError else { return }
-    switch ckError.code {
-    case .networkFailure, .networkUnavailable:
-        scheduleRetryWhenOnline()
-    case .serverRecordChanged:
-        resolveConflict(ckError)
-    case .requestRateLimited, .zoneBusy, .serviceUnavailable:
-        let delay = ckError.retryAfterSeconds ?? 3.0
-        scheduleRetry(after: delay)
-    case .quotaExceeded:
-        notifyUserStorageFull()
-    case .partialFailure:
-        if let partial = ckError.partialErrorsByItemID {
-            for (_, itemError) in partial { handleCloudKitError(itemError) }
-        }
-    case .changeTokenExpired:
-        resetChangeToken()
-    case .userDeletedZone:
-        recreateZoneAndResync()
-    default: logError(ckError)
-    }
-}
-```
+| `.userDeletedZone` | User deleted iCloud data in Settings. Stop sync, keep local edits, and require explicit user re-enable before recreating the zone or re-uploading |
 
 ## Conflict Resolution
 
-When saving a record that changed server-side, CloudKit returns
-`.serverRecordChanged` with three record versions. Always merge into
-`serverRecord` -- it has the correct change tag.
+When saving a record that changed on the server, CloudKit returns
+`.serverRecordChanged` with ancestor, client, and server record versions.
+Merge only the configured keys into `serverRecord` so the save keeps the
+latest change tag, then resave through the original `CKDatabase`.
+Unconfigured keys keep their server values. This example uses a
+client-wins conflict policy when both sides change the same configured
+field, including explicit removals.
 
 ```swift
-func resolveConflict(_ error: CKError) {
-    guard error.code == .serverRecordChanged,
-          let ancestor = error.ancestorRecord,
+enum ConflictMergeError: Error {
+    case missingRecordVersions
+    case unexpectedFieldType(CKRecord.FieldKey)
+}
+
+func fieldValue<Value: CKRecordValueProtocol>(
+    _ key: CKRecord.FieldKey,
+    in record: CKRecord
+) throws -> Value? {
+    guard let raw: any CKRecordValueProtocol = record[key] else {
+        return nil
+    }
+    guard let value = raw as? Value else {
+        throw ConflictMergeError.unexpectedFieldType(key)
+    }
+    return value
+}
+
+func mergeField<Value: CKRecordValueProtocol & Equatable>(
+    _ key: CKRecord.FieldKey,
+    as _: Value.Type,
+    ancestor: CKRecord,
+    client: CKRecord,
+    server: CKRecord,
+    resolve: (Value?, Value?, Value?) -> Value?
+) throws {
+    let ancestorValue: Value? = try fieldValue(key, in: ancestor)
+    let clientValue: Value? = try fieldValue(key, in: client)
+    let serverValue: Value? = try fieldValue(key, in: server)
+
+    if clientValue == ancestorValue || clientValue == serverValue {
+        return
+    } else if serverValue == ancestorValue {
+        server[key] = clientValue
+    } else {
+        server[key] = resolve(ancestorValue, clientValue, serverValue)
+    }
+}
+
+@discardableResult
+func resolveConflict(
+    _ error: CKError,
+    in database: CKDatabase
+) async throws -> CKRecord {
+    guard error.code == .serverRecordChanged else {
+        throw error
+    }
+    guard let ancestor = error.ancestorRecord,
           let client = error.clientRecord,
           let server = error.serverRecord
-    else { return }
-
-    // Merge client changes into server record
-    for key in client.changedKeys() {
-        if server[key] == ancestor[key] {
-            server[key] = client[key]           // Server unchanged, use client
-        } else if client[key] == ancestor[key] {
-            // Client unchanged, keep server (already there)
-        } else {
-            server[key] = mergeValues(          // Both changed, custom merge
-                ancestor: ancestor[key], client: client[key], server: server[key])
-        }
+    else {
+        throw ConflictMergeError.missingRecordVersions
     }
 
-    Task { try await CKContainer.default().privateCloudDatabase.save(server) }
+    try mergeField("title", as: String.self, ancestor: ancestor, client: client, server: server) { _, clientValue, _ in clientValue }
+    try mergeField("notes", as: String.self, ancestor: ancestor, client: client, server: server) { _, clientValue, _ in clientValue }
+
+    return try await database.save(server)
 }
 ```
 
@@ -459,7 +471,7 @@ func resolveConflict(_ error: CKError) {
 - [ ] `CKDatabaseSubscription` or `CKSyncEngine` used for push-based sync; Remote notifications enabled for background delivery
 - [ ] Change tokens persisted to disk; `changeTokenExpired` resets and refetches
 - [ ] `.partialFailure` errors inspected per-item via `partialErrorsByItemID`
-- [ ] `.userDeletedZone` handled by recreating zone and resyncing
+- [ ] `.userDeletedZone` treated as Settings deletion by stopping sync, keeping local edits, and requiring explicit user re-enable before re-uploading
 - [ ] SwiftData CloudKit review reports model compatibility and schema rollout: initialized/verified development schema, promoted before release, and additive-only production changes
 - [ ] `NSUbiquitousKeyValueStore.didChangeExternallyNotification` observed
 - [ ] Encryption review says `CKRecord.Reference` cannot use `encryptedValues` because CloudKit needs it server-side; no query/sort on encrypted fields; `CKAsset` is encrypted by default
@@ -473,7 +485,7 @@ func resolveConflict(_ error: CKError) {
 - [CKRecord](https://sosumi.ai/documentation/cloudkit/ckrecord)
 - [CKQuery](https://sosumi.ai/documentation/cloudkit/ckquery)
 - [CKSubscription](https://sosumi.ai/documentation/cloudkit/cksubscription)
-- [CKSyncEngine](https://sosumi.ai/documentation/cloudkit/cksyncengine)
+- [CKSyncEngine](https://sosumi.ai/documentation/cloudkit/cksyncengine-5sie5)
 - [CKShare](https://sosumi.ai/documentation/cloudkit/ckshare)
 - [CKError](https://sosumi.ai/documentation/cloudkit/ckerror)
 - [NSUbiquitousKeyValueStore](https://sosumi.ai/documentation/foundation/nsubiquitouskeyvaluestore)

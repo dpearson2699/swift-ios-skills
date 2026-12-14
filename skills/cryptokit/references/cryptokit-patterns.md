@@ -104,7 +104,7 @@ P256, P384, and P521 private keys can be stored as native Keychain
 elliptic-curve keys using their X9.63 representation.
 
 ```swift
-protocol SecKeyConvertible: CustomStringConvertible {
+protocol SecKeyConvertible {
     init<Bytes>(x963Representation: Bytes) throws where Bytes: ContiguousBytes
     var x963Representation: Data { get }
 }
@@ -184,7 +184,7 @@ Curve25519 keys and SymmetricKey lack X9.63 representations. Store them
 as generic password Keychain items using their raw data.
 
 ```swift
-protocol GenericPasswordConvertible: CustomStringConvertible {
+protocol GenericPasswordConvertible {
     init<D>(genericKeyRepresentation data: D) throws where D: ContiguousBytes
     var genericKeyRepresentation: SymmetricKey { get }
 }

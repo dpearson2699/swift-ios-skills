@@ -1,7 +1,5 @@
 # PaperKit Patterns
 
-> **Beta-sensitive.** PaperKit is new in iOS/iPadOS 26, macOS 26, and visionOS 26. Verify all patterns against current Apple documentation before shipping.
-
 Extended patterns, data persistence strategies, rendering, multi-platform considerations, and advanced `FeatureSet` usage for PaperKit.
 
 ## Contents
@@ -32,30 +30,38 @@ import PaperKit
 
 actor MarkupStore {
     private let fileURL: URL
+    private var revision = 0
 
     init(directory: URL, filename: String = "markup.paperkit") {
         self.fileURL = directory.appendingPathComponent(filename)
     }
 
     func save(_ markup: PaperMarkup) async throws {
+        try Task.checkCancellation()
+        revision += 1
+        let requested = revision
         let data = try await markup.dataRepresentation()
+        try Task.checkCancellation()
+        guard requested == revision else { throw CancellationError() }
         try data.write(to: fileURL, options: .atomic)
     }
 
-    func load() throws -> PaperMarkup {
-        let data = try Data(contentsOf: fileURL)
-        return try PaperMarkup(dataRepresentation: data)
-    }
-
-    func loadOrCreate(bounds: CGRect) -> PaperMarkup {
+    func loadOrCreate(bounds: CGRect) throws -> PaperMarkup {
+        let data: Data
         do {
-            return try load()
-        } catch {
+            data = try Data(contentsOf: fileURL)
+        } catch CocoaError.fileReadNoSuchFile {
             return PaperMarkup(bounds: bounds)
         }
+        return try PaperMarkup(dataRepresentation: data)
     }
 }
 ```
+
+Share one store per document. Encoding can suspend, so check that a
+newer save has not started before committing the bytes. Create a blank
+canvas only when the file is missing. Keep the original file and
+surface permission errors or unreadable document formats.
 
 ### Save Alongside Thumbnail
 
@@ -87,43 +93,63 @@ func saveWithThumbnail(
 
 ### Using Observations (from WWDC25 session)
 
-```swift
-let markups = Observations.untilFinished { [weak paperVC] in
-    if let markup = paperVC?.markup {
-        return .next(markup)
-    }
-    return .finish
-}
-
-Task { [weak self] in
-    for await newMarkup in markups {
-        try? await self?.store.save(newMarkup)
-    }
-}
-```
+A view can consume `Observations` in a task bound to its lifetime.
+End observation when the controller goes away. Choose a single save
+path and surface write failures to the editor.
 
 ### Using Delegate with Debouncing
 
 Avoid saving on every stroke. Debounce saves to reduce disk I/O:
 
 ```swift
-class MarkupViewController: UIViewController, PaperMarkupViewController.Delegate {
-    var paperVC: PaperMarkupViewController!
+final class MarkupViewController: UIViewController, @MainActor PaperMarkupViewController.Delegate {
+    private let store: MarkupStore
+    private let clock: any Clock<Duration>
+    private let debounceDelay: Duration
+    private let onSaveError: (any Error) -> Void
     private var saveTask: Task<Void, Never>?
+
+    init(
+        store: MarkupStore,
+        clock: any Clock<Duration>,
+        debounceDelay: Duration = .seconds(1),
+        onSaveError: @escaping (any Error) -> Void
+    ) {
+        self.store = store
+        self.clock = clock
+        self.debounceDelay = debounceDelay
+        self.onSaveError = onSaveError
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { return nil }
+
+    isolated deinit { saveTask?.cancel() }
 
     func paperMarkupViewControllerDidChangeMarkup(
         _ controller: PaperMarkupViewController
     ) {
         saveTask?.cancel()
-        saveTask = Task {
-            try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled else { return }
-            guard let markup = controller.markup else { return }
-            try? await store.save(markup)
+        saveTask = Task { [weak self, weak controller, store, clock, debounceDelay] in
+            do {
+                try await clock.sleep(for: debounceDelay)
+                try Task.checkCancellation()
+                guard let markup = controller?.markup else { return }
+                try await store.save(markup)
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled { self?.onSaveError(error) }
+            }
         }
     }
 }
 ```
+
+Canceling a debounce discards its pending save. Before dismissing the
+editor, cancel the delay and await a final save of the current markup.
+Keep the editor open if that write fails.
 
 ## Forwards Compatibility and Thumbnails
 
@@ -247,7 +273,9 @@ await markup.draw(
 ```swift
 #if os(iOS) || os(visionOS) || targetEnvironment(macCatalyst)
 import PaperKit
+import UIKit
 
+@MainActor
 func setupPopoverInsertionUI(
     features: FeatureSet,
     markupVC: PaperMarkupViewController
@@ -263,7 +291,9 @@ func setupPopoverInsertionUI(
 
 #if os(macOS)
 import PaperKit
+import AppKit
 
+@MainActor
 func setupToolbarInsertionUI(
     features: FeatureSet,
     markupVC: PaperMarkupViewController
@@ -277,6 +307,7 @@ func setupToolbarInsertionUI(
 #if targetEnvironment(macCatalyst)
 import PaperKit
 
+@MainActor
 func setupCatalystToolbarInsertionUI(
     features: FeatureSet,
     markupVC: PaperMarkupViewController
@@ -310,44 +341,54 @@ import PaperKit
 import PencilKit
 import UIKit
 
-class RecipeMarkupViewController: UIViewController, PaperMarkupViewController.Delegate {
-    var paperVC: PaperMarkupViewController!
-    var toolPicker: PKToolPicker!
-    let store: MarkupStore
+final class RecipeMarkupViewController: UIViewController, @MainActor PaperMarkupViewController.Delegate {
+    private let store: MarkupStore
+    private let onSaveError: (any Error) -> Void
+    private var paperVC: PaperMarkupViewController?
+    private var toolPicker: PKToolPicker?
+    private var loadTask: Task<Void, Never>?
+    private var saveTask: Task<Void, Never>?
 
-    init(store: MarkupStore) {
+    init(
+        store: MarkupStore,
+        onSaveError: @escaping (any Error) -> Void
+    ) {
         self.store = store
+        self.onSaveError = onSaveError
         super.init(nibName: nil, bundle: nil)
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { return nil }
+
+    isolated deinit {
+        loadTask?.cancel()
+        saveTask?.cancel()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        let markup = store.loadOrCreate(bounds: view.bounds)
-        let features = FeatureSet.latest
-
-        // Markup controller
-        paperVC = PaperMarkupViewController(
-            markup: markup,
-            supportedFeatureSet: features
+        let bounds = view.bounds
+        let paperVC = PaperMarkupViewController(
+            markup: PaperMarkup(bounds: bounds),
+            supportedFeatureSet: .latest
         )
+        paperVC.isEditable = false
         paperVC.delegate = self
 
         addChild(paperVC)
-        paperVC.view.frame = view.bounds
+        paperVC.view.frame = bounds
         paperVC.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(paperVC.view)
         paperVC.didMove(toParent: self)
+        self.paperVC = paperVC
 
-        // Tool picker
-        toolPicker = PKToolPicker()
+        let toolPicker = PKToolPicker()
         toolPicker.addObserver(paperVC)
         paperVC.pencilKitResponderState.activeToolPicker = toolPicker
         paperVC.pencilKitResponderState.toolPickerVisibility = .visible
 
-        // Insertion menu button in tool picker accessory
         let insertButton = UIBarButtonItem(
             systemItem: .add,
             primaryAction: UIAction { [weak self] _ in
@@ -355,9 +396,22 @@ class RecipeMarkupViewController: UIViewController, PaperMarkupViewController.De
             }
         )
         toolPicker.accessoryItem = insertButton
+        self.toolPicker = toolPicker
+
+        loadTask = Task { [weak self, store] in
+            do {
+                let markup = try await store.loadOrCreate(bounds: bounds)
+                try Task.checkCancellation()
+                self?.paperVC?.markup = markup
+                self?.paperVC?.isEditable = true
+            } catch {
+                if !Task.isCancelled { self?.onSaveError(error) }
+            }
+        }
     }
 
     func presentInsertionMenu() {
+        guard let paperVC, paperVC.isEditable, let toolPicker else { return }
         let editVC = MarkupEditViewController(
             supportedFeatureSet: paperVC.supportedFeatureSet,
             additionalActions: []
@@ -370,13 +424,20 @@ class RecipeMarkupViewController: UIViewController, PaperMarkupViewController.De
         present(editVC, animated: true)
     }
 
-    // MARK: - Delegate
-
     func paperMarkupViewControllerDidChangeMarkup(
         _ controller: PaperMarkupViewController
     ) {
-        guard let markup = controller.markup else { return }
-        Task { try? await store.save(markup) }
+        guard controller.isEditable, let markup = controller.markup else { return }
+        saveTask?.cancel()
+        saveTask = Task { [weak self, store] in
+            do {
+                try await store.save(markup)
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled { self?.onSaveError(error) }
+            }
+        }
     }
 }
 ```

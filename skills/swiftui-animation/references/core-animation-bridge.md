@@ -282,7 +282,7 @@ displayLink?.preferredFrameRateRange = CAFrameRateRange(
 
 **Important:** Always call `invalidate()` when done. A running `CADisplayLink` prevents the CPU from idling and drains battery. Drive custom animation from `targetTimestamp`, and scale rendering detail or work per frame to the refresh rate the system actually selects.
 
-> **Docs:** [CADisplayLink](https://sosumi.ai/documentation/quartzcore/cadisplaylink) | [Optimizing ProMotion refresh rates](https://sosumi.ai/documentation/quartzcore/optimizing-promotion-refresh-rates-for-iphone-13-pro-and-ipad-pro)
+> See [CADisplayLink](https://sosumi.ai/documentation/quartzcore/cadisplaylink) and [Optimizing ProMotion refresh rates](https://sosumi.ai/documentation/quartzcore/optimizing-iphone-and-ipad-apps-to-support-promotion-displays).
 
 ## UIViewRepresentable Wrapper for CA Layers
 
@@ -525,6 +525,10 @@ struct AnimatedBadge: UIViewRepresentable {
         }
     }
 
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        uiView.layer.sublayers?.forEach { $0.removeAllAnimations() }
+    }
+
     private func animateIn(_ uiView: UIView, delegate: CAAnimationDelegate) {
         guard let badge = uiView.layer.sublayers?.first(where: { $0.name == "badge" }) else { return }
 
@@ -538,7 +542,8 @@ struct AnimatedBadge: UIViewRepresentable {
         badge.transform = CATransform3DIdentity
     }
 
-    final class Coordinator: NSObject, CAAnimationDelegate {
+    @MainActor
+    final class Coordinator: NSObject, @MainActor CAAnimationDelegate {
         var parent: AnimatedBadge
         var didAnimateIn = false
 

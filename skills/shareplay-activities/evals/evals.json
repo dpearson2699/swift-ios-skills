@@ -3,14 +3,14 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "I'm adding SharePlay to a SwiftUI movie app. Show the Group Activities setup, the activity type and metadata, how to start the activity from the app, how to listen for sessions, and how to sync AVPlayer playback. Keep custom messages only where they are actually needed.",
+      "prompt": "I'm adding SharePlay to a SwiftUI movie app. Show the Group Activities setup, the activity type and metadata, how to start the activity from the app both inside and outside an active conversation, how to listen for sessions, and how to sync AVPlayer playback. Keep custom messages only where they are actually needed.",
       "expected_output": "A source-grounded SharePlay media implementation plan that uses the Group Activities capability, a codable GroupActivity, prepareForActivation/activate or GroupActivitySharingController, long-lived session observation with join/leave cleanup, and AVPlaybackCoordinator for player rate/time sync.",
       "files": [],
       "assertions": [
         "Adds the Group Activities capability to the app target and references the `com.apple.developer.group-session` entitlement without inventing unsupported Info.plist keys.",
         "Defines a `GroupActivity` with codable stored data, concise `GroupActivityMetadata`, `.watchTogether`, and a fallback URL or equivalent content identifier.",
         "Uses `GroupStateObserver.isEligibleForGroupSession` to choose between direct activation and presenting `GroupActivitySharingController` when no conversation is active.",
-        "Observes `Activity.sessions()` in a long-lived manager, stores cancellable `Task<Void, Never>` handles, calls `session.join()`, and cleans up on invalidation or leave.",
+        "Observes `Activity.sessions()` in a long-lived manager or root SwiftUI `.task` with equivalent lifetime, manages session tasks with stored cancellable `Task<Void, Never>` handles or a long-lived root SwiftUI `.task` with equivalent lifetime, calls `session.join()`, and cleans up on invalidation or leave.",
         "Uses `player.playbackCoordinator.coordinateWithSession(session)` for AVPlayer rate/time synchronization and avoids redundant play/pause/seek messenger messages.",
         "Keeps app-specific `GroupSessionMessenger` messages separate from AVPlayer transport sync."
       ]

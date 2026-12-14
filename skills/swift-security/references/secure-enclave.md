@@ -30,7 +30,7 @@ Primary sources: Apple Platform Security Guide (Secure Enclave chapter), Apple D
   - [6. Omitting .privateKeyUsage in access control](#6-omitting-privatekeyusage-in-access-control)
 - [Testing and CI/CD strategies](#testing-and-cicd-strategies)
   - [Protocol-based abstraction for testable SE code](#protocol-based-abstraction-for-testable-se-code)
-  - [Factory with SE → software fallback](#factory-with-se-software-fallback)
+  - [Factory with SE → software fallback](#factory-with-se--software-fallback)
   - [XCTest patterns](#xctest-patterns)
   - [CI/CD reality](#cicd-reality)
 - [Operational guidance: rotation, migration, and incident response](#operational-guidance-rotation-migration-and-incident-response)
@@ -160,55 +160,109 @@ let sealedBox = try AES.GCM.seal(plaintext, using: symmetricKey)
 
 ## Persisting SE keys via dataRepresentation
 
-CryptoKit SE keys are **ephemeral by default** — if you don't persist the `dataRepresentation`, the key reference is lost when the app terminates. The `dataRepresentation` property returns an opaque encrypted blob that only the same Secure Enclave on the same device can use to reconstruct the key. It is emphatically **not** the raw private key.
+Save `dataRepresentation` to reopen a signing key after launch. This
+opaque blob is bound to the original Secure Enclave. Losing it can
+permanently lose access to that key.
+
+Use an app-owned service, account and [authorized group](https://sosumi.ai/documentation/security/ksecattraccessgroup).
+Keep [synchronization](https://sosumi.ai/documentation/security/ksecattrsynchronizable)
+off. Only create a key after `errSecItemNotFound`. On a duplicate
+[add](https://sosumi.ai/documentation/security/secitemadd(_:_:)), reopen
+the stored key before publishing a public key or signing anything.
 
 ```swift
-// ✅ Persist SE key to keychain and retrieve later
 import CryptoKit
+import Foundation
 import Security
 
-// --- Store ---
-let privateKey = try SecureEnclave.P256.Signing.PrivateKey()
-let keyBlob: Data = privateKey.dataRepresentation // Encrypted, device-bound
-
-let storeQuery: [String: Any] = [
-    kSecClass as String: kSecClassGenericPassword,
-    kSecAttrAccount as String: "com.myapp.signing-key",
-    kSecValueData as String: keyBlob,
-    kSecAttrAccessible as String:
-        kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-]
-// Delete-then-add pattern to handle existing items
-SecItemDelete(storeQuery as CFDictionary)
-let status = SecItemAdd(storeQuery as CFDictionary, nil)
-guard status == errSecSuccess else {
-    throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+enum SecureEnclaveKeyStoreError: Error, Sendable {
+    case invalidConfiguration
+    case secureEnclaveUnavailable
+    case keychainLocked
+    case malformedKeyBlob
+    case keychainError(OSStatus)
 }
 
-// --- Retrieve ---
-let fetchQuery: [String: Any] = [
-    kSecClass as String: kSecClassGenericPassword,
-    kSecAttrAccount as String: "com.myapp.signing-key",
-    kSecReturnData as String: true,
-    kSecMatchLimit as String: kSecMatchLimitOne
-]
-var item: CFTypeRef?
-let fetchStatus = SecItemCopyMatching(fetchQuery as CFDictionary, &item)
-guard fetchStatus == errSecSuccess, let storedBlob = item as? Data else {
-    throw NSError(domain: NSOSStatusErrorDomain, code: Int(fetchStatus))
-}
+actor SecureEnclaveKeyStore {
+    private let service: String
+    private let account: String
+    private let accessGroup: String
 
-let restoredKey = try SecureEnclave.P256.Signing.PrivateKey(
-    dataRepresentation: storedBlob
-)
-// restoredKey is fully functional — operations route to the same SE key
+    init(service: String, account: String, accessGroup: String) throws {
+        guard !service.isEmpty, !account.isEmpty, !accessGroup.isEmpty else {
+            throw SecureEnclaveKeyStoreError.invalidConfiguration
+        }
+        self.service = service
+        self.account = account
+        self.accessGroup = accessGroup
+    }
+
+    private var identityQuery: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessGroup as String: accessGroup,
+            kSecAttrSynchronizable as String: false,
+            kSecUseDataProtectionKeychain as String: true
+        ]
+    }
+
+    func loadKey() throws -> SecureEnclave.P256.Signing.PrivateKey? {
+        guard SecureEnclave.isAvailable else {
+            throw SecureEnclaveKeyStoreError.secureEnclaveUnavailable
+        }
+        var query = identityQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        switch status {
+        case errSecSuccess:
+            guard let storedBlob = item as? Data, !storedBlob.isEmpty else {
+                throw SecureEnclaveKeyStoreError.malformedKeyBlob
+            }
+            return try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: storedBlob)
+        case errSecItemNotFound:
+            return nil
+        case errSecInteractionNotAllowed:
+            throw SecureEnclaveKeyStoreError.keychainLocked
+        default:
+            throw SecureEnclaveKeyStoreError.keychainError(status)
+        }
+    }
+
+    func loadOrCreateKey() throws -> SecureEnclave.P256.Signing.PrivateKey {
+        if let existing = try loadKey() {
+            return existing
+        }
+
+        let created = try SecureEnclave.P256.Signing.PrivateKey()
+        var attributes = identityQuery
+        attributes[kSecValueData as String] = created.dataRepresentation
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+
+        let status = SecItemAdd(attributes as CFDictionary, nil)
+        switch status {
+        case errSecSuccess:
+            return created
+        case errSecDuplicateItem:
+            guard let existing = try loadKey() else {
+                throw SecureEnclaveKeyStoreError.keychainError(errSecItemNotFound)
+            }
+            return existing
+        case errSecInteractionNotAllowed:
+            throw SecureEnclaveKeyStoreError.keychainLocked
+        default:
+            throw SecureEnclaveKeyStoreError.keychainError(status)
+        }
+    }
+}
 ```
 
-On macOS, add `kSecUseDataProtectionKeychain: true` to target the modern data protection keychain rather than the legacy file-based keychain. On iOS/tvOS/watchOS this flag is redundant but harmless.
-
-**Always use `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`** for SE key blobs — the key is device-bound anyway, and syncable accessibility levels would store the blob on iCloud servers where it is useless (the SE that can decrypt it isn't there).
-
----
+Use the data protection Keychain on macOS. This example chooses
+`kSecAttrAccessibleWhenUnlockedThisDeviceOnly` for foreground signing.
 
 ## Biometric-gated SE keys with SecAccessControl
 

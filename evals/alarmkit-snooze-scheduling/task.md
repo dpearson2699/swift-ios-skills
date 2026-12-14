@@ -2,7 +2,7 @@
 
 ## Problem/Feature Description
 
-The alarm feature team is adding a wake-up flow to an iOS 26 app. They need a short implementation note that an iOS engineer can use to schedule a one-time 7:00 AM AlarmKit alarm with a Snooze button. The note should cover the app-side scheduling code, the setup keys and authorization flow, and the boundary between system-managed alerting UI and any optional countdown customization.
+The alarm feature team is adding a wake-up flow to an app supporting iOS 26.0 through iOS 27. They need a short implementation note that an iOS engineer can use to schedule a one-time 7:00 AM AlarmKit alarm with a Snooze button. The note should cover the app-side scheduling code, the setup keys and authorization flow, and the boundary between system-managed alerting UI and any optional countdown customization.
 
 ## Output Specification
 

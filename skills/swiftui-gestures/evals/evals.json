@@ -42,6 +42,19 @@
         "Routes grid/list/layout cleanup to swiftui-layout-components.",
         "Routes navigation routing and destination modeling to swiftui-navigation, and broad state architecture to swiftui-patterns."
       ]
+    },
+    {
+      "id": 3,
+      "name": "gesture-input-kinds-and-selectable-text",
+      "prompt": "On an iOS 26+ drawing app that also targets iOS 27, a canvas should draw only with Apple Pencil while finger and trackpad drags pan the canvas. Separately, a selectable `Text` label with `.textSelection(.enabled)` stopped firing a custom tap gesture reliably after adopting the iOS 27 SDK. Explain the modern SwiftUI APIs, availability gating, and precedence fix, and include official documentation links for the iOS 27 availability claims.",
+      "expected_output": "Uses GestureInputKinds (.pencil vs [.directTouch, .pointer]) gated to iOS 27.0+ with UIGestureRecognizerRepresentable/allowedTouchTypes fallback for iOS 26, and explains that iOS 27 selectable Text installs system text-selection gestures requiring .highPriorityGesture when custom gestures should win.",
+      "files": [],
+      "assertions": [
+        "Uses `GestureInputKinds` (`inputKinds: .pencil` and `[.directTouch, .pointer]`) on `DragGesture` gated to iOS 27.0+.",
+        "Provides an iOS 26 fallback such as `UIGestureRecognizerRepresentable` with `allowedTouchTypes` when input filtering is required below iOS 27.",
+        "Explains that `.textSelection(.enabled)` installs interactive system text-selection gestures on iOS/iPadOS 27.0+ and recommends `.highPriorityGesture` when a custom gesture should supersede them.",
+        "Cites Sosumi or official Apple documentation URLs for the iOS 27 API availability."
+      ]
     }
   ]
 }

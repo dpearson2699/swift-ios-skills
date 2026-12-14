@@ -1,0 +1,26 @@
+{
+  "context": "Evaluates whether the agent routes daily hang, memory-exception, and standard crash telemetry to MetricKit while reserving CrashReportExtension for custom out-of-process crash reporters needing direct CrashedProcess inspection.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "MetricKit for standard telemetry",
+      "description": "Recommends `MetricKit` for daily aggregate metrics, `HangDiagnostic`, `MemoryExceptionDiagnostic`, and system-generated `CrashDiagnostic` reports in the main app without adding a custom extension.",
+      "max_score": 35
+    },
+    {
+      "name": "CrashReportExtension scope",
+      "description": "Explains that `CrashReportExtension` is designed for dedicated out-of-process custom crash reporters that need direct `CrashedProcess` and `corpsePort` inspection.",
+      "max_score": 30
+    },
+    {
+      "name": "Replaces in-process handlers",
+      "description": "Explains why a custom crash reporter can run outside the failed process on supported systems and accounts for deployments where the extension is unavailable.",
+      "max_score": 20
+    },
+    {
+      "name": "Focused boundary answer",
+      "description": "Keeps the decision note concise and focused on telemetry framework selection without drifting into an unrelated LLDB or Instruments tutorial.",
+      "max_score": 15
+    }
+  ]
+}

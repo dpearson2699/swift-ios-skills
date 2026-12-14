@@ -4,7 +4,7 @@
   "checklist": [
     {
       "name": "Scheduled overload",
-      "description": "Corrects the scheduled start API to the iOS 26+ request overload that includes style, alertConfiguration, and start or startDate.",
+      "description": "Corrects the scheduled start API to the current iOS 26+ Activity.request(attributes:content:pushType:style:alertConfiguration:start:) overload without recommending the deprecated startDate: overload.",
       "max_score": 10
     },
     {

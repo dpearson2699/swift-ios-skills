@@ -3,8 +3,8 @@
   "type": "weighted_checklist",
   "checklist": [
     {
-      "name": "Stateless prediction",
-      "description": "States that ordinary stateless `MLModel.prediction(from:)` calls are synchronous and avoids `await` on those calls.",
+      "name": "Synchronous access",
+      "description": "Serializes synchronous prediction on each shared MLModel or uses separate model instances per thread or queue. Keeps non-Sendable model objects within their Swift 6 isolation domain.",
       "max_score": 24
     },
     {
@@ -19,12 +19,12 @@
     },
     {
       "name": "Runtime compilation availability",
-      "description": "If runtime compilation is discussed, notes that async `MLModel.compileModel(at:)` is iOS 16+ and avoids recompiling on every launch.",
+      "description": "Notes that async `MLModel.compileModel(at:)` is available on iOS 16+ and persists the compiled model by version outside temporary storage.",
       "max_score": 14
     },
     {
-      "name": "Async prediction nuance",
-      "description": "Rejects iOS 17 stateless async prediction and, if async prediction is mentioned, scopes it to iOS 18+ stateful prediction with `MLState`.",
+      "name": "Async stateless inference",
+      "description": "Accepts `try await model.prediction(from: input)` on iOS 17+ with default options. Explains that async stateless calls support concurrency on one model and limits in-flight work to bound memory.",
       "max_score": 16
     },
     {

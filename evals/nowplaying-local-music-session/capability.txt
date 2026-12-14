@@ -1,0 +1,1 @@
+Local MediaSession publishing, metadata, artwork, commands, and audio lifecycle

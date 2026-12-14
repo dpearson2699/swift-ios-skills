@@ -1,0 +1,43 @@
+{
+  "skill_name": "media-device-routing",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Add third-party TV routing to our iOS 27 streaming video app using AVSystemRouting. We want to launch our companion TV app with a bidirectional data channel when our protocol extension is installed, and also support universal URL playback on other TVs. Show the Info.plist keys, observer setup, session start, seeking, and cleanup.",
+      "expected_output": "An AVSystemRouting client implementation declaring MDESupportedProtocols as a dictionary (protocol ID -> receiver app ID) and MDESupportsUniversalURLPlayback = true, checking AVSystemRouteController.supportedExtensionAvailable and addObserver(_:), adding a single-use AVSystemRouteSession via route.addSession(_:) before session.start(), seeking via playbackControl.seek(to:tolerance:) on @MainActor, strongly retaining AVSystemRouteDataDelegate while unwrapping mediaSession.dataChannel, and cleaning up with stop() and removeSession(_:).",
+      "files": [],
+      "assertions": [
+        "Declares MDESupportedProtocols as a dictionary mapping protocol UTType identifier to remote app identifier (for .application mode) and MDESupportsUniversalURLPlayback = true (for .player mode).",
+        "Checks AVSystemRouteController.supportedExtensionAvailable and registers an AVSystemRouteControllerObserver via AVSystemRouteController.shared.addObserver(_:).",
+        "Calls route.addSession(session) and verifies its Boolean return before awaiting session.start(), and treats AVSystemRouteSession as single-use on stop()/removeSession(_:).",
+        "Uses playbackControl.seek(to:tolerance:) on @MainActor rather than assigning a non-existent currentPlaybackPosition property.",
+        "Strongly retains the AVSystemRouteDataDelegate (because dataDelegate is weak) and unwraps mediaSession.dataChannel (noting it is nil in .player mode)."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Audit this hardware vendor's MediaDeviceExtension design for a smart TV stick on iOS 27: they put the extension inside their existing smart-home app that uses HomeKit and Push entitlements, keep persistent TCP sockets open to every TV found in startDeviceDiscovery(), build MediaOutputDevice(id: \"tv-1\", displayName: \"TV\", capabilities: [.realtimeVideoStreaming]), call routingManager.volumeChanged(for:) inside setVolume(_:for:), and omit AudioServerPlugIn registration.",
+      "expected_output": "An audit flagging every requirement violation: the extension must ship in a dedicated delivery-only container app holding only com.apple.developer.media-device-extension (no other managed entitlements) matching UTExportedTypeDeclarations (conforming to public.media-sharing-protocol) and protocolType; no persistent connections before activateDevice; MediaOutputDevice.init? requires UUID and requiredNetworkEndpoints; .realtimeVideoStreaming must also include .realtimeAudioStreaming and promptly publish an Audio Server Driver plug-in via AudioServerPlugInRegisterMediaDeviceExtension; and volumeChanged(for:) is only for external volume changes.",
+      "files": [],
+      "assertions": [
+        "Flags that com.apple.developer.media-device-extension cannot be combined with other managed entitlements and requires a dedicated delivery-only container app, with matching UTExportedTypeDeclarations (public.media-sharing-protocol), EXExtensionPointIdentifier (com.apple.media-device-extension), and protocolType.",
+        "Flags holding persistent device connections during startDeviceDiscovery() and requires connecting only after activateDevice(_:session:for:).",
+        "Flags MediaOutputDevice initialization errors: failable init? requires id: UUID and requiredNetworkEndpoints: [NWEndpoint].",
+        "Flags that .realtimeVideoStreaming requires .realtimeAudioStreaming and prompt AudioServerPlugInRegisterMediaDeviceExtension publication matching device.id UID and kAudioDeviceTransportTypeRemoteScreen.",
+        "Flags calling routingManager.volumeChanged(for:) inside setVolume(_:for:), noting it is only for external device-initiated volume changes."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "We are building an iOS 27 video player with AVPlayerViewController that only needs standard AirPlay output and Lock Screen play/pause controls for playback running on our remote speaker. Should we build a MediaDeviceExtension and use AVSystemRouting, and would those frameworks work if we also ship on Mac Catalyst or visionOS?",
+      "expected_output": "A clear boundary recommendation: standard AirPlay output for AVPlayerViewController is handled automatically by AVKit (with AVRoutePickerView when a standalone button is needed), and Lock Screen controls for external speaker playback belong in NowPlaying (RemoteMediaSession + RemoteMediaSessionExtension). Neither MediaDevice nor AVSystemRouting is needed unless exposing non-AirPlay hardware in the system picker or routing to third-party device extensions.",
+      "files": [],
+      "assertions": [
+        "Routes standard AirPlay playback and AVPlayerViewController UI to AVKit rather than AVSystemRouting.",
+        "Routes Lock Screen / Control Center remote playback controls for an external speaker to the NowPlaying framework (RemoteMediaSession / RemoteMediaSessionExtension) rather than MediaDevice.",
+        "Clarifies that MediaDevice is only for hardware/protocol vendors exposing third-party devices in the system route picker, and AVSystemRouting is only for media apps routing to those third-party extensions.",
+        "Notes that MediaDevice and AVSystemRouting are iOS/iPadOS 27+ only and unavailable on Mac Catalyst and visionOS."
+      ]
+    }
+  ]
+}

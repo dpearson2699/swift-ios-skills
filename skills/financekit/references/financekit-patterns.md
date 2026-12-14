@@ -177,8 +177,9 @@ final class TransactionPager {
     func loadNextPage() async throws {
         guard hasMore else { return }
 
+        let targetAccountID = accountID
         let predicate = #Predicate<Transaction> { transaction in
-            transaction.accountID == self.accountID
+            transaction.accountID == targetAccountID
         }
 
         let query = TransactionQuery(
@@ -272,21 +273,14 @@ func formatCurrency(_ amount: CurrencyAmount) -> String {
 
 ### Signed Amount Display
 
-Amounts are always positive. Apply sign based on `creditDebitIndicator`:
+Choose the display sign from `creditDebitIndicator` and your app's presentation for the account. This example formats debits as negative values.
 
 ```swift
 func formatSignedAmount(
     _ amount: CurrencyAmount,
-    indicator: CreditDebitIndicator,
-    accountType: Account
+    indicator: CreditDebitIndicator
 ) -> String {
-    var value = amount.amount
-    switch accountType {
-    case .asset:
-        if indicator == .debit { value = -value }
-    case .liability:
-        if indicator == .debit { value = -value }
-    }
+    let value = indicator == .debit ? -amount.amount : amount.amount
     return value.formatted(.currency(code: amount.currencyCode))
 }
 ```
@@ -417,7 +411,7 @@ func balanceChartData(from balances: [AccountBalance]) -> [BalanceDataPoint] {
                 id: balance.id,
                 date: bal.asOfDate,
                 amount: signed,
-                currencyCode: bal.currencyCode
+                currencyCode: bal.amount.currencyCode
             )
         case .availableAndBooked(let available, _):
             let signed = available.creditDebitIndicator == .credit

@@ -54,6 +54,18 @@
         "Keeps per-frame invalidation in a narrow presentation subtree and avoids publishing raw geometry into broad app state.",
         "Prevents progress-driven layout from changing the geometry used to calculate progress and stays within layout/component scope."
       ]
+    },
+    {
+      "id": 5,
+      "prompt": "Build an iOS 26+ SwiftUI media player layout with an iOS 27 enhancement path: (1) playback controls should overlay the video on flat displays and move beside/below the video when folded on iPhone Duo; (2) a custom LazyVStack queue needs drag-to-reorder and swipe-to-delete with single-open-row coordination; (3) the app also resizes freely in iPhone Mirroring where horizontalSizeClass stays compact. Give exact APIs, availability gates, and nesting constraints.",
+      "expected_output": "Uses ArrangementView(.overlay) gated to iOS 27.1+ with nesting rules and iOS 26 fallback, reorderable()/reorderContainer and swipeActionsContainer() gated to iOS 27.0+ with iOS 26 fallback, and available-space sizing instead of assuming horizontalSizeClass reflects raw window width.",
+      "files": [],
+      "expectations": [
+        "Uses `ArrangementView` with `.arrangementViewStyle(.overlay)` gated to iOS 27.1+ and notes an iOS 26 fallback.",
+        "Warns against nesting `ArrangementView` inside `ScrollView`/`List`/`NavigationSplitView` or placing `NavigationSplitView`/`TabView` inside it.",
+        "Uses `.reorderable()` + `.reorderContainer(for:isEnabled:move:)` and `.swipeActionsContainer()` gated to iOS 27.0+ for the `LazyVStack` queue.",
+        "Explains that `horizontalSizeClass` reflects coarse trait semantics rather than raw window width on resizable iPhone windows and recommends available-space layout sizing."
+      ]
     }
   ]
 }

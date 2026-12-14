@@ -9,7 +9,7 @@
     },
     {
       "name": "Version Mapping",
-      "description": "Maps version1 to marker/pen/pencil-era compatibility, version2 to iPadOS 17 inks, version3 to barrel-roll angle data, and version4 to reed.",
+      "description": "Maps version1 to marker/pen/pencil-era compatibility, version2 to iPadOS 17 inks, version3 to updated fountain pen or barrel-roll ink data, and version4 to reed.",
       "max_score": 25
     },
     {

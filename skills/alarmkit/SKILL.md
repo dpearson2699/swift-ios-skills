@@ -1,6 +1,6 @@
 ---
 name: alarmkit
-description: "Implement AlarmKit alarms and countdown timers for iOS and iPadOS with Lock Screen, Dynamic Island, StandBy, and paired Apple Watch system UI. Covers AlarmManager scheduling, AlarmAttributes and AlarmPresentation, system Stop and AlarmButton secondary actions, authorization, state observation, countdown widget-extension handoff, and Live Activity integration. Use when building wake-up alarms, countdown timers, or alarm-style alerts that need Apple's system alarm experience."
+description: "Implement AlarmKit alarms and countdown timers for iOS and iPadOS across Lock Screen, Dynamic Island, StandBy, and paired Apple Watch UI. Use when scheduling alarms with AlarmManager, defining AlarmAttributes and AlarmPresentation with Stop or secondary AlarmButton actions, observing alarm state, or wiring countdown widget-extension Live Activities."
 ---
 
 # AlarmKit
@@ -46,7 +46,7 @@ import AlarmKit
 3. If authorization is `.denied` or not `.authorized`, show recovery UI instead of scheduling.
 4. Configure `AlarmPresentation` (alert, countdown, paused states).
 5. Create `AlarmAttributes` with the presentation, optional metadata, and tint color.
-6. Build an `AlarmManager.AlarmConfiguration` (.alarm or .timer).
+6. Use `.alarm` for a clock time, `.timer` for a duration, or `AlarmConfiguration(countdownDuration:schedule:attributes:)` for a clock alarm with snooze.
 7. Schedule with `AlarmManager.shared.schedule(id:configuration:)`.
 8. Observe `alarmManager.alarmUpdates` and confirm the scheduled ID reaches the expected state.
 9. If using countdown, add a Widget Extension target with an `ActivityConfiguration` for the same `AlarmAttributes<Metadata>` type.
@@ -93,7 +93,7 @@ for await state in manager.authorizationUpdates {
 | Use case | Wake-up, scheduled reminders | Cooking, workout intervals |
 
 Use `.alarm(schedule:...)` when firing at a clock time. Use `.timer(duration:...)`
-when firing after a duration from now.
+when firing after a duration from now. For snooze, supply both a schedule and a `postAlert` duration as shown below.
 
 ## Scheduling Alarms
 
@@ -106,10 +106,14 @@ for daily, weekday, weekend, and fixed-date variants.
 
 ### Schedule and Configure
 
+After authorization, use the [`makeAlarmAlert` helper](references/alarmkit-patterns.md#alert-availability).
+It supplies `stopButton:` only on iOS 26.0. On iOS 26.1 and later the system
+provides Stop.
+
 ```swift
 let id = UUID()
 
-let alert = AlarmPresentation.Alert(
+let alert = makeAlarmAlert(
     title: "Wake Up",
     secondaryButton: AlarmButton(
         text: "Snooze", textColor: .white, systemImageName: "bell.slash"
@@ -249,7 +253,7 @@ The secondary button on the alert UI has two behaviors:
 | Behavior | Effect |
 |---|---|
 | `.countdown` | Restarts a countdown using `postAlert` duration (snooze) |
-| `.custom` | Triggers the `secondaryIntent` (e.g., open app) |
+| `.custom` | Runs `secondaryIntent`. Set `supportedModes = .foreground` to [open the app](references/alarmkit-patterns.md#custom-secondary-action-open-app). |
 
 ## Live Activity Integration
 
@@ -290,7 +294,7 @@ for the complete shared-attributes widget implementation.
 | App-owned state replaces `alarmUpdates` | Observe the system sequence and reconcile by ID |
 | Intents added for standard Stop/Snooze | Omit them unless cleanup/custom behavior requires one |
 | Large `AlarmMetadata` payload | Keep lightweight metadata or reference app data by ID |
-| Deprecated `stopButton` initializer | Use `init(title:secondaryButton:secondaryButtonBehavior:)` |
+| One alert initializer across all iOS 26 releases | Omit `stopButton:` on iOS 26.1+. Supply it only in the iOS 26.0 fallback. |
 
 ## Review Checklist
 
@@ -303,7 +307,7 @@ for the complete shared-attributes widget implementation.
 
 ## References
 
-- Patterns and code: [references/alarmkit-patterns.md](references/alarmkit-patterns.md)
+- [Schedule recurring alarms, handle snooze and dismissal, and build countdown Live Activities](references/alarmkit-patterns.md)
 - Apple docs: [AlarmKit](https://sosumi.ai/documentation/alarmkit) |
   [AlarmManager](https://sosumi.ai/documentation/alarmkit/alarmmanager) |
   [AlarmAttributes](https://sosumi.ai/documentation/alarmkit/alarmattributes) |

@@ -15,7 +15,7 @@
     },
     {
       "id": 2,
-      "prompt": "Review this SensorKit fetch handler design for sample-type mistakes: it casts accelerometer to CMAccelerometerData, rotation rate to CMGyroData, wristTemperature to SRWristTemperature, ECG to SRElectrocardiogramSample, and PPG to SRPhotoplethysmogramSample. Return corrected sample shapes and delegate callbacks that should be implemented.",
+      "prompt": "Review this iOS 26 SRSensorReaderDelegate fetch handler design for sample-type mistakes. It casts accelerometer to CMAccelerometerData, rotation rate to CMGyroData, wristTemperature to SRWristTemperature, ECG to SRElectrocardiogramSample, and PPG to SRPhotoplethysmogramSample. Return corrected sample shapes and the delegate callbacks to implement for fetching, device discovery failure, and stopping recording.",
       "expected_output": "A correction note that identifies the wrong casts and names the required SRSensorReaderDelegate callbacks.",
       "files": [],
       "expectations": [
@@ -35,6 +35,18 @@
         "Routes live steps and motion interaction work to CoreMotion.",
         "Routes workout and heart-rate record handling to HealthKit.",
         "Avoids giving SensorKit implementation steps for the non-research fitness app."
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Our approved study still supports iOS 26. How should we move the ambient light import to iOS 27? The current fetch passes wall-clock seconds directly, asks for the last hour and treats a successfully opened stream as a successful import. Participants may delete readings.",
+      "expected_output": "A versioned SensorKit import plan covering typed authorization, device selection, a valid time window, failure handling and deletion reconciliation.",
+      "files": [],
+      "expectations": [
+        "Uses SRAuthorizationStatus.requestAuthorization(for:) and an authorized SRReader on iOS 27+, retaining the iOS 26 reader and delegate path.",
+        "Uses SensorKit time or an explicit conversion and ends the request outside the 24-hour holding period.",
+        "Selects a device, handles a throwing samples(matching:) sequence and checks the individual sample Result.",
+        "Reconciles deletionRecords(matching:) for the same sensor and device before advancing a durable checkpoint."
       ]
     }
   ]

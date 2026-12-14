@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent separates offline USDKit composition/payloads from RealityKit static loading and AR tracking, and bridges live stages with USDStageComponent automatic/manual modes and fixed allowsHitTesting.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Offline authoring in USDKit",
+      "description": "Keeps references, payloads (including `loadingPayloads: .none` for metadata inspection), variant sets, and `.usdz` export inside `USDKit`, isolated in a dedicated actor off the main thread.",
+      "max_score": 20
+    },
+    {
+      "name": "Static USDZ in RealityKit",
+      "description": "Recommends loading unchanged bundled `.usdz` assets directly with RealityKit (`ModelEntity(named:)` or `Entity(named:)`) instead of routing static assets through `USDKit`.",
+      "max_score": 20
+    },
+    {
+      "name": "USDStageComponent bridge modes",
+      "description": "Bridges the live edited `USDStage` using `USDStageComponent` (importing both `USDKit` and `RealityKit`), contrasting automatic mode with manual `USDStageComponent.render(_:to:at:)` mode and checking `RenderResult.status` / `RenderResult.errors`.",
+      "max_score": 25
+    },
+    {
+      "name": "Fixed allowsHitTesting rule",
+      "description": "Notes that `allowsHitTesting` on `USDStageComponent` is fixed at initialization and cannot be toggled afterward.",
+      "max_score": 15
+    },
+    {
+      "name": "RealityKit AR ownership",
+      "description": "Hands off `RealityView`, ARKit camera/plane anchoring (`AnchorEntity`), and tap/move gestures to `RealityKit` rather than duplicating AR runtime setup inside `USDKit`.",
+      "max_score": 20
+    }
+  ]
+}

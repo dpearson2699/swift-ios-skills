@@ -430,11 +430,12 @@ struct MailComposer: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: MFMailComposeViewController, context: Context) {
-        // Cannot update mail compose after presentation
+        context.coordinator.parent = self
     }
 
-    final class Coordinator: NSObject, MFMailComposeViewControllerDelegate {
-        let parent: MailComposer
+    @MainActor
+    final class Coordinator: NSObject, @MainActor MFMailComposeViewControllerDelegate {
+        var parent: MailComposer
 
         init(_ parent: MailComposer) { self.parent = parent }
 
@@ -811,7 +812,7 @@ struct NavigablePDFView: UIViewRepresentable {
 
 ## 9. MFMessageComposeViewController Wrapper
 
-Present the system SMS/MMS composer with pre-filled recipients, body, and optional attachments. Companion to Recipe 6 (MFMailComposeViewController).
+Present the system SMS/MMS composer with pre-filled recipients, body, and optional attachments. Companion to Recipe 5 (MFMailComposeViewController).
 
 ```swift
 import SwiftUI
@@ -847,11 +848,12 @@ struct MessageComposer: UIViewControllerRepresentable {
         _ uiViewController: MFMessageComposeViewController,
         context: Context
     ) {
-        // Cannot update message compose after presentation
+        context.coordinator.parent = self
     }
 
-    final class Coordinator: NSObject, MFMessageComposeViewControllerDelegate {
-        let parent: MessageComposer
+    @MainActor
+    final class Coordinator: NSObject, @MainActor MFMessageComposeViewControllerDelegate {
+        var parent: MessageComposer
 
         init(_ parent: MessageComposer) { self.parent = parent }
 

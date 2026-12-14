@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent catches MediaDeviceExtension container/entitlement isolation, discovery connection rules, MediaOutputDevice initializer requirements, realtime mirroring audio driver registration, and volumeChanged misuse.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Container app and entitlements",
+      "description": "Flags that `com.apple.developer.media-device-extension` cannot be combined with other managed entitlements and requires a dedicated delivery-only container app (entitlement on both targets), with matching `EXExtensionPointIdentifier` (`com.apple.media-device-extension`), `UTExportedTypeDeclarations` conforming to `public.media-sharing-protocol`, and `protocolType`.",
+      "max_score": 25
+    },
+    {
+      "name": "No persistent discovery sockets",
+      "description": "Flags opening persistent connections during `startDeviceDiscovery()` and requires connecting only after `activateDevice(_:session:for:)` and disconnecting in `deactivateDevice(_:session:)`.",
+      "max_score": 15
+    },
+    {
+      "name": "MediaOutputDevice init contract",
+      "description": "Flags `MediaOutputDevice` construction errors, requiring the failable `init?` with a stable `id: UUID` (not a `String`) and `requiredNetworkEndpoints: [NWEndpoint]`.",
+      "max_score": 20
+    },
+    {
+      "name": "Mirroring capabilities and driver",
+      "description": "States that `.realtimeVideoStreaming` must also include `.realtimeAudioStreaming` and that `startRealtimeSampleDelivery(session:)` (`RealtimeSampleHandling`) must promptly publish an Audio Server Driver plug-in via `AudioServerPlugInRegisterMediaDeviceExtension(_:_:)` matching `device.id` UID and `kAudioDeviceTransportTypeRemoteScreen`.",
+      "max_score": 25
+    },
+    {
+      "name": "External-only volumeChanged",
+      "description": "Flags calling `routingManager.volumeChanged(for:)` inside `setVolume(_:for:)`, clarifying it must be called only for external hardware-initiated volume changes.",
+      "max_score": 15
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 ---
 name: app-clips
-description: "Build iOS App Clips with invocation URLs, App Clip Codes, NFC, QR codes, Safari banners, Maps, Messages, target setup, App Store Connect experiences, size/capability constraints, NSUserActivity routing, SKOverlay promotion, App Group/keychain handoff, ephemeral notifications, location confirmation, and full-app migration. Use when creating App Clips or wiring App Clip invocation, experience configuration, or full-app handoff."
+description: "Build iOS App Clips from invocation through full-app migration. Use when creating an App Clip target, configuring invocation URLs, App Clip Codes, NFC, QR codes, or Safari Smart App Banners, handling NSUserActivity routing, enforcing size and capability limits, promoting the full app with SKOverlay, or migrating data via App Groups and Keychain."
 ---
 
 # App Clips
@@ -82,7 +82,7 @@ Choose and measure the applicable limit using
 
 ### Designing a marketing-only or web-view-heavy App Clip
 
-App Clips should let people complete a focused task or full demo without installing the app. Avoid marketing-only clips, ad-heavy flows, splash screens, launch-blocking downloads, repeated install prompts, and web-view-heavy experiences that would work better as a website.
+App Clips should let people complete a focused task or full demo without installing the app. Exclude ads and marketing-only flows. Avoid splash screens, launch-blocking downloads, repeated install prompts and web views that would work better as a website.
 
 ## Review Checklist
 
@@ -98,9 +98,9 @@ Do not ship until every applicable gate passes; fix failures and rerun the same 
 
 ## References
 
-- [Routing and experiences](references/routing-and-experiences.md)
-- [Data handoff, notifications, and location](references/data-handoff-notifications-location.md)
-- [Size, capabilities, and promotion](references/size-capabilities-and-promotion.md)
+- [Configure invocation URLs and test QR, NFC and web experiences](references/routing-and-experiences.md)
+- [Move data to the full app, request ephemeral notifications or verify location](references/data-handoff-notifications-location.md)
+- [Check binary size and capabilities before promoting the full app](references/size-capabilities-and-promotion.md)
 - [App Clips framework](https://sosumi.ai/documentation/appclip/)
 - [Creating an App Clip with Xcode](https://sosumi.ai/documentation/appclip/creating-an-app-clip-with-xcode/)
 - [Configuring App Clip experiences](https://sosumi.ai/documentation/appclip/configuring-the-launch-experience-of-your-app-clip/)

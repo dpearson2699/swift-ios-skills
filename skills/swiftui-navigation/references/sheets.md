@@ -11,6 +11,7 @@
 - [Example: sheets that need their own navigation](#example-sheets-that-need-their-own-navigation)
 - [Design choices to keep](#design-choices-to-keep)
 - [iOS 26 Presentation Sizing](#ios-26-presentation-sizing)
+- [iOS 27 Sheet Transitions, Environment Resets, and Item-Driven Dialogs](#ios-27-sheet-transitions-environment-resets-and-item-driven-dialogs)
 - [Pitfalls](#pitfalls)
 
 ## Intent
@@ -172,6 +173,50 @@ On macOS 15+, show a confirmation dialog when the user tries to dismiss a sheet 
 - For `dismissalConfirmationDialog`, the Cancel action is included automatically and prevents dismissal.
 - All other action buttons allow dismissal to proceed.
 - Use `.keyboardShortcut(.defaultAction)` to set the default button
+
+## iOS 27 Sheet Transitions, Environment Resets, and Item-Driven Dialogs
+
+### Cross-Fade Sheet Transition (iOS 27.0+)
+
+Use `.navigationTransition(.crossFade)` on sheet content when a sheet should fade in over content instead of sliding upward.
+
+```swift
+.sheet(item: $selectedItem) { item in
+    EditItemSheet(item: item)
+        .presentationDetents([.medium])
+        .navigationTransition(.crossFade)
+}
+```
+
+### Sheet and Popover Environment Resets (iOS 27.0+)
+
+In apps built with the iOS 27.0 SDK, `controlSize`, `buttonSizing`, `buttonRepeatBehavior`, `menuIndicatorVisibility`, and `ButtonBorderShape` reset to their default values inside sheets and popovers. Apply those modifiers inside the presented view when custom control styling should carry into the modal.
+
+### Item- and Error-Driven Alerts and Confirmation Dialogs (Xcode 27+)
+
+Bind optional state directly. Here `SaveError` conforms to `LocalizedError`,
+and `SaveDetails` holds the failed operation’s retry data. Present one
+alert at a time.
+
+```swift
+@State private var details: SaveDetails?
+@State private var error: SaveError?
+
+content
+    .alert("Save failed.", item: $details) { details in
+        Button("Retry") { retry(details) }
+        Button("Cancel", role: .cancel) {}
+    } message: { details in
+        Text(details.reason)
+    }
+    .alert(error: $error) {
+        Button("OK", role: .cancel) {}
+    }
+```
+
+- [`alert(_:item:actions:message:)`](https://sosumi.ai/documentation/swiftui/view/alert(_:item:actions:message:)) accepts a string or `LocalizedStringKey` title from iOS 15 and `LocalizedStringResource` from iOS 16. The overload with a message has no `Text` title variant.
+- [`alert(error:actions:)`](https://sosumi.ai/documentation/swiftui/view/alert(error:actions:)) takes a zero-argument action closure. Adding `message:` passes the error to both closures. With Xcode 27, `LocalizedError` works on iOS 15+. Other `Error` types need iOS 27+.
+- An action clears the binding. SwiftUI ignores changes to the item while the alert is visible.
 
 ## Pitfalls
 

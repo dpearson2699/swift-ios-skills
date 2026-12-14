@@ -1,6 +1,6 @@
 ---
 name: app-intents
-description: "Implement App Intents for Siri, Shortcuts, Spotlight, widgets, Control Center, and Apple Intelligence on iOS. Covers AppIntent actions, AppEntity and EntityQuery models, AppShortcutsProvider phrases, IndexedEntity Spotlight indexing, WidgetConfigurationIntent, SnippetIntent, and assistant schemas. Use when exposing app actions or entities to system surfaces."
+description: "Expose app actions to Siri, Shortcuts, Spotlight, and widgets using App Intents. Use when defining AppIntent actions, querying AppEntity values, registering phrases, building interactive snippets, migrating schemas, or writing AppIntentsTesting UI tests. For Siri playback use mediaintents. For chat suggestions use suggestedactions."
 ---
 
 # App Intents (iOS 26+)
@@ -19,6 +19,7 @@ Shortcuts, Spotlight, widgets, Control Center, and Apple Intelligence.
 - [AppShortcutsProvider](#appshortcutsprovider)
 - [System Surface Integration](#system-surface-integration)
 - [iOS 26 Additions](#ios-26-additions)
+- [iOS 27 Updates, Testing, and Boundaries](#ios-27-updates-testing-and-boundaries)
 - [Common Mistakes](#common-mistakes)
 - [Review Checklist](#review-checklist)
 - [References](#references)
@@ -71,8 +72,8 @@ The system instantiates the struct via `init()`, sets parameters, then calls
 
 ```swift
 struct OrderSoupIntent: AppIntent {
-    static var title: LocalizedStringResource = "Order Soup"
-    static var description = IntentDescription("Place a soup order.")
+    static let title: LocalizedStringResource = "Order Soup"
+    static let description: IntentDescription? = IntentDescription("Place a soup order.")
 
     @Parameter(title: "Soup") var soup: SoupEntity
     @Parameter(title: "Quantity", default: 1) var quantity: Int
@@ -88,8 +89,11 @@ struct OrderSoupIntent: AppIntent {
 }
 ```
 
-Optional members: `description` (`IntentDescription`), `openAppWhenRun` (`Bool`),
-`isDiscoverable` (`Bool`), `authenticationPolicy` (`IntentAuthenticationPolicy`).
+Use immutable metadata for fixed values. On iOS 26+, set
+[`supportedModes`](https://sosumi.ai/documentation/appintents/appintent/supportedmodes)
+for background execution, immediate foreground presentation or a dynamic
+transition. Migrate `openAppWhenRun` when updating older intents. Set
+`isDiscoverable` and `authenticationPolicy` separately.
 
 ## `@Parameter`
 
@@ -158,7 +162,7 @@ appropriate for App Intents lifecycles.
 ```swift
 struct SoupEntity: AppEntity {
     static let defaultQuery = SoupEntityQuery()
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Soup"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Soup"
     var id: String
 
     @Property(title: "Name") var name: String
@@ -169,7 +173,9 @@ struct SoupEntity: AppEntity {
     }
 
     init(from soup: Soup) {
-        self.id = soup.id; self.name = soup.name; self.price = soup.price
+        self.id = soup.id
+        self.name = soup.name
+        self.price = soup.price
     }
 }
 ```
@@ -226,7 +232,7 @@ Use for single-instance entities like app settings.
 ```swift
 struct AppSettingsEntity: UniqueAppEntity {
     static let defaultQuery = AppSettingsQuery()
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Settings"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Settings"
     var displayRepresentation: DisplayRepresentation { "App Settings" }
 
     var id: String { "app-settings" }
@@ -256,9 +262,9 @@ identifiers.
 enum SoupSize: String, AppEnum {
     case small, medium, large
 
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Size"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Size"
 
-    static var caseDisplayRepresentations: [SoupSize: DisplayRepresentation] = [
+    static let caseDisplayRepresentations: [SoupSize: DisplayRepresentation] = [
         .small: "Small",
         .medium: "Medium",
         .large: "Large"
@@ -298,7 +304,7 @@ struct MyAppShortcuts: AppShortcutsProvider {
         )
     }
 
-    static var shortcutTileColor: ShortcutTileColor = .navy
+    static let shortcutTileColor: ShortcutTileColor = .navy
 }
 ```
 
@@ -323,7 +329,7 @@ Display interactive snippets in system UI:
 
 ```swift
 struct OrderStatusSnippet: SnippetIntent {
-    static var title: LocalizedStringResource = "Order Status"
+    static let title: LocalizedStringResource = "Order Status"
     func perform() async throws -> some IntentResult & ShowsSnippetView {
         let status = await OrderTracker.currentStatus()
         return .result(view: OrderStatusSnippetView(status: status))
@@ -331,7 +337,7 @@ struct OrderStatusSnippet: SnippetIntent {
 }
 
 struct CheckOrderStatusIntent: AppIntent {
-    static var title: LocalizedStringResource = "Check Order Status"
+    static let title: LocalizedStringResource = "Check Order Status"
     func perform() async throws -> some IntentResult & ShowsSnippetIntent {
         .result(snippetIntent: OrderStatusSnippet())
     }
@@ -385,6 +391,24 @@ inside the App Intents query; call an existing bounded app search or image-match
 service instead, with explicit result caps and timeouts when work may exceed a
 system UI budget.
 
+## iOS 27 Updates, Testing, and Boundaries
+
+Read [the migration and testing guide](references/ios27-and-testing.md) for
+schema replacements, entity collections, cancellation and target setup.
+
+- For iOS 27, migrate `.photos.openAsset` to `.system.open`, domain searches
+  to `.system.searchInApp` and audiobook playback to `.audio.playAudio`.
+  Keep each `AppEntity` and its nested values within the cumulative 10 MB limit.
+- Use `AppIntentsTesting` in a UI testing target signed by the same team. Launch
+  the app, then look up intents with `IntentDefinitions(bundleIdentifier:)`.
+  On iOS 26, unit-test the underlying service and exercise Shortcuts manually.
+- Use `mediaintents` for Siri playback with `AudioSearch` and `IntentValueQuery`.
+  Use `suggestedactions` for inline suggestions in a conversation. The
+  `.messages` schemas expose actions to Siri and Shortcuts.
+- The iOS 27.2 SDK lacks `VideoSearch`, `CardSnippet` and Siri AI Developer
+  Preview symbols. A runtime check alone cannot compile missing symbols.
+  Consult the version table before adopting 27.3 APIs.
+
 ## Common Mistakes
 
 1. **Exposing too much app model state through AppEntity.** Prefer dedicated
@@ -413,6 +437,7 @@ system UI budget.
 9. **Using deprecated `@Assistant*` schema macros.** Use `@AppIntent(schema:)`, `@AppEntity(schema:)`, and `@AppEnum(schema:)`.
 10. **Blocking or side-effecting perform().** Use `await` for I/O; keep `SnippetIntent.perform()` side-effect-free because the system may rerun it.
 11. **Mutating sensitive state from system surfaces without a guard.** Use confirmation and/or authentication for actions such as door locks, lights, purchases, and deletes.
+12. **Relying on preview-only schemas in production.** Test the distribution build with the shipping SDK and retain a supported action.
 
 ## Review Checklist
 
@@ -428,10 +453,12 @@ system UI budget.
 - [ ] Control Center intents conform to `ControlConfigurationIntent`; widget intents to `WidgetConfigurationIntent`; no-default control parameters are optional
 - [ ] Sensitive App Intents request confirmation and/or authentication before mutating state
 - [ ] Visual Intelligence `IntentValueQuery` uses `SemanticContentDescriptor`, bounded results, opening paths, and iOS 26 availability
-- [ ] No deprecated `@AssistantIntent` / `@AssistantEntity` / `@AssistantEnum` schema macros
+- [ ] Schema and execution mode are available in the target SDK, OS and distribution channel
+- [ ] Out-of-process tests run in a UI testing target with matching signing
 - [ ] `perform()` uses async/await (no blocking); runs in expected isolation context; intent types are `Sendable`
 
 ## References
 
 - Read [references/system-surfaces.md](references/system-surfaces.md) for Siri, widgets, Control Center, and Spotlight integration patterns.
+- [Migrate iOS 27 schemas and test intents in a running app](references/ios27-and-testing.md)
 - See [references/appintents-advanced.md](references/appintents-advanced.md) for `@Parameter` variants, EntityPropertyQuery, assistant schemas, focus filters, SiriKit migration, error handling, confirmation flows, authentication, URL-representable types, and Spotlight indexing details.

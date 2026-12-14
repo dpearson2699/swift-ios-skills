@@ -10,16 +10,16 @@
 
 - [Core Security Types](#core-security-types)
 - [Trust Evaluation APIs](#trust-evaluation-apis)
-  - [SecTrustEvaluateAsyncWithError — recommended async API (iOS 13+)](#sectrustevaluateasyncwitherror-recommended-async-api-ios-13)
-  - [SecTrustEvaluateWithError — synchronous, still current (iOS 12+)](#sectrustevaluatewitherror-synchronous-still-current-ios-12)
-  - [SecTrustEvaluate — deprecated since iOS 13](#sectrustevaluate-deprecated-since-ios-13)
+  - [SecTrustEvaluateAsyncWithError — recommended async API (iOS 13+)](#sectrustevaluateasyncwitherror--recommended-async-api-ios-13)
+  - [SecTrustEvaluateWithError — synchronous, still current (iOS 12+)](#sectrustevaluatewitherror--synchronous-still-current-ios-12)
+  - [SecTrustEvaluate — deprecated since iOS 13](#sectrustevaluate--deprecated-since-ios-13)
   - [SecTrustResultType reference](#sectrustresulttype-reference)
 - [Custom Trust Policy Configuration](#custom-trust-policy-configuration)
 - [Four Pinning Strategies](#four-pinning-strategies)
-  - [Leaf certificate pinning — breaks on every renewal](#leaf-certificate-pinning-breaks-on-every-renewal)
-  - [Intermediate CA pinning — 5–10 year validity window](#intermediate-ca-pinning-510-year-validity-window)
-  - [SPKI hash pinning — survives renewal with same key pair](#spki-hash-pinning-survives-renewal-with-same-key-pair)
-  - [NSPinnedDomains — declarative pinning, zero code (iOS 14+)](#nspinneddomains-declarative-pinning-zero-code-ios-14)
+  - [Leaf certificate pinning — breaks on every renewal](#leaf-certificate-pinning--breaks-on-every-renewal)
+  - [Intermediate CA pinning](#intermediate-ca-pinning)
+  - [SPKI hash pinning — survives renewal with same key pair](#spki-hash-pinning--survives-renewal-with-same-key-pair)
+  - [NSPinnedDomains — declarative pinning, zero code (iOS 14+)](#nspinneddomains--declarative-pinning-zero-code-ios-14)
   - [Pinning Strategy Decision Matrix](#pinning-strategy-decision-matrix)
 - [SecCertificate and SecIdentity](#seccertificate-and-secidentity)
   - [Creating certificates from DER data](#creating-certificates-from-der-data)
@@ -53,49 +53,50 @@ Three trust evaluation functions exist. Only two are current.
 
 ### SecTrustEvaluateAsyncWithError — recommended async API (iOS 13+)
 
-```swift
-func SecTrustEvaluateAsyncWithError(
-    _ trust: SecTrust,
-    _ queue: dispatch_queue_t,
-    _ result: @escaping (SecTrust, Bool, CFError?) -> Void
-) -> OSStatus
-```
+Call [`SecTrustEvaluateAsyncWithError`](https://sosumi.ai/documentation/security/sectrustevaluateasyncwitherror(_:_:_:))
+from the same dispatch queue you pass to it. On `errSecSuccess` the
+callback runs exactly once, potentially before the function returns.
+Any other status means the callback will never run. Resume the
+continuation from that status path or from the callback.
 
-The callback receives a Boolean result and optional error. The callback may fire synchronously if the trust object has a cached result. Always dispatch on a **background queue** — evaluation may perform network access for intermediate certificate fetching or revocation checks.
+On iOS 17+ and macOS 14+, a `DispatchSerialQueue` can run the actor.
+Transfer a distinct trust object with `sending` and leave the evaluation
+on that queue.
 
 ```swift
-// ✅ CORRECT: Async trust evaluation with proper error handling
-func evaluateTrust(_ trust: SecTrust, completion: @escaping (Bool, Error?) -> Void) {
-    let queue = DispatchQueue.global(qos: .userInitiated)
-    queue.async {
-        let status = SecTrustEvaluateAsyncWithError(trust, queue) { _, result, error in
-            completion(result, error as Error?)
-        }
-        if status != errSecSuccess {
-            completion(false, NSError(domain: NSOSStatusErrorDomain, code: Int(status)))
-        }
-    }
+import Dispatch
+import Foundation
+import Security
+
+enum TrustEvaluationError: Error, Sendable {
+    case untrusted
+    case evaluationFailed(OSStatus)
 }
-```
 
-Trust evaluation remains exposed through synchronous or callback-based Security APIs in current SDKs. Wrap manually when you need Swift concurrency:
+actor TrustEvaluator {
+    private let queue: DispatchSerialQueue
 
-```swift
-// ✅ CORRECT: Swift concurrency wrapper
-func evaluateTrust(_ trust: SecTrust) async throws -> Bool {
-    try await withCheckedThrowingContinuation { continuation in
-        let queue = DispatchQueue.global(qos: .userInitiated)
-        queue.async {
-            let status = SecTrustEvaluateAsyncWithError(trust, queue) { _, result, error in
-                if result {
-                    continuation.resume(returning: true)
+    nonisolated var unownedExecutor: UnownedSerialExecutor {
+        queue.asUnownedSerialExecutor()
+    }
+
+    init(label: String = "com.example.trust-evaluator") {
+        self.queue = DispatchSerialQueue(label: label, qos: .userInitiated)
+    }
+
+    func evaluate(_ trust: sending SecTrust) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            let status = SecTrustEvaluateAsyncWithError(trust, queue) { _, trusted, error in
+                if trusted {
+                    continuation.resume()
+                } else if let error {
+                    continuation.resume(throwing: error)
                 } else {
-                    continuation.resume(throwing: error! as Error)
+                    continuation.resume(throwing: TrustEvaluationError.untrusted)
                 }
             }
             if status != errSecSuccess {
-                continuation.resume(throwing: NSError(
-                    domain: NSOSStatusErrorDomain, code: Int(status)))
+                continuation.resume(throwing: TrustEvaluationError.evaluationFailed(status))
             }
         }
     }
@@ -104,11 +105,9 @@ func evaluateTrust(_ trust: SecTrust) async throws -> Bool {
 
 ### SecTrustEvaluateWithError — synchronous, still current (iOS 12+)
 
-```swift
-func SecTrustEvaluateWithError(_ trust: SecTrust, _ error: UnsafeMutablePointer<CFError?>?) -> Bool
-```
-
-**Not deprecated.** Valid inside `URLSessionDelegate` callbacks (already off main thread). Apple's warning: do not call from the main run loop — it may require network access.
+[`SecTrustEvaluateWithError`](https://sosumi.ai/documentation/security/sectrustevaluatewitherror(_:_:))
+can block on network access. Keep it off the main thread. For URLSession,
+check the configured delegate queue before doing synchronous evaluation.
 
 ### SecTrustEvaluate — deprecated since iOS 13
 
@@ -140,197 +139,79 @@ Modern `SecTrustEvaluateWithError` collapses this to a Boolean. Treat only `.uns
 
 ## Custom Trust Policy Configuration
 
-```swift
-// ✅ CORRECT: SSL policy with hostname verification
-let policy = SecPolicyCreateSSL(true, "api.example.com" as CFString)
-// true = server evaluation; hostname enables SNI matching
-
-var trust: SecTrust?
-SecTrustCreateWithCertificates(certificateChain as CFTypeRef, policy, &trust)
-```
+Prefer the trust policy URLSession supplies. For an independent check,
+build a server SSL policy with the expected hostname. A custom anchor
+changes the set of issuers the app accepts. Specify whether system anchors
+should also qualify. Check every setup status before evaluating.
 
 ```swift
-// ✅ CORRECT: Custom anchor while preserving system trust store
-SecTrustSetAnchorCertificates(trust, [customRootCA] as CFArray)
-SecTrustSetAnchorCertificatesOnly(trust, false)  // false = ALSO trust system anchors
+func makeServerTrust(
+    chain: [SecCertificate],
+    host: String,
+    anchors: [SecCertificate],
+    includeSystemAnchors: Bool
+) throws -> SecTrust {
+    guard !host.isEmpty, !chain.isEmpty, !anchors.isEmpty else {
+        throw TrustEvaluationError.evaluationFailed(errSecParam)
+    }
+    let policy = SecPolicyCreateSSL(true, host as CFString)
+    var result: SecTrust?
+    let created = SecTrustCreateWithCertificates(chain as CFArray, policy, &result)
+    guard created == errSecSuccess else { throw TrustEvaluationError.evaluationFailed(created) }
+    guard let trust = result else { throw TrustEvaluationError.untrusted }
+    let added = SecTrustSetAnchorCertificates(trust, anchors as CFArray)
+    guard added == errSecSuccess else { throw TrustEvaluationError.evaluationFailed(added) }
+    let scoped = SecTrustSetAnchorCertificatesOnly(trust, !includeSystemAnchors)
+    guard scoped == errSecSuccess else { throw TrustEvaluationError.evaluationFailed(scoped) }
+    return trust
+}
 ```
 
-```swift
-// ❌ INCORRECT: Missing SecTrustSetAnchorCertificatesOnly
-SecTrustSetAnchorCertificates(trust, [customRootCA] as CFArray)
-// Without SecTrustSetAnchorCertificatesOnly(trust, false), ALL system anchors
-// are silently disabled — only your custom CA is trusted!
-```
-
-```swift
-// ❌ INCORRECT: nil hostname disables hostname verification entirely
-let policy = SecPolicyCreateSSL(true, nil)
-// Any valid certificate for ANY domain now passes — MITM vector
-```
-
----
+[`SecTrustSetAnchorCertificatesOnly`](https://sosumi.ai/documentation/security/sectrustsetanchorcertificatesonly(_:_:))
+takes `true` for a private hierarchy only and `false` to also allow
+built-in roots. Choose the policy for the specific host.
 
 ## Four Pinning Strategies
 
+Most apps should rely on default system TLS trust, which combines App Transport Security, Certificate Transparency, and Apple's revocation infrastructure without pin-lockout risk. When your threat model requires opt-in pinning, prefer declarative [`NSPinnedDomains`](https://sosumi.ai/documentation/bundleresources/information-property-list/nsapptransportsecurity/nspinneddomains) before introducing custom delegate logic.
+
 ### Leaf certificate pinning — breaks on every renewal
 
-Commercial TLS certificates expire every 90 days (Let's Encrypt) to 398 days (CA/Browser Forum maximum). When the server renews, the certificate bytes change (new serial, validity dates, signature) and the pin breaks. Users are locked out until an App Store update ships.
+Matching the exact leaf certificate bytes breaks when a renewal changes
+the serial number or validity period, even with the same key. Avoid this
+strategy unless you control the entire certificate lifecycle and have a
+tested recovery path.
 
-```swift
-// ❌ DANGEROUS: Leaf pinning that breaks on every certificate renewal
-guard let chain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate],
-      let serverCert = chain.first else {
-    completionHandler(.cancelAuthenticationChallenge, nil)
-    return
-}
-let serverCertData = SecCertificateCopyData(serverCert) as Data
-let localCertData = // loaded from bundle .cer file
+### Intermediate CA pinning
 
-if serverCertData == localCertData {
-    completionHandler(.useCredential, URLCredential(trust: serverTrust))
-} else {
-    // WILL fire when the certificate renews, locking out all users
-    completionHandler(.cancelAuthenticationChallenge, nil)
-}
-```
-
-**Verdict**: never use in production unless you control the full certificate lifecycle AND can update pins without App Store review.
-
-### Intermediate CA pinning — 5–10 year validity window
-
-Pin an intermediate CA certificate. Any leaf issued by that CA passes the check. The server can freely renew its leaf certificate.
-
-```swift
-// ✅ CORRECT: Intermediate CA pinning (resilient to leaf renewal)
-guard let chain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate] else {
-    completionHandler(.cancelAuthenticationChallenge, nil)
-    return
-}
-
-let pinnedIntermediateData = // load intermediate CA .cer from bundle
-
-for cert in chain {
-    let certData = SecCertificateCopyData(cert) as Data
-    if certData == pinnedIntermediateData {
-        completionHandler(.useCredential, URLCredential(trust: serverTrust))
-        return
-    }
-}
-completionHandler(.cancelAuthenticationChallenge, nil)
-```
-
-**Tradeoff**: trusts any certificate from that CA, not just yours. If the CA is compromised, a same-CA certificate could impersonate your server.
+Configure `NSPinnedCAIdentities` to allow chains containing an expected CA
+public key. A renewed leaf can still pass. The hostname and system trust
+checks continue to apply. Test a backup pin before rotating issuers.
 
 ### SPKI hash pinning — survives renewal with same key pair
 
-Hashes the SubjectPublicKeyInfo (SPKI) structure. When certificates renew **with the same key pair**, the SPKI stays identical. This is the **recommended programmatic approach**.
+Hashing the DER-encoded `SubjectPublicKeyInfo` (SPKI) structure lets a server renew its leaf certificate without breaking pins whenever the key pair stays unchanged. Prefer [`NSPinnedDomains`](https://sosumi.ai/documentation/bundleresources/information-property-list/nsapptransportsecurity/nspinneddomains) whenever static `Info.plist` pins fit your release cycle, because the OS handles full TLS trust evaluation and SPKI extraction directly.
 
-**Critical correctness issue**: `SecKeyCopyExternalRepresentation` returns raw key bytes **without** the ASN.1 SPKI header. You must prepend the correct header before hashing. Omitting this produces incorrect hashes that won't match pins generated via OpenSSL.
+Avoid hand-coding ASN.1 header byte arrays around raw key bytes from `SecKeyCopyExternalRepresentation`. That API returns raw PKCS#1 (RSA) or ANSI X9.63 (EC) key material without the DER `SubjectPublicKeyInfo` wrapper, and fixed byte prefixes break across key algorithms, elliptic curves, key sizes, and non-default RSA exponents.
 
-The code below uses current APIs with proper SPKI construction. Do not hash raw key bytes directly; they lack the ASN.1 SPKI header expected by common pin-generation workflows.
+When dynamic pin sets or custom operational requirements make programmatic SPKI pinning unavoidable, enforce four defensive controls.
 
-```swift
-// ✅ CORRECT: SPKI hash pinning with ASN.1 header and modern APIs
-class SPKIPinningDelegate: NSObject, URLSessionDelegate {
+- **Use a vetted SPKI source.** Read the DER-encoded X.509 certificate with `SecCertificateCopyData`, extract its `SubjectPublicKeyInfo` DER bytes using a maintained ASN.1 and X.509 parser such as `swift-certificates`, then hash those bytes with `CryptoKit.SHA256` and Base64-encode the digest.
+- **Run normal system trust first.** Evaluate `serverTrust` through `SecTrustEvaluateWithError` (only on a non-main queue) or `SecTrustEvaluateAsyncWithError` before comparing pins and reject any chain that fails normal validation.
+- **Verify the hostname.** Confirm `challenge.protectionSpace.host` matches the intended pinned domain before applying pin checks, and return `.performDefaultHandling` for unrelated hosts so normal system trust stays intact.
+- **Plan for rotation.** Ship at least two pins (a primary pin plus a backup pin from an independent key pair or CA), verify key and certificate rotation in staging before shipping, and never offer a user bypass when pin matching fails.
 
-    // ASN.1 headers for reconstructing SPKI from raw key data
-    private static let rsa2048Header: [UInt8] = [
-        0x30, 0x82, 0x01, 0x22, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86,
-        0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00, 0x03, 0x82, 0x01, 0x0f, 0x00
-    ]
-    private static let ecP256Header: [UInt8] = [
-        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
-        0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03,
-        0x42, 0x00
-    ]
-
-    private let pinnedHashes: Set<String>  // Base64(SHA256(SPKI))
-
-    init(pinnedHashes: Set<String>) {
-        self.pinnedHashes = pinnedHashes
-    }
-
-    func urlSession(_ session: URLSession,
-                    didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition,
-                                                  URLCredential?) -> Void) {
-        guard challenge.protectionSpace.authenticationMethod
-                == NSURLAuthenticationMethodServerTrust,
-              let serverTrust = challenge.protectionSpace.serverTrust else {
-            completionHandler(.performDefaultHandling, nil)
-            return
-        }
-
-        // Step 1: ALWAYS validate the chain via system trust first
-        guard SecTrustEvaluateWithError(serverTrust, nil) else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
-        }
-
-        // Step 2: Walk chain and check SPKI hashes
-        guard let chain = SecTrustCopyCertificateChain(serverTrust)
-                as? [SecCertificate] else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
-        }
-
-        for cert in chain {
-            if let hash = spkiHash(for: cert), pinnedHashes.contains(hash) {
-                completionHandler(.useCredential, URLCredential(trust: serverTrust))
-                return
-            }
-        }
-        completionHandler(.cancelAuthenticationChallenge, nil)
-    }
-
-    private func spkiHash(for certificate: SecCertificate) -> String? {
-        guard let publicKey = SecCertificateCopyKey(certificate),
-              let keyData = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?,
-              let attrs = SecKeyCopyAttributes(publicKey) as? [CFString: Any],
-              let keyType = attrs[kSecAttrKeyType] as? String,
-              let keySize = attrs[kSecAttrKeySizeInBits] as? Int else { return nil }
-
-        let header: [UInt8]
-        switch (keyType, keySize) {
-        case (kSecAttrKeyTypeRSA as String, 2048): header = Self.rsa2048Header
-        case (kSecAttrKeyTypeRSA as String, 4096):
-            // Add RSA-4096 header for production use
-            return nil
-        case (kSecAttrKeyTypeECSECPrimeRandom as String, 256):
-            header = Self.ecP256Header
-        default: return nil
-        }
-
-        var spki = Data(header)
-        spki.append(keyData)
-
-        var hash = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-        spki.withUnsafeBytes {
-            _ = CC_SHA256($0.baseAddress, CC_LONG(spki.count), &hash)
-        }
-        return Data(hash).base64EncodedString()
-    }
-}
-```
-
-Generate expected SPKI hashes from the command line:
+Generate expected Base64 SHA-256 SPKI hashes from a PEM certificate file with OpenSSL.
 
 ```bash
-# From a PEM certificate file:
 openssl x509 -in cert.pem -noout -pubkey | \
-  openssl pkey -pubin -outform der | \
-  openssl dgst -sha256 -binary | openssl enc -base64
-
-# From a live server:
-openssl s_client -connect api.example.com:443 </dev/null 2>/dev/null | \
-  openssl x509 -pubkey -noout | \
   openssl pkey -pubin -outform der | \
   openssl dgst -sha256 -binary | openssl enc -base64
 ```
 
 ### NSPinnedDomains — declarative pinning, zero code (iOS 14+)
 
-Apple's recommended approach. Enforced automatically by `URLSession` via ATS. Uses SPKI hashes.
+Apple's documented declarative pinning mechanism ([`NSPinnedDomains`](https://sosumi.ai/documentation/bundleresources/information-property-list/nsapptransportsecurity/nspinneddomains)), available on iOS 14+, iPadOS 14+, macOS 11+, and visionOS 1+. Enforced automatically by `URLSession` via ATS using SPKI hashes while preserving normal ATS and system anchor-trust checks.
 
 ```xml
 <!-- ✅ CORRECT: CA identity pinning with backup pin via NSPinnedDomains -->
@@ -359,24 +240,25 @@ Apple's recommended approach. Enforced automatically by `URLSession` via ATS. Us
 </dict>
 ```
 
-Available keys per pinned domain:
+Each pinned domain dictionary supports three keys.
 
-- **`NSPinnedCAIdentities`** — matches any intermediate or root in the chain (logical OR within array)
-- **`NSPinnedLeafIdentities`** — matches the leaf certificate only
-- **`NSIncludesSubdomains`** — covers first-level subdomains when `true`
+- **`NSPinnedCAIdentities`** — matches any CA or sub-CA certificate in the chain (logical OR within the array)
+- **`NSPinnedLeafIdentities`** — matches the leaf certificate only (logical OR within the array)
+- **`NSIncludesSubdomains`** — extends the pinning configuration to subdomains of the given domain when `true`
 
-If **both** `NSPinnedCAIdentities` and `NSPinnedLeafIdentities` are specified, ATS requires a match in **each** category (AND between categories, OR within each).
+If **both** `NSPinnedCAIdentities` and `NSPinnedLeafIdentities` are specified, ATS requires a match in **each** category (AND between categories, OR within each). Pinning leaves all other ATS and system trust requirements unchanged.
 
-**Limitations**: works with `URLSession` and `WKWebView` (iOS 16+ after earlier bugs were fixed). Does not work with `SFSafariViewController`. Pins are visible in `Info.plist` and cannot be updated without an app update.
+`NSPinnedDomains` applies to `URLSession` and `WKWebView` (iOS 16+) and does not apply to `SFSafariViewController`. Pins live in `Info.plist`, so rotating them requires an app update unless a backup pin is already shipped.
 
 ### Pinning Strategy Decision Matrix
 
-| Strategy         | Resilience                        | Specificity                | Update Frequency     | Best For                         |
-| ---------------- | --------------------------------- | -------------------------- | -------------------- | -------------------------------- |
-| Leaf certificate | ❌ Breaks every 90–398 days       | Highest — exact cert match | Every renewal        | Never in production              |
-| Intermediate CA  | ✅ 5–10 years                     | Medium — all certs from CA | Rarely               | Single-CA-provider apps          |
-| SPKI hash (code) | ✅ Survives renewal with same key | High — specific key        | Only on key rotation | Dynamic pinsets, custom logic    |
-| NSPinnedDomains  | ✅ Survives renewal with same key | High — SPKI-based          | Only on key rotation | **Default choice for most apps** |
+| Strategy             | Resilience                         | Specificity                      | Update Frequency     | Best For                                       |
+| -------------------- | ---------------------------------- | -------------------------------- | -------------------- | ---------------------------------------------- |
+| Default system trust | Survives all standard renewals     | System trust + ATS + CT          | Automatic via OS     | **Default choice for most apps**               |
+| `NSPinnedDomains`    | Survives renewal with same key/CA  | High — SPKI-based, OS-enforced   | Only on key rotation | **Default choice for opt-in pinning**          |
+| Intermediate CA      | Depends on CA key lifetime | Medium — all certs from CA    | Rarely               | Single-CA-provider apps using declarative pins |
+| SPKI hash (code)     | Survives renewal with same key     | High — vetted X.509 SPKI parser  | Only on key rotation | Dynamic pinsets when `Info.plist` pins cannot fit |
+| Leaf certificate     | Breaks on renewal           | Highest — exact cert match       | Every renewal        | Avoid in production                            |
 
 ---
 
@@ -385,38 +267,25 @@ If **both** `NSPinnedCAIdentities` and `NSPinnedLeafIdentities` are specified, A
 ### Creating certificates from DER data
 
 ```swift
-// ✅ CORRECT: Load .cer from app bundle
-guard let certURL = Bundle.main.url(forResource: "server", withExtension: "cer"),
-      let certData = try? Data(contentsOf: certURL),
-      let certificate = SecCertificateCreateWithData(nil, certData as CFData) else {
-    fatalError("Failed to load certificate")
+func certificate(fromDER bytes: Data) throws -> SecCertificate {
+    guard let certificate = SecCertificateCreateWithData(nil, bytes as CFData) else {
+        throw CocoaError(.fileReadCorruptFile)
+    }
+    return certificate
 }
-
-let summary = SecCertificateCopySubjectSummary(certificate) as String?
-let publicKey = SecCertificateCopyKey(certificate)           // iOS 12+
-let derBytes  = SecCertificateCopyData(certificate) as Data  // Round-trip to DER
 ```
 
-`SecCertificateCreateWithData` accepts **DER-encoded** data only — not PEM. For PEM files, strip the `-----BEGIN CERTIFICATE-----` header/footer and Base64-decode.
+Supply DER bytes. Decode a PEM certificate’s Base64 body first.
 
 ### Importing PKCS#12 for client certificate authentication
 
-```swift
-// ✅ CORRECT: Import .p12 and extract SecIdentity
-func importIdentity(from p12Data: Data, password: String) throws -> SecIdentity {
-    let options: [String: Any] = [kSecImportExportPassphrase as String: password]
-    var rawItems: CFArray?
-    let status = SecPKCS12Import(p12Data as CFData, options as CFDictionary, &rawItems)
-
-    guard status == errSecSuccess,
-          let items = rawItems as? [[String: Any]],
-          let firstItem = items.first,
-          let identity = firstItem[kSecImportItemIdentity as String] as? SecIdentity else {
-        throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-    }
-    return identity
-}
-```
+[`SecPKCS12Import`](https://sosumi.ai/documentation/security/secpkcs12import(_:_:_:))
+returns one dictionary per certificate or identity. Pass the password via
+`kSecImportExportPassphrase`. Handle `errSecAuthFailed`, `errSecDecode`
+and other failures before inspecting the results. Select the intended
+identity, even if the first dictionary only contains a certificate. Refuse
+missing or ambiguous identities and verify the value with
+`SecIdentityGetTypeID()` before treating it as a `SecIdentity`.
 
 Result dictionary keys from `SecPKCS12Import`:
 
@@ -429,46 +298,73 @@ Result dictionary keys from `SecPKCS12Import`:
 
 ### Client certificate authentication in URLSession
 
-```swift
-// ✅ CORRECT: Mutual TLS delegate handling both server trust and client cert
-class MutualTLSDelegate: NSObject, URLSessionDelegate {
-    private let identity: SecIdentity
-    private let certChain: [SecCertificate]?
+Store a `Sendable` [`URLCredential`](https://sosumi.ai/documentation/foundation/urlcredential/init(identity:certificates:persistence:)) created with `.forSession` persistence and pass `nil` for `intermediateCertificates` unless the server requires client intermediates. Scope the client identity strictly to the intended HTTPS host and port, cancel after a prior client-auth failure so errors surface cleanly, and return `.performDefaultHandling` for `NSURLAuthenticationMethodServerTrust` so `URLSession` enforces default system trust (including ATS and `NSPinnedDomains`) and preserves standard `URLError` TLS failures.
 
-    init(identity: SecIdentity, certChain: [SecCertificate]? = nil) {
-        self.identity = identity
-        self.certChain = certChain
+```swift
+import Foundation
+import Security
+
+nonisolated final class MutualTLSDelegate: NSObject, URLSessionDelegate, Sendable {
+    private let expectedHost: String
+    private let expectedPort: Int
+    private let clientCredential: URLCredential
+
+    init(
+        expectedHost: String,
+        expectedPort: Int = 443,
+        clientCredential: URLCredential
+    ) {
+        self.expectedHost = expectedHost.lowercased()
+        self.expectedPort = expectedPort
+        self.clientCredential = clientCredential
     }
 
-    func urlSession(_ session: URLSession,
-                    didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition,
-                                                  URLCredential?) -> Void) {
-        switch challenge.protectionSpace.authenticationMethod {
-        case NSURLAuthenticationMethodClientCertificate:
-            let credential = URLCredential(
-                identity: identity,
-                certificates: certChain,
-                persistence: .forSession
-            )
-            completionHandler(.useCredential, credential)
+    convenience init(
+        expectedHost: String,
+        expectedPort: Int = 443,
+        identity: SecIdentity,
+        intermediateCertificates: [SecCertificate]? = nil
+    ) {
+        let credential = URLCredential(
+            identity: identity,
+            certificates: intermediateCertificates,
+            persistence: .forSession
+        )
+        self.init(
+            expectedHost: expectedHost,
+            expectedPort: expectedPort,
+            clientCredential: credential
+        )
+    }
 
-        case NSURLAuthenticationMethodServerTrust:
-            guard let trust = challenge.protectionSpace.serverTrust,
-                  SecTrustEvaluateWithError(trust, nil) else {
-                completionHandler(.cancelAuthenticationChallenge, nil)
-                return
-            }
-            completionHandler(.useCredential, URLCredential(trust: trust))
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let space = challenge.protectionSpace
 
-        default:
+        guard space.authenticationMethod == NSURLAuthenticationMethodClientCertificate else {
             completionHandler(.performDefaultHandling, nil)
+            return
         }
+        guard !space.isProxy(),
+              space.protocol == NSURLProtectionSpaceHTTPS,
+              space.host.lowercased() == expectedHost,
+              space.port == expectedPort,
+              challenge.previousFailureCount == 0 else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, clientCredential)
     }
 }
 ```
 
-Client certificate challenges are **session-wide** (`URLSessionDelegate`), not task-specific. Apps must manage certificates within their sandbox — they cannot access system-wide certificates installed via MDM.
+URLSession sends client-certificate and server-trust challenges to the
+[session delegate](https://sosumi.ai/documentation/foundation/urlsessiondelegate/urlsession(_:didreceive:completionhandler:)).
+If it omits that method, the task delegate can handle them. All paths must
+complete the challenge once. Keep default handling for server trust.
 
 ### Certificate chain inspection (backward-compatible)
 
@@ -493,13 +389,14 @@ func certificateChain(from trust: SecTrust) -> [SecCertificate] {
 | ----------------------------------------------------------------------------- | ----------------------------------------------- | --------------------------------------------------------------------- |
 | Using deprecated `SecTrustEvaluate`                                           | No error context, deprecated iOS 13             | `SecTrustEvaluateWithError` or `SecTrustEvaluateAsyncWithError`       |
 | Disabling ATS globally                                                        | Enables trivial MITM, triggers App Store review | `NSAllowsLocalNetworking` for dev; targeted exceptions for production |
-| `SecTrustSetAnchorCertificates` without `SetAnchorCertificatesOnly(_, false)` | Silently disables all system anchors            | Always pair both calls                                                |
+| Unintended custom-anchor policy | Changes the trusted issuer set | Specify whether built-in roots should also qualify |
 | `SecPolicyCreateSSL` with `nil` hostname                                      | Disables hostname verification — MITM vector    | Always pass the actual expected hostname                              |
 | Skipping system trust eval before pin checks                                  | Expired/revoked certs pass pin checks           | Always `SecTrustEvaluateWithError` first, then check pins             |
 | Using `SecTrustGetCertificateAtIndex`                                         | Deprecated iOS 15                               | `SecTrustCopyCertificateChain` (with backward-compat fallback)        |
 | Using `SecTrustCopyPublicKey`                                                 | Deprecated iOS 14                               | `SecCertificateCopyKey` or `SecTrustCopyKey`                          |
-| SPKI hashing without ASN.1 header                                             | Produces wrong hash, pins never match           | Prepend correct ASN.1 SPKI header before SHA-256                      |
-| Evaluating trust on `.main` queue                                             | UI freezes during network-dependent checks      | Always use background dispatch queue                                  |
+| Raw key hashing or hand-coded ASN.1 SPKI prefixes                             | Wrong hashes or breaks on non-matching key types | Use `NSPinnedDomains` or extract SPKI DER via a vetted X.509 parser and hash with `CryptoKit.SHA256` |
+| Evaluating trust on `.main` queue or wrong queue                              | UI freezes or breaks `SecTrustEvaluateAsyncWithError` queue contract | Run `SecTrustEvaluateAsyncWithError` from the same background `DispatchSerialQueue` backing an actor |
+| Unscoped mTLS delegate or manual server trust override                        | Leaks client identity to other hosts and flattens TLS errors | Scope client `URLCredential` to expected HTTPS host and port, use `.performDefaultHandling` for server trust |
 
 ```xml
 <!-- ❌ DANGEROUS: Never ship this -->
@@ -559,13 +456,10 @@ Use `nscurl --ats-diagnostics https://your-server.com` on macOS to diagnose ATS 
 
 ## Thread Safety and Performance
 
-- SecTrust objects are thread-safe only **across different instances**. Never access the same `SecTrust` from multiple threads.
-- Different `SecTrust` objects can be evaluated concurrently on different threads.
-- On iOS, all Certificate/Key/Trust Services functions are thread-safe and reentrant.
-- On macOS, trust evaluation can **block on user interaction** (keychain unlock dialogs) — always evaluate on background threads.
-- `SecTrust`, `SecCertificate`, and `SecKey` are **not** marked `Sendable`. With Swift 6 strict concurrency, use `@unchecked Sendable` wrappers or explicit actor isolation.
-
----
+- Finish configuring a trust object before transferring it. Avoid mutating
+  it during evaluation or inspection. Independent instances can run concurrently.
+- Run blocking evaluation on a background queue. Keep the client identity
+  in a `URLCredential` when a Sendable URLSession delegate needs it.
 
 ## CI/CD Guardrails
 
@@ -600,13 +494,14 @@ Use `nscurl --ats-diagnostics https://your-server.com` on macOS to diagnose ATS 
 ## Summary Checklist
 
 1. **Trust evaluation uses modern API** — `SecTrustEvaluateWithError` (sync) or `SecTrustEvaluateAsyncWithError` (async); no deprecated `SecTrustEvaluate`
-2. **Trust evaluation runs off main thread** — background dispatch queue for async; URLSession delegate callbacks already off-main for sync
-3. **Pinning strategy avoids leaf certificates** — use SPKI hash pinning, intermediate CA pinning, or `NSPinnedDomains`; never pin raw leaf certificate bytes in production
+2. **Trust evaluation runs on the required background queue** — call `SecTrustEvaluateAsyncWithError` from the same background `DispatchSerialQueue` passed as its `queue` parameter, and call synchronous `SecTrustEvaluateWithError` inside `URLSessionDelegate` only when the session uses a non-main `delegateQueue`
+3. **Default trust first, declarative pinning when opt-in** — rely on default system TLS trust for most apps, prefer `NSPinnedDomains` when pinning is required, and avoid raw leaf certificate pinning in production
 4. **At least two pins configured** — primary + backup from different CA or pre-generated backup key pair
-5. **System trust evaluated before pin checks** — always call `SecTrustEvaluateWithError` first, then compare SPKI hashes; never skip chain validation
-6. **SPKI hashing includes ASN.1 header** — prepend correct algorithm-specific header before SHA-256 hashing raw key bytes from `SecKeyCopyExternalRepresentation`
-7. **Custom anchors preserve system trust** — `SecTrustSetAnchorCertificates` paired with `SecTrustSetAnchorCertificatesOnly(_, false)` unless intentionally restricting
+5. **System trust and hostname verified before custom pins** — evaluate `serverTrust` with system trust and match `challenge.protectionSpace.host` before checking pins, returning `.performDefaultHandling` for unrelated hosts
+6. **SPKI hashes come from vetted sources** — rely on `NSPinnedDomains` or extract `SubjectPublicKeyInfo` DER bytes with a maintained X.509 parser and hash with `CryptoKit.SHA256`, avoiding raw key hashing and hand-coded ASN.1 prefixes
+7. **Custom anchors** — Choose whether the host should also accept built-in roots.
 8. **SSL policy binds hostname** — `SecPolicyCreateSSL` always receives actual expected hostname, never `nil`
 9. **ATS not globally disabled** — no `NSAllowsArbitraryLoads: true` in production; use targeted exceptions (`NSAllowsLocalNetworking`, per-domain exceptions)
 10. **Chain inspection uses current APIs** — `SecTrustCopyCertificateChain` (iOS 15+) with fallback to `SecTrustGetCertificateAtIndex` for older targets; `SecCertificateCopyKey` not `SecTrustCopyPublicKey`
 11. **Client certificate passwords not bundled** — PKCS#12 passwords prompted at runtime or stored in Keychain, never hardcoded or embedded in app bundle
+12. **Mutual TLS stays tightly scoped** — store a `Sendable` `URLCredential`, supply the client identity only for the intended HTTPS host and port when `previousFailureCount == 0`, and defer server trust via `.performDefaultHandling`

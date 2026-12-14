@@ -39,7 +39,7 @@ Use only the documented workarounds:
 
 ## Strict Concurrency Adoption Strategy
 
-1. **Know the language mode.** In Swift 6 / 6.3 language mode, strict
+1. **Know the language mode.** In Swift 6 language mode, strict
    concurrency checking is complete and data-race diagnostics are errors.
 2. **Use migration levels only before Swift 6.** In Swift 5 language mode,
    `Targeted` or `Minimal` can stage adoption before moving to `Complete`.

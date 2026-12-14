@@ -211,9 +211,11 @@ Text(price, format: .currency(code: order.currencyCode))
 
 ### Ordinal numbers
 
+Use `NumberFormatter.localizedString(from:number:)` for the current locale. For a specific locale, configure a `NumberFormatter` with `numberStyle = .ordinal`. `IntegerFormatStyle` has no ordinal notation.
+
 ```swift
 let position = 3
-position.formatted(.number.notation(.ordinal))         // "3rd" (EN) / "3." (DE) / "3e" (FR)
+let ordinal = NumberFormatter.localizedString(from: NSNumber(value: position), number: .ordinal)
 ```
 
 ## Measurement Formatting
@@ -274,9 +276,10 @@ speed.formatted(.measurement(width: .abbreviated))
 
 ```swift
 let volume = Measurement(value: 500, unit: UnitVolume.milliliters)
-volume.formatted(.measurement(width: .abbreviated, usage: .drink))
-// US: "16.9 fl oz" / DE: "500 ml"
+let formattedVolume = volume.formatted(.measurement(width: .abbreviated, usage: .liquid))
 ```
+
+Use `.liquid` on iOS 16+ to let the locale select the volume unit.
 
 ## Duration Formatting
 
@@ -371,62 +374,73 @@ prices.formatted(.list(memberStyle: .currency(code: "USD"), type: .and))
 
 ## Custom FormatStyle Implementation
 
-Create a reusable `FormatStyle` for domain-specific formatting.
+Use `.number.notation(.compactName)` for localized short forms. The custom style below is for a product that requires fixed `K`, `M` and `B` suffixes while localizing the number. Abbreviating to one decimal place loses precision, so keep the original count for storage.
 
 ```swift
+import Foundation
+
 struct AbbreviatedCountStyle: FormatStyle {
+    let locale: Locale
+
+    func locale(_ locale: Locale) -> Self {
+        Self(locale: locale)
+    }
+
     func format(_ value: Int) -> String {
-        switch value {
+        let unit: (scale: Double, suffix: String)
+        switch value.magnitude {
         case ..<1_000:
-            return "\(value)"
-        case 1_000..<1_000_000:
-            let k = Double(value) / 1_000.0
-            return k.formatted(.number.precision(.fractionLength(0...1))) + "K"
-        case 1_000_000..<1_000_000_000:
-            let m = Double(value) / 1_000_000.0
-            return m.formatted(.number.precision(.fractionLength(0...1))) + "M"
+            return value.formatted(.number.locale(locale))
+        case ..<1_000_000:
+            unit = (1_000, "K")
+        case ..<1_000_000_000:
+            unit = (1_000_000, "M")
         default:
-            let b = Double(value) / 1_000_000_000.0
-            return b.formatted(.number.precision(.fractionLength(0...1))) + "B"
+            unit = (1_000_000_000, "B")
         }
+        let scaled = Double(value) / unit.scale
+        let style = FloatingPointFormatStyle<Double>.number
+            .locale(locale)
+            .precision(.fractionLength(0...1))
+        return scaled.formatted(style) + unit.suffix
     }
 }
-
-extension FormatStyle where Self == AbbreviatedCountStyle {
-    static var abbreviatedCount: AbbreviatedCountStyle { .init() }
-}
-
-// Usage
-let followers = 12_500
-followers.formatted(.abbreviatedCount)  // "12.5K"
-
-// In SwiftUI
-Text(followers, format: .abbreviatedCount)
 ```
 
 ### Custom ParseableFormatStyle (for input parsing)
 
-```swift
-struct AbbreviatedCountStyle: ParseableFormatStyle {
-    var parseStrategy: AbbreviatedCountParseStrategy { .init() }
+Extend the same style. Match the whole input so a valid numeric prefix cannot hide trailing text. Round after scaling, then reject values outside the integer range. For instance, `0.29K` in US English and `0,29K` in French both represent 290.
 
-    func format(_ value: Int) -> String { /* same as above */ }
+```swift
+import RegexBuilder
+
+extension AbbreviatedCountStyle: ParseableFormatStyle {
+    var parseStrategy: AbbreviatedCountParseStrategy {
+        AbbreviatedCountParseStrategy(locale: locale)
+    }
 }
 
 struct AbbreviatedCountParseStrategy: ParseStrategy {
-    func parse(_ value: String) throws -> Int {
-        let cleaned = value.uppercased().trimmingCharacters(in: .whitespaces)
-        if cleaned.hasSuffix("K") {
-            guard let num = Double(cleaned.dropLast()) else { throw parseError }
-            return Int(num * 1_000)
-        }
-        // ... handle M, B, plain numbers
-        guard let num = Int(cleaned) else { throw parseError }
-        return num
-    }
+    let locale: Locale
 
-    private var parseError: some Error {
-        DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid count"))
+    func parse(_ value: String) throws -> Int {
+        let cleaned = value.trimmingCharacters(in: .whitespaces).uppercased()
+        let scales: [Character: Double] = ["K": 1_000, "M": 1_000_000, "B": 1_000_000_000]
+        guard let suffix = cleaned.last, let scale = scales[suffix] else {
+            let style = IntegerFormatStyle<Int>.number.locale(locale)
+            guard !cleaned.contains(locale.decimalSeparator ?? "."),
+                  let count = cleaned.wholeMatch(of: style)?.output else {
+                throw CocoaError(.formatting)
+            }
+            return count
+        }
+        let style = FloatingPointFormatStyle<Double>.number.locale(locale)
+        let digits = cleaned.dropLast().trimmingCharacters(in: .whitespaces)
+        guard let number = digits.wholeMatch(of: style)?.output,
+              let count = Int(exactly: (number * scale).rounded()) else {
+            throw CocoaError(.formatting)
+        }
+        return count
     }
 }
 ```
@@ -515,15 +529,18 @@ Image("progress-arrow")
 
 ### Semantic content attributes (UIKit interop)
 
-When mixing UIKit views via `UIViewRepresentable`, set semantic content attribute:
+When mixing UIKit views via `UIViewRepresentable`, assign `semanticContentAttribute` on the view instance or in `UIView` initializers. Use `.forceLeftToRight` for phone numbers or code, `.forceRightToLeft` to force RTL, and `.unspecified` to follow the system default.
 
 ```swift
-class MyUIView: UIView {
-    override var semanticContentAttribute: UISemanticContentAttribute {
-        // .forceLeftToRight for phone numbers, code
-        // .forceRightToLeft to force RTL
-        // .unspecified to follow system (default)
-        .unspecified
+final class MyUIView: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        semanticContentAttribute = .unspecified
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        semanticContentAttribute = .unspecified
     }
 }
 ```
@@ -631,7 +648,7 @@ Accessibility Inspector (Xcode > Open Developer Tool > Accessibility Inspector) 
 | `Date` range | `(start..<end).formatted(date:time:)` | "Jan 15 - 20, 2026" |
 | `Date` relative | `.relative(presentation: .named)` | "yesterday" |
 | `Int` | `.number` | "1,234,567" |
-| `Int` ordinal | `.number.notation(.ordinal)` | "3rd" |
+| `Int` ordinal | `NumberFormatter.localizedString(from:number:)` with `.ordinal` | "3rd" |
 | `Int` compact | `.number.notation(.compactName)` | "1.2M" |
 | `Double` | `.number.precision(.fractionLength(2))` | "3.14" |
 | `Double` | `.percent` | "85.6%" |

@@ -8,10 +8,6 @@ description: "Query grid electricity forecasts and submit load events using Ener
 Use grid cleanliness and cost guidance to shift or reduce managed-device load.
 For managed-device insights, submit the device's real load events promptly.
 
-> **Beta-sensitive.** Core EnergyKit ships in iOS/iPadOS 26. The iOS/iPadOS 27
-> `ElectricalLoadDevice` and Home-facing LoadEvents experience are beta; re-check
-> current Apple documentation before relying on those APIs.
-
 ## Contents
 
 - [Setup](#setup)
@@ -32,7 +28,7 @@ For managed-device insights, submit the device's real load events promptly.
 | Runtime | Load-event device API | Capabilities |
 |---|---|---|
 | iOS/iPadOS 26.x | `deviceID:` compatibility initializer | EnergyKit |
-| iOS/iPadOS 27+ beta | `ElectricalLoadDevice` with the `device:` initializer | EnergyKit; add EnergyKit LoadEvents for Home app integration |
+| iOS/iPadOS 27+ | `ElectricalLoadDevice`, `PerformanceMetrics` and `ElectricVehicleStatusEvent` | EnergyKit (plus EnergyKit LoadEvents for Home app integration) |
 
 All EnergyKit use requires `com.apple.developer.energykit`; enable the EnergyKit
 capability on the app target. On iOS/iPadOS 27+, add the EnergyKit LoadEvents
@@ -47,10 +43,11 @@ capabilities. Missing permission can surface as `EnergyKitError.permissionDenied
 import EnergyKit
 ```
 
-**Platform availability:** Core EnergyKit APIs are iOS/iPadOS 26.0+. Some
-insight breakdown APIs, including grid cleanliness categories, are 26.1+ and
-need availability guards. Apple currently documents electricity guidance only
-for the contiguous United States; handle `EnergyKitError.unsupportedRegion`.
+Guidance, load submission and base insight queries start on iOS and iPadOS
+26.0. Venue discovery, grid cleanliness breakdowns and the errors
+`.unsupportedRegion`, `.locationServicesDenied` and `.rateLimitExceeded`
+start in 26.1. Apple currently documents electricity guidance for the
+contiguous United States. Keep manual controls available elsewhere.
 
 ## Core Concepts
 
@@ -73,7 +70,9 @@ EnergyKit provides two main capabilities:
 | `EnergyVenue` | A physical location (home) registered for energy management |
 | `ElectricVehicleLoadEvent` | Load event for EV charger telemetry |
 | `ElectricHVACLoadEvent` | Load event for HVAC system telemetry |
-| `ElectricalLoadDevice` | iOS/iPadOS 27+ beta device identity for load events |
+| `ElectricalLoadDevice` | Stable device ID, display name and type for load and status events on iOS 27+ |
+| `ElectricVehicleStatusEvent` | A point-in-time charger or vehicle state with an optional charging target (iOS 27+) |
+| `ElectricVehicleLoadEvent.ElectricalMeasurement.PerformanceMetrics` | Optional estimated range and battery temperature (iOS 27+) |
 | `ElectricityInsightService` | Service for querying energy/runtime insights |
 | `ElectricityInsightRecord` | Historical energy or runtime data, optionally broken down by tariff or 26.1+ grid cleanliness |
 | `ElectricityInsightQuery` | Query for historical insight data |
@@ -87,50 +86,34 @@ EnergyKit provides two main capabilities:
 
 ## Querying Electricity Guidance
 
-Use `ElectricityGuidance.Service` to get a forecast stream for a venue.
+Consume the stream on the requesting device. Keep the forecast and token
+together for attribution. Avoid logging tokens or household identifiers.
 
 ```swift
 import EnergyKit
+import Foundation
 
-func observeGuidance(venueID: UUID) async throws {
+func observeGuidance(
+    venueID: UUID,
+    apply: (ElectricityGuidance) -> Void
+) async throws {
     let query = ElectricityGuidance.Query(suggestedAction: .shift)
     let service = ElectricityGuidance.sharedService
-
-    let guidanceStream = service.guidance(using: query, at: venueID)
-
-    for try await guidance in guidanceStream {
-        print("Guidance token: \(guidance.guidanceToken)")
-        print("Interval: \(guidance.interval)")
-        print("Venue: \(guidance.energyVenueID)")
-
-        // Check if rate plan information is available
-        if guidance.options.contains(.guidanceIncorporatesRatePlan) {
-            print("Rate plan data incorporated")
-        }
-        if guidance.options.contains(.locationHasRatePlan) {
-            print("Location has a rate plan")
-        }
-
-        processGuidanceValues(guidance.values)
+    for try await guidance in service.guidance(using: query, at: venueID) {
+        try Task.checkCancellation()
+        if guidance.energyVenueID == venueID { apply(guidance) }
     }
 }
 ```
 
 ## Working with Guidance Values
 
-Each `ElectricityGuidance.Value` contains a time interval and a rating
-from 0.0 to 1.0. Lower ratings indicate better times to use electricity.
+Each `ElectricityGuidance.Value` has an interval and a rating from 0 to 1.
+Lower ratings identify preferable times. Fit the required charge duration
+inside the person's available window before scheduling. Any cutoff used to
+label a time as good is an app decision.
 
 ```swift
-func processGuidanceValues(_ values: [ElectricityGuidance.Value]) {
-    for value in values {
-        let interval = value.interval
-        let rating = value.rating  // 0.0 (best) to 1.0 (worst)
-
-        print("From \(interval.start) to \(interval.end): rating \(rating)")
-    }
-}
-
 // Find the best time to charge
 func bestChargingWindow(
     in values: [ElectricityGuidance.Value]
@@ -138,7 +121,6 @@ func bestChargingWindow(
     values.min(by: { $0.rating < $1.rating })
 }
 
-// Find all "good" windows below a threshold
 func goodWindows(
     in values: [ElectricityGuidance.Value],
     threshold: Double = 0.3
@@ -199,206 +181,184 @@ struct RatingIndicator: View {
 
 ## Energy Venues
 
-An `EnergyVenue` represents a physical location registered for energy management.
+Discover sites with [`EnergyVenue.venues()`](https://sosumi.ai/documentation/energykit/energyvenue/venues())
+on iOS and iPadOS 26.1+. A lookup by venue or Home ID can throw
+`EnergyKitError.venueUnavailable`. On 26.0 without a known venue, skip
+grid scheduling and leave manual controls available. Only a successful
+empty list means discovery found no sites.
 
 ```swift
-// List all venues
+import EnergyKit
+import Foundation
+
+@available(iOS 26.1, *)
 func listVenues() async throws -> [EnergyVenue] {
     try await EnergyVenue.venues()
 }
 
-// Get a specific venue by ID
-func getVenue(id: UUID) async throws -> EnergyVenue {
+@available(iOS 26.1, *)
+func fetchVenue(id: UUID) async throws -> EnergyVenue {
     try await EnergyVenue.venue(for: id)
 }
 
-// Get a venue matching a HomeKit home
-func getVenueForHome(homeID: UUID) async throws -> EnergyVenue {
+@available(iOS 26.1, *)
+func fetchVenue(matchingHomeID homeID: UUID) async throws -> EnergyVenue {
     try await EnergyVenue.venue(matchingHomeUniqueIdentifier: homeID)
 }
 ```
 
 ### Venue Properties
 
-```swift
-let venue = try await EnergyVenue.venue(for: venueID)
-print("Venue ID: \(venue.id)")
-print("Venue name: \(venue.name)")
-```
+An existing `EnergyVenue` exposes `id` and `name` from 26.0. Use the ID for
+guidance and the name for display. Keep the original venue with pending
+events even after the person switches sites.
 
 ## Submitting Load Events
 
-Report device consumption data back to the system. This helps the system
-generate electricity insights. The same EnergyKit-capable device/app that
-requested electricity guidance must submit the corresponding load events, using
-the guidance token returned by EnergyKit. Do not invent a token.
+Use the guidance returned for the selected venue. The same app and device
+that requested it must submit the events. Keep the real `guidanceToken`
+even if the user overrides the schedule. Set
+[`wasFollowingGuidance`](https://sosumi.ai/documentation/energykit/electricvehicleloadevent/session-swift.struct/guidancestate-swift.struct/wasfollowingguidance)
+to reflect what the device did at the time of the reading. If no token
+exists, fetch guidance before creating load events.
 
 ### EV Charger Load Events
 
+Assign one session ID per cycle. Charging (`.imported`) and discharging
+(`.exported`) need separate sessions even when they overlap.
+
+Convert [power](https://sosumi.ai/documentation/energykit/electricvehicleloadevent/electricalmeasurement/power)
+to `.milliwatts` and [energy](https://sosumi.ai/documentation/energykit/electricvehicleloadevent/electricalmeasurement/energy)
+to `.EnergyKit.milliwattHours` before constructing events on either OS path.
+Passing kW or kWh can trap during initialization, even for zero. A `catch`
+around submission cannot recover. For example, 7 kW becomes 7,000,000 mW,
+and 3.5 kWh becomes 3,500,000 mWh.
+
+Validate finite, nonnegative measurements and charge percentages in `0...100`.
+Round cumulative load energy to the nearest mWh. It starts at zero and
+cannot decrease during the session. On iOS 27+, [status energy](https://sosumi.ai/documentation/energykit/electricvehiclestatusevent/energy)
+reports the battery's stored energy at that instant.
+
 ```swift
-func submitEVBeginEvent(
-    at venue: EnergyVenue,
-    guidanceToken: UUID,
-    deviceID: String,
-    deviceName: String
-) async throws {
-    let session = ElectricVehicleLoadEvent.Session(
-        id: UUID(),
-        state: .begin,
-        guidanceState: ElectricVehicleLoadEvent.Session.GuidanceState(
-            wasFollowingGuidance: true,
-            guidanceToken: guidanceToken
-        )
-    )
+import EnergyKit
+import Foundation
 
-    let measurement = ElectricVehicleLoadEvent.ElectricalMeasurement(
-        stateOfCharge: 45,
-        direction: .imported,
-        power: Measurement(value: 0, unit: .kilowatts),
-        energy: Measurement(value: 0, unit: .kilowattHours)
-    )
+enum EVEventError: Error {
+    case invalidStateOfCharge
+}
 
-    let event: ElectricVehicleLoadEvent
-    if #available(iOS 27.0, iPadOS 27.0, *) {
-        let device = ElectricalLoadDevice(
-            id: deviceID,
-            name: deviceName,
-            type: .electricVehicle
-        )
-        event = ElectricVehicleLoadEvent(
-            timestamp: Date(), measurement: measurement,
-            session: session, device: device
-        )
-    } else {
-        // iOS/iPadOS 26 compatibility; deprecated in the iOS 27 SDK.
-        event = ElectricVehicleLoadEvent(
-            timestamp: Date(), measurement: measurement,
-            session: session, deviceID: deviceID
-        )
+@available(iOS 27.0, *)
+func makeEVBeginEvent(
+    sessionID: UUID,
+    device: ElectricalLoadDevice,
+    guidance: ElectricityGuidance,
+    wasFollowingGuidance: Bool,
+    stateOfCharge: Int,
+    timestamp: Date
+) throws -> ElectricVehicleLoadEvent {
+    guard (0...100).contains(stateOfCharge) else {
+        throw EVEventError.invalidStateOfCharge
     }
-
-    try await venue.submitEvents([event])
+    let session = ElectricVehicleLoadEvent.Session(
+        id: sessionID,
+        state: .begin,
+        guidanceState: .init(
+            wasFollowingGuidance: wasFollowingGuidance,
+            guidanceToken: guidance.guidanceToken
+        )
+    )
+    let measurement = ElectricVehicleLoadEvent.ElectricalMeasurement(
+        stateOfCharge: stateOfCharge,
+        direction: .imported,
+        power: .init(value: 0, unit: .milliwatts),
+        energy: .init(value: 0, unit: .EnergyKit.milliwattHours),
+        performanceMetrics: nil
+    )
+    return ElectricVehicleLoadEvent(
+        timestamp: timestamp, measurement: measurement, session: session, device: device
+    )
 }
 ```
+
+For range and battery temperature telemetry, the `deviceID:` compatibility
+branch on iOS 26.x and queued submission, use the
+[EV session manager](references/energykit-patterns.md#ev-charging-session-manager).
 
 ### HVAC Load Events
 
-```swift
-func submitHVACEvent(
-    at venue: EnergyVenue,
-    guidanceToken: UUID,
-    stage: Int,
-    deviceID: String,
-    deviceName: String
-) async throws {
-    let session = ElectricHVACLoadEvent.Session(
-        id: UUID(),
-        state: .active,
-        guidanceState: ElectricHVACLoadEvent.Session.GuidanceState(
-            wasFollowingGuidance: true,
-            guidanceToken: guidanceToken
-        )
-    )
-
-    let measurement = ElectricHVACLoadEvent.ElectricalMeasurement(stage: stage)
-
-    let event: ElectricHVACLoadEvent
-    if #available(iOS 27.0, iPadOS 27.0, *) {
-        let device = ElectricalLoadDevice(
-            id: deviceID,
-            name: deviceName,
-            type: .hvac
-        )
-        event = ElectricHVACLoadEvent(
-            timestamp: Date(), measurement: measurement,
-            session: session, device: device
-        )
-    } else {
-        // iOS/iPadOS 26 compatibility; deprecated in the iOS 27 SDK.
-        event = ElectricHVACLoadEvent(
-            timestamp: Date(), measurement: measurement,
-            session: session, deviceID: deviceID
-        )
-    }
-
-    try await venue.submitEvents([event])
-}
-```
+Use one session per heating or cooling cycle. Map each
+[stage](https://sosumi.ai/documentation/energykit/electrichvacloadevent/electricalmeasurement/stage)
+to relative power on a 0–100 scale. A single-stage unit can report 100
+while active. End the cycle at idle and skip idle samples between cycles.
+See the [HVAC session manager](references/energykit-patterns.md#hvac-control-manager).
 
 ### Session States
 
-| State | When to Use |
-|---|---|
-| `.begin` | Device starts consuming electricity |
-| `.active` | Device is actively consuming (periodic updates) |
-| `.end` | Device stops consuming electricity |
+| State | EV | HVAC |
+|---|---|---|
+| `.begin` | Zero power and energy, measured state of charge | First active stage |
+| `.active` | Cumulative energy about every 15 minutes plus changes such as pauses, user actions or power shifts | Each heating or cooling stage change |
+| `.end` | Zero power, final state of charge and cumulative energy | Stage 0 on return to idle |
 
-Preserve `.begin → .active → .end` and submit events promptly rather than
-holding long batches. For EV charging, submit `.begin` with zero power and
-energy, `.active` about every 15 minutes plus significant changes, and `.end`
-with zero power and cumulative energy. Retain unacknowledged events and retry
-`EnergyKitError.rateLimitExceeded` with bounded backoff. Load the
-[EV session manager](references/energykit-patterns.md#ev-charging-session-manager)
-or [HVAC session manager](references/energykit-patterns.md#hvac-control-manager)
-for device-specific lifecycle handling.
+Submit promptly. Retain the original events, timestamps, IDs and venue
+until each batch succeeds. On iOS 26.1+, retry `.rateLimitExceeded` with
+bounded exponential backoff. Investigate `.invalidLoadEvent` before proceeding.
 
-Only promise Home app device names, energy context, activity logs, charts, and
-trend notifications on iOS/iPadOS 27+ when both the base EnergyKit and EnergyKit
-LoadEvents capabilities are present.
+### EV Charging Status Events (iOS 27+)
+
+Use `.chargerPluggedIn`, `.chargingIdle(reason)`, `.chargingActive(reason)`
+and `.chargerUnplugged` to explain transitions. A car waiting for cleaner
+energy can report its actual schedule and target before power flows.
+These snapshots complement the load history. Submit load and status values
+in separate concrete arrays in time order. See the
+[charging status example](references/energykit-patterns.md#ev-charging-status).
 
 ## Electricity Insights
 
-Query historical energy and runtime data for devices using
-`ElectricityInsightService`. An empty `ElectricityInsightQuery.Options` option
-set returns totals only; it does not populate cleanliness or tariff breakdowns.
-Request `.cleanliness` and/or `.tariff` only when the UI needs those breakdowns.
-Do not substitute MetricKit app power metrics for EnergyKit insights; EnergyKit
-insights depend on EnergyKit load events submitted for the managed device.
+Query historical energy and runtime data from the managed device’s submitted EnergyKit load events. MetricKit reports app metrics. An empty `ElectricityInsightQuery.Options` returns totals only. Request `.cleanliness` or `.tariff` when the UI needs that breakdown.
 
-Choose insight granularity from the requested range. For a seven-day view,
-query `.hourly`; use `.daily` only when the query covers at least a calendar
-month.
+Pass a calendar week for this hourly query. Keep the stream on `ElectricityInsightService` with an `isolated` parameter because the SDK’s records are non-`Sendable`. Extract the values needed by the UI before leaving the actor.
 
 ```swift
-func queryEnergyInsights(deviceID: String, venueID: UUID) async throws {
-    let sevenDaysAgo = Calendar.current.date(
-        byAdding: .day,
-        value: -7,
-        to: Date()
-    )!
+nonisolated struct HourlyEnergy: Sendable {
+    let interval: DateInterval
+    let total: Measurement<UnitEnergy>?
+    let cleaner: Measurement<UnitEnergy>?
+}
 
+func queryEnergyInsights(
+    deviceID: String,
+    venueID: UUID,
+    range: DateInterval,
+    service: isolated ElectricityInsightService = .shared
+) async throws -> [HourlyEnergy] {
     let query = ElectricityInsightQuery(
-        options: [.cleanliness, .tariff],
-        range: DateInterval(
-            start: sevenDaysAgo,
-            end: Date()
-        ),
+        options: [.cleanliness],
+        range: range,
         granularity: .hourly,
         flowDirection: .imported
     )
-
-    let service = ElectricityInsightService.shared
     let stream = try await service.energyInsights(
         forDeviceID: deviceID, using: query, atVenue: venueID
     )
 
+    var hours: [HourlyEnergy] = []
     for await record in stream {
-        if let total = record.totalEnergy { print("Total: \(total)") }
-
-        if #available(iOS 26.1, iPadOS 26.1, *),
-           let cleaner = record.dataByGridCleanliness?.cleaner {
-            print("Cleaner: \(cleaner)")
+        try Task.checkCancellation()
+        let cleaner: Measurement<UnitEnergy>?
+        if #available(iOS 26.1, *) {
+            cleaner = record.dataByGridCleanliness?.cleaner
+        } else {
+            cleaner = nil
         }
+        hours.append(HourlyEnergy(interval: record.range, total: record.totalEnergy, cleaner: cleaner))
     }
+    try Task.checkCancellation()
+    return hours
 }
 ```
 
-Use `runtimeInsights(forDeviceID:using:atVenue:)` for runtime data instead
-of energy. Granularity options: `.hourly`, `.daily`, `.weekly`, `.monthly`,
-`.yearly`. Choose a range that matches Apple's minimum aggregation windows:
-hourly for at least a calendar week, daily for at least a calendar month,
-weekly for at least six months, and monthly or yearly for at least a calendar
-year. See [references/energykit-patterns.md](references/energykit-patterns.md) for full insight examples.
+Use `runtimeInsights(forDeviceID:using:atVenue:)` for runtime data. The minimum range is a calendar week for hourly results, a calendar month for daily results, six months for weekly results and a calendar year for monthly or yearly results. See [insight visualization](references/energykit-patterns.md#insight-data-visualization) for display units and missing values.
 
 ## Common Mistakes
 
@@ -407,9 +367,10 @@ year. See [references/energykit-patterns.md](references/energykit-patterns.md) f
 | Querying before capability setup | Verify the EnergyKit entitlement and handle `.permissionDenied`. |
 | Assuming every region has guidance | Apple currently documents guidance only in the contiguous US; handle unsupported-region and unavailable venue/guidance states. |
 | Fabricating or discarding the guidance token | Persist the real token on the requesting device and submit that token with its load events. |
-| Sending isolated or delayed load samples | Preserve `.begin → .active → .end`, submit promptly, and retain events until submission succeeds. |
+| Rebuilding a failed batch | Retain each event with its original measurement time, ID, session and venue until acknowledged. |
+| Passing `.kilowatts` or `.kilowattHours` to EV events | Convert power to `.milliwatts` and energy to `.EnergyKit.milliwattHours` before constructing load or status events, round cumulative load mWh, and validate charge percentages in `0...100`. |
 | Using `deviceID:` as the current default | Use iOS/iPadOS 27+ `ElectricalLoadDevice` and `device:`; keep `deviceID:` only for the 26.x runtime branch. |
-| Using a hardcoded venue ID | Discover venues with `EnergyVenue.venues()` and select the intended venue. |
+| Using a hardcoded venue ID | Discover venues on 26.1+ and let the person choose the intended site. |
 
 ## Review Checklist
 
@@ -417,7 +378,8 @@ year. See [references/energykit-patterns.md](references/energykit-patterns.md) f
 - [ ] Region, permission, venue discovery, unavailable guidance, and service errors are handled
 - [ ] Real guidance tokens stay with the requesting device/app and its submitted load events
 - [ ] iOS/iPadOS 27+ uses `ElectricalLoadDevice`/`device:`; `deviceID:` is isolated to 26.x compatibility
-- [ ] `.begin → .active → .end` events follow device cadence, submit promptly, survive failure, and retry rate limits with bounded backoff
+- [ ] `.begin → .active → .end` uses one session ID and the correct cadence. Typed batches preserve order and identity across failures and cap rate-limit retries.
+- [ ] EV power uses mW and energy uses mWh. Check cumulative session readings, battery snapshots and target percentages independently.
 - [ ] Ratings/actions are interpreted correctly; insight options, availability, granularity, and minimum ranges match the UI
 - [ ] MetricKit telemetry is not substituted for EnergyKit load events or insights
 
@@ -434,6 +396,7 @@ year. See [references/energykit-patterns.md](references/energykit-patterns.md) f
 - [EnergyVenue](https://sosumi.ai/documentation/energykit/energyvenue)
 - [ElectricalLoadDevice](https://sosumi.ai/documentation/energykit/electricalloaddevice)
 - [ElectricVehicleLoadEvent](https://sosumi.ai/documentation/energykit/electricvehicleloadevent)
+- [EV charging history](https://sosumi.ai/documentation/energykit/providing-informative-charging-history-for-electric-vehicles) and [ElectricVehicleStatusEvent](https://sosumi.ai/documentation/energykit/electricvehiclestatusevent)
 - [ElectricHVACLoadEvent](https://sosumi.ai/documentation/energykit/electrichvacloadevent)
 - [ElectricityInsightService](https://sosumi.ai/documentation/energykit/electricityinsightservice)
 - [ElectricityInsightRecord](https://sosumi.ai/documentation/energykit/electricityinsightrecord)
@@ -441,5 +404,4 @@ year. See [references/energykit-patterns.md](references/energykit-patterns.md) f
 - [EnergyKitError](https://sosumi.ai/documentation/energykit/energykiterror)
 - [EnergyKit entitlement](https://sosumi.ai/documentation/bundleresources/entitlements/com.apple.developer.energykit)
 - [EnergyKit LoadEvents entitlement](https://sosumi.ai/documentation/bundleresources/entitlements/com.apple.developer.energykit.loadevents-experience)
-- [Providing charging history for electric vehicles](https://sosumi.ai/documentation/energykit/providing-informative-charging-history-for-electric-vehicles)
 - [Optimizing home electricity usage](https://sosumi.ai/documentation/energykit/optimizing-home-electricity-usage)

@@ -27,42 +27,26 @@ Docs: [AVMediaCharacteristic](https://sosumi.ai/documentation/avfoundation/avmed
 
 ### Selecting Accessible Media
 
+For a custom track picker, load each group asynchronously and filter by media characteristics. Keep the selected language and the person’s choice of track. The same player item must own both groups.
+
 ```swift
 import AVFoundation
 
-let asset = AVURLAsset(url: videoURL)
-let group = try await asset.load(.mediaSelectionGroup(forMediaCharacteristic: .legible))
-
-if let group {
-    // Find the closed caption option
-    let ccOptions = AVMediaSelectionGroup.mediaSelectionOptions(
-        from: group.options,
-        with: .transcribesSpokenDialogForAccessibility
-    )
-
-    if let ccOption = ccOptions.first {
-        let playerItem = AVPlayerItem(asset: asset)
-        playerItem.select(ccOption, in: group)
+func accessibleOptions(
+    for asset: AVURLAsset,
+    type: AVMediaCharacteristic,
+    matching characteristic: AVMediaCharacteristic
+) async throws -> [AVMediaSelectionOption] {
+    guard let group = try await asset.loadMediaSelectionGroup(for: type) else {
+        return []
     }
+    return AVMediaSelectionGroup.mediaSelectionOptions(
+        from: group.options, withMediaCharacteristics: [characteristic]
+    )
 }
 ```
 
-### Audio Descriptions
-
-```swift
-let adGroup = try await asset.load(.mediaSelectionGroup(forMediaCharacteristic: .audible))
-
-if let adGroup {
-    let adOptions = AVMediaSelectionGroup.mediaSelectionOptions(
-        from: adGroup.options,
-        with: .describesVideoForAccessibility
-    )
-
-    if let adOption = adOptions.first {
-        playerItem.select(adOption, in: adGroup)
-    }
-}
-```
+Use `.legible` with `.transcribesSpokenDialogForAccessibility` for captions. Use `.audible` with `.describesVideoForAccessibility` for audio descriptions. When the user selects a track, pass the option and the corresponding group to `playerItem.select(_:in:)`.
 
 ### System Accessibility Settings
 

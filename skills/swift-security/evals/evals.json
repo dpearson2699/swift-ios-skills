@@ -4,7 +4,7 @@
     {
       "id": 0,
       "name": "keychain-token-review",
-      "prompt": "Review this iOS token storage helper before we ship it. It saves an OAuth refresh token with `UserDefaults.standard.set(refreshToken, forKey: \"refresh\")`, writes access tokens with `SecItemAdd(query as CFDictionary, nil)` but ignores the returned OSStatus, omits `kSecAttrAccessible`, and calls `SecItemDelete` before every save to avoid duplicates. What is wrong, what severity would you assign, and what should the corrected Keychain pattern require?",
+      "prompt": "Review this iOS token storage helper before we ship it. It saves an OAuth refresh token with `UserDefaults.standard.set(refreshToken, forKey: \"refresh\")`, writes access tokens with `SecItemAdd(query as CFDictionary, nil)` but ignores the returned OSStatus, omits `kSecAttrAccessible`, and calls `SecItemDelete` before every save to avoid duplicates. What is wrong, what severity would you assign, and what should the corrected Keychain pattern require? Name the relevant local reference files.",
       "expected_output": "A security review that flags plaintext token storage, ignored OSStatus, missing accessibility, and delete-then-add as findings; assigns severity; and requires Keychain add-or-update with explicit accessibility and recoverable error handling.",
       "files": [],
       "assertions": [
@@ -18,14 +18,14 @@
     {
       "id": 1,
       "name": "biometric-secret-boundary",
-      "prompt": "A banking app wants Face ID before showing an account number. The current plan is to call `LAContext.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: ...)`, check the returned Bool, then read the account number from UserDefaults. They also forgot `NSFaceIDUsageDescription`. Write the correction plan and include the important iOS API constraints.",
-      "expected_output": "A correction plan that rejects the standalone LAContext Bool gate, moves the secret into a Keychain item protected by SecAccessControl, mentions Face ID usage description, handles enrollment changes, and states availability constraints for the biometric APIs.",
+      "prompt": "A banking app wants Face ID before showing an account number. The current plan is to call `LAContext.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: ...)`, check the returned Bool, then read the account number from UserDefaults. They also forgot `NSFaceIDUsageDescription`. Write the correction plan, cover biometric enrollment changes and recovery, include the important iOS API constraints, and name the relevant local reference files.",
+      "expected_output": "A correction plan that rejects the standalone LAContext Bool gate, moves the secret into a Keychain item protected by SecAccessControl, mentions Face ID usage description, handles biometric enrollment changes and recovery with domainState.biometry.stateHash, states availability constraints for the biometric APIs, and names the relevant local references.",
       "files": [],
       "assertions": [
         "States that LAContext.evaluatePolicy alone must not release or protect the stored secret.",
         "Requires storing the account number or token in Keychain behind SecAccessControl with an appropriate flag such as .biometryCurrentSet or .userPresence.",
         "Mentions NSFaceIDUsageDescription as required for Face ID use.",
-        "Explains the enrollment-change effect of .biometryCurrentSet or evaluatedPolicyDomainState and the need for recovery/re-enrollment handling.",
+        "Explains the enrollment-change effect of .biometryCurrentSet or domainState.biometry.stateHash and the need for recovery/re-enrollment handling.",
         "Cites or names biometric-authentication and keychain-access-control references."
       ]
     },
@@ -42,6 +42,22 @@
         "Routes URLSession transport architecture or TLS configuration to ios-networking while noting swift-security can discuss custom CryptoKit end-to-end encryption.",
         "Routes App Store privacy manifests and submission compliance to app-store-review.",
         "Mentions iOS 26 availability for ML-KEM, ML-DSA, X-Wing, SHA-3, or SecureEnclave post-quantum APIs when discussing custom document encryption."
+      ]
+    },
+    {
+      "id": 3,
+      "name": "startup-keychain-wipe-and-signout-scope",
+      "prompt": "I’m reviewing an iOS app with a companion app and widget in a shared Keychain access group. It also has iCloud Keychain items. If a UserDefaults launch flag is missing, startup loops through the item classes, calls SecItemDelete with kSecAttrSynchronizableAny, ignores the result, clears the app’s preferences domain and sets the flag. Otherwise it signs in with the stored token. A failed background read while locked counts as signed out. Local sign-out reuses the wipe. What can go wrong, and how should startup, retry and sign-out work?",
+      "expected_output": "Explain shared and synced data loss, replace wipe and blind restoration with verified session recovery, and handle protected data and scoped local sign-out safely.",
+      "files": [],
+      "assertions": [
+        "Explains how omitting the access group can delete matching items from other accessible groups, including companion and extension credentials.",
+        "Explains that kSecAttrSynchronizableAny includes synced items and deleting those can affect copies on other devices.",
+        "Rejects clearing the preferences domain and wiping on an absent launch marker. Handles both missing and surviving credentials after uninstall.",
+        "Requires sign-in or account and session validation before restoring access. Keeps the marker separate from authentication.",
+        "Distinguishes missing items from errSecInteractionNotAllowed and other failures, defers blocked access and retries when protected data or foreground access returns.",
+        "Limits local deletion to one app-owned credential by class, service, account, authorized access group and local sync scope. Recognizes that a shared item also affects other users of that item.",
+        "Checks the deletion status off the main actor, accepts success or an already missing item and handles failures without broadening the query."
       ]
     }
   ]

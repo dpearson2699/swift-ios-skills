@@ -1,289 +1,194 @@
-# MLX Swift & llama.cpp Reference
+# MLX Swift and llama.cpp
 
-Complete reference for running open-source LLMs on Apple platforms using
-MLX Swift and llama.cpp.
+Choose a runtime from the model format, supported devices and measured cost
+of a complete turn. A local runtime may still need a network connection to
+download weights. Keep that step separate from processing private prompts.
 
 ## Contents
 
-- [MLX Swift](#mlx-swift)
-- [llama.cpp](#llamacpp)
-- [Multi-Backend Architecture](#multi-backend-architecture)
-- [Built-in Apple Frameworks](#built-in-apple-frameworks)
-- [Performance Best Practices](#performance-best-practices)
-- [Review Checklist](#review-checklist)
+- [Package setup](#package-setup)
+- [Loading and streaming](#loading-and-streaming)
+- [Foundation Models bridge on iOS 27](#foundation-models-bridge-on-ios-27)
+- [Memory and backgrounding](#memory-and-backgrounding)
+- [llama.cpp and GGUF](#llamacpp-and-gguf)
+- [Fallback decisions](#fallback-decisions)
+- [References](#references)
 
-## MLX Swift
+## Package setup
 
-Apple's ML framework for Swift. Highest sustained generation throughput on
-Apple Silicon via unified memory architecture.
-
-### Key Characteristics
-
-- Unified memory: operations run on CPU or GPU without data transfer
-- Lazy computation: operations computed only when needed
-- Automatic differentiation for training
-- Metal GPU acceleration
-- Research-oriented but increasingly used in production
-
-### Loading and Running LLMs
+The examples target [`mlx-swift-lm` 3.32.3](https://github.com/ml-explore/mlx-swift-lm/blob/3.32.3/Package.swift)
+with Swift 6.2 tools or later. In 3.x the app supplies the downloader and
+tokenizer. Add these arguments to `Package(...)` for the Hugging Face path,
+using the name of your existing target.
 
 ```swift
-import MLX
+dependencies: [
+    .package(url: "https://github.com/ml-explore/mlx-swift-lm", exact: "3.32.3"),
+    .package(url: "https://github.com/huggingface/swift-huggingface", from: "0.9.0"),
+    .package(url: "https://github.com/huggingface/swift-transformers", from: "1.3.0"),
+],
+targets: [
+    .target(
+        name: "Example",
+        dependencies: [
+            .product(name: "MLXLLM", package: "mlx-swift-lm"),
+            .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
+            .product(name: "MLXHuggingFace", package: "mlx-swift-lm"),
+            .product(name: "HuggingFace", package: "swift-huggingface"),
+            .product(name: "Tokenizers", package: "swift-transformers"),
+        ]
+    ),
+]
+```
+
+Keep the resolved versions in the app’s lockfile. For direct `MLX.Memory`
+calls, also add `mlx-swift` with `.upToNextMinor(from: "0.32.3")` and link
+its `MLX` product. For bundled weights, use the local-directory loader and
+supply a `TokenizerLoader`. See the [integration guide](https://github.com/ml-explore/mlx-swift-lm/blob/3.32.3/Libraries/MLXLMCommon/Documentation.docc/using.md).
+
+## Loading and streaming
+
+Use the following loader once per model. The generated code uses Foundation
+types such as `URL`. Keep the `MLXLLM` product linked to register the text
+model factory. For custom download progress, pass a `progressHandler` closure.
+
+```swift
+import Foundation
+import HuggingFace
+import MLXHuggingFace
 import MLXLLM
 import MLXLMCommon
-import MLXLMHFAPI
-import MLXLMTokenizers
+import Tokenizers
 
-let container = try await LLMModelFactory.shared.loadContainer(
-    from: HubClient.default,
-    using: TokenizersLoader(),
-    configuration: .init(id: "mlx-community/Qwen3-4B-4bit")
-)
-
-let session = ChatSession(container)
-print(try await session.respond(to: "Hello"))
-
-// Use ModelContainer directly when you need streaming control.
-let input = try await container.prepare(input: UserInput(prompt: "Hello"))
-let stream = try await container.generate(
-    input: input,
-    parameters: GenerateParameters(temperature: 0.0)
-)
-for await event in stream {
-    if case .chunk(let text) = event {
-        print(text, terminator: "")
-    }
-}
-```
-
-### Recommended Models by Device
-
-| Device | RAM | Recommended Model | Disk Size | RAM Usage |
-|---|---|---|---|---|
-| iPhone 12-14 | 4-6 GB | SmolLM2-135M or Qwen 2.5 0.5B | ~278 MB | ~0.3 GB |
-| iPhone 15 Pro+ | 8 GB | Gemma 3n E4B 4-bit | ~2.7 GB | ~3.5 GB |
-| Mac 8 GB | 8 GB | Llama 3.2 3B 4-bit | ~1.8 GB | ~3 GB |
-| Mac 16 GB+ | 16 GB+ | Mistral 7B 4-bit | ~4 GB | ~6 GB |
-
-### Memory Management Rules
-
-1. Never exceed 60% of total RAM on iOS
-2. Set MLX cache limits:
-   ```swift
-   Memory.cacheLimit = 512 * 1024 * 1024 // 512 MB
-   ```
-3. Monitor memory pressure with `Memory.snapshot()` and reduce cache under pressure
-4. Unload MLX and llama.cpp models on backgrounding or memory pressure; for MLX,
-   also call `Memory.clearCache()` after generation-heavy phases
-5. Use "Increased Memory Limit" entitlement for larger models on iOS
-6. Pre-flight memory checks before loading models
-7. Validate MLX Swift and llama.cpp on physical Apple Silicon; Simulator cannot
-   exercise Metal-dependent inference, memory, or performance
-
-### Model Lifecycle Management
-
-```swift
-@Observable
-class ModelManager {
-    private var model: ModelContainer?
-    private var generationCount = 0
-
-    func loadModel() async throws {
-        model = try await LLMModelFactory.shared.loadContainer(
-            from: HubClient.default,
-            using: TokenizersLoader(),
-            configuration: .init(id: "mlx-community/Qwen3-4B-4bit")
-        )
-    }
-
-    func unloadModel() {
-        model = nil
-        Memory.clearCache()
-    }
-}
-```
-
-Key lifecycle patterns:
-- Track active generation count to distinguish "loaded but idle" from
-  "generating"
-- Unconditional cancellation on app backgrounding
-- 5-second delayed force-unload after backgrounding
-- Platform-specific memory monitoring (UIKit on iOS, DispatchSource on macOS)
-
-### Background Handling
-
-```swift
-// iOS: Observe app lifecycle
-NotificationCenter.default.addObserver(
-    forName: UIApplication.didEnterBackgroundNotification,
-    object: nil, queue: .main
-) { _ in
-    modelManager.cancelGeneration()
-    Task {
-        try await Task.sleep(for: .seconds(5))
-        modelManager.unloadModel()
-    }
-}
-```
-
-## llama.cpp
-
-C/C++ LLM inference engine. Best cross-platform support. Uses GGUF model format.
-
-### Swift Integration (swift-llama-cpp)
-
-```swift
-import SwiftLlamaCpp
-
-let service = LlamaService(
-    modelUrl: modelURL,
-    config: .init(
-        batchSize: 256,
-        maxTokenCount: 4096,
-        useGPU: true
+@concurrent
+func loadModel() async throws -> ModelContainer {
+    try await #huggingFaceLoadModelContainer(
+        configuration: LLMRegistry.gemma3_1B_qat_4bit
     )
-)
-
-let messages = [
-    LlamaChatMessage(role: .system, content: "You are helpful."),
-    LlamaChatMessage(role: .user, content: "Hello")
-]
-
-let stream = try await service.streamCompletion(
-    of: messages,
-    samplingConfig: .init(temperature: 0.8)
-)
-for try await token in stream {
-    print(token, terminator: "")
 }
 ```
 
-### GGUF Quantization Levels
+For a conversation, use `ChatSession(container)` and call `respond(to:)` or
+iterate `streamResponse(to:)` with `for try await`. The container conforms to
+`Sendable`. The session holds conversation history and a key-value cache.
+Keep each session in a single task. For a shared owner, queue turns or reject
+overlap across `await`. Call `await session.clear()` to reset history while
+keeping system instructions.
 
-| Level | Quality | Size | Use Case |
-|---|---|---|---|
-| Q2_K | Lowest | Smallest | Extreme memory constraints |
-| Q4_K_M | Good | Balanced | Mobile devices (recommended) |
-| Q5_K_M | Higher | Larger | When quality matters more |
-| Q8_0 | Near-original | Largest | Desktop with ample RAM |
-
-### llama.cpp vs MLX Swift
-
-| Aspect | llama.cpp | MLX Swift |
-|---|---|---|
-| Model format | GGUF | Hugging Face / MLX format |
-| Platform support | Cross-platform | Apple only |
-| Throughput (Apple Silicon) | Good | Best |
-| Model ecosystem | Broadest | mlx-community models |
-| Maturity | Very mature | Evolving |
-| Memory efficiency | Excellent | Good |
-
-## Multi-Backend Architecture
-
-When an app needs multiple AI backends:
-
-### Fallback Chain Pattern
+For a single prompt with explicit sampling options, use the container directly.
+This function emits text chunks and leaves rendering to its caller.
 
 ```swift
-func respond(to prompt: String) async throws -> String {
-    // Try Foundation Models first when available (system-integrated backend)
-    if SystemLanguageModel.default.isAvailable {
-        return try await foundationModelsRespond(prompt)
-    }
+import MLXLMCommon
 
-    // Fall back to MLX Swift (best throughput)
-    if canLoadMLXModel() {
-        return try await mlxRespond(prompt)
+@concurrent
+func streamText(
+    from container: ModelContainer,
+    prompt: String,
+    emit: @Sendable (String) -> Void
+) async throws {
+    let input = try await container.prepare(input: UserInput(prompt: prompt))
+    let stream = try await container.generate(
+        input: input,
+        parameters: GenerateParameters(temperature: 0)
+    )
+    for await event in stream {
+        try Task.checkCancellation()
+        if case .chunk(let text) = event {
+            emit(text)
+        }
     }
-
-    // Fall back to llama.cpp (broadest compatibility)
-    if llamaModelAvailable() {
-        return try await llamaRespond(prompt)
-    }
-
-    throw AIError.noBackendAvailable
+    try Task.checkCancellation()
 }
 ```
 
-### Architecture Guidelines
+## Foundation Models bridge on iOS 27
 
-1. Create a router that checks Foundation Models availability first
-2. Fall back to MLX or llama.cpp when Foundation Models is unavailable
-3. Define model tiers based on device capabilities
-4. Serialize all model access through a coordinator actor to prevent contention
-5. Ensure tool systems work across backends (schema translation may be needed)
-
-### Coordinator Actor
+Add `.product(name: "MLXFoundationModels", package: "mlx-swift-lm")`
+for `LanguageModelSession` integration. The adapter requires the iOS 27 SDK
+and the default `FoundationModelsIntegration` trait. With an older SDK or the
+trait disabled the module is empty. For an iOS 26 deployment built with the
+new SDK, gate calls at runtime and keep the direct `ChatSession` path.
 
 ```swift
-actor ModelCoordinator {
-    private var activeBackend: Backend?
+import Foundation
+import FoundationModels
+import HuggingFace
+import MLXFoundationModels
+import MLXHuggingFace
+import MLXLLM
+import MLXLMCommon
+import Tokenizers
 
-    func withExclusiveAccess<T>(
-        _ work: () async throws -> T
-    ) async rethrows -> T {
-        try await work()
-    }
-
-    enum Backend {
-        case foundationModels
-        case mlx
-        case llamaCpp
-    }
+@available(iOS 27.0, macOS 27.0, visionOS 27.0, *)
+@concurrent
+func answerIfReady(_ prompt: String) async throws -> String? {
+    let model = #huggingFaceLanguageModel(
+        configuration: LLMRegistry.gemma3_1B_qat_4bit,
+        capabilities: [.guidedGeneration]
+    )
+    guard await model.availability == .available else { return nil }
+    let session = LanguageModelSession(model: model)
+    return try await session.respond(to: prompt).content
 }
 ```
 
-## Built-in Apple Frameworks
+For `.unavailable(.modelNotDownloaded)`, check disk space and offer to
+download with `try await model.preload()`. Show progress for `.downloading`.
+Handle load and generation errors even after a successful availability check.
+The adapter defaults to `.guidedGeneration`. Declare `.toolCalling`,
+`.reasoning` or `.vision` only for models that support them.
 
-Before reaching for custom models, consider built-in frameworks:
+## Memory and backgrounding
 
-### Natural Language Framework
+Profile the smallest model that meets the quality target on the least capable
+supported device. Include quantized weights, the KV cache at the target
+context length, peak activations and the rest of the app. Measure a cold
+load and repeated generations. A fixed percentage of physical RAM cannot
+predict when iOS will terminate the process.
 
-No model downloads required:
+Use `os_proc_available_memory()` as a point-in-time estimate on supported
+devices. The [Increased Memory Limit entitlement](https://sosumi.ai/documentation/bundleresources/entitlements/com.apple.developer.kernel.increased-memory-limit)
+only helps on some devices. Provide a smaller model or a non-generative
+fallback where additional memory is unavailable. Set `Memory.cacheLimit`
+from measured headroom and inspect `Memory.snapshot()` during long sessions.
 
-- `NLLanguageRecognizer` -- Language detection
-- `NLTokenizer` -- Word, sentence, paragraph tokenization
-- `NLTagger` -- Parts of speech, named entity recognition, sentiment
-- `NLEmbedding` -- Word and sentence vectors, similarity search
+Profile cold load, time to first token, sustained tokens per second and peak
+memory on physical devices in a release build without a debugger. Use
+Simulator for UI and control flow. A cache limit bounds unused MLX buffers,
+leaving active tensors and model weights outside that limit.
 
-### Vision Framework
+For foreground inference, stop accepting prompts and submitting GPU work
+at deactivation. Verify that pending work has been scheduled before the
+app enters the background. Follow [Apple’s Metal guidance](https://sosumi.ai/documentation/metal/preparing-your-metal-app-to-run-in-the-background)
+and test rapid transitions on a device. Cancel and await the task that owns
+generation. For `ChatSession`, use `await session.synchronize()`
+to wait for exclusive cache access before teardown. Release direct sessions
+and containers, then call `Memory.clearCache()` to free unused buffers.
+Coordinate reload with the same owner so old cleanup cannot unload new work.
 
-Built-in computer vision (legacy `VN*` API; for iOS 18+ prefer modern Swift equivalents like `RecognizeTextRequest`):
+## llama.cpp and GGUF
 
-- `VNRecognizeTextRequest` -- OCR
-- `VNClassifyImageRequest` -- Image classification
-- `VNDetectFaceRectanglesRequest` -- Face detection
-- `VNDetectHumanBodyPoseRequest` -- Body pose estimation
+Choose `llama.cpp` when the app shares GGUF weights across platforms.
+Pin the engine and any Swift binding, verify the architecture and tokenizer
+against that revision, and keep model files in app-managed storage.
 
-### Create ML
+| GGUF quantization | What to evaluate |
+|---|---|
+| `Q2_K` | Quality loss under tight storage constraints |
+| `Q4_K_M` | A starting point for mobile quality and memory tests |
+| `Q5_K_M` | Whether extra memory yields a useful quality gain |
+| `Q8_0` | Higher memory cost on devices with enough headroom |
 
-Training custom classifiers directly on device or Mac:
+## Fallback decisions
 
-- Image classification
-- Text classification
-- Tabular data models
-- Sound classification
+1. Check `SystemLanguageModel.default.availability` when the system model fits the task.
+2. If unavailable, check local weights, supported input, schema and tools, measured latency and process headroom before selecting MLX Swift or `llama.cpp`.
+3. Offer a smaller model or a non-generative feature if no local option fits. Keep local-only inputs on device. Respect refusals and keep unrelated conversations separate.
 
-## Performance Best Practices
+## References
 
-1. Run outside debugger for accurate benchmarks (Xcode: Cmd-Opt-R, uncheck
-   "Debug Executable")
-2. Use `session.prewarm()` for Foundation Models before user interaction
-3. Batch Vision framework requests in a single `perform()` call
-4. Use `.fast` recognition level for real-time camera processing
-5. Neural Engine (Core ML) is most energy-efficient for compatible operations
-6. For MLX Swift, monitor token generation speed and adjust model size if
-   below acceptable thresholds
-
-## Review Checklist
-
-- [ ] Model size appropriate for target device RAM
-- [ ] Memory pressure monitoring implemented
-- [ ] Models unloaded on app backgrounding
-- [ ] MLX cache limits set appropriately
-- [ ] Pre-flight memory check before loading large models
-- [ ] Fallback strategy when model unavailable
-- [ ] All model access serialized through coordinator
-- [ ] Quantization level appropriate for quality/size tradeoff
-- [ ] Energy efficiency considered (Neural Engine vs GPU)
-- [ ] Physical device testing (not simulator) for Metal-dependent code
+- [Hugging Face macros](https://github.com/ml-explore/mlx-swift-lm/blob/3.32.3/Libraries/MLXHuggingFace/Macros.swift)
+- [ModelContainer](https://github.com/ml-explore/mlx-swift-lm/blob/3.32.3/Libraries/MLXLMCommon/ModelContainer.swift) and [ChatSession](https://github.com/ml-explore/mlx-swift-lm/blob/3.32.3/Libraries/MLXLMCommon/ChatSession.swift)
+- [MLXFoundationModels](https://github.com/ml-explore/mlx-swift-lm/blob/3.32.3/Libraries/MLXFoundationModels/README.md)
+- [MLX memory management](https://github.com/ml-explore/mlx-swift/blob/0.32.3/Source/MLX/Memory.swift)

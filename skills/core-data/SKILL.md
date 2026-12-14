@@ -1,6 +1,6 @@
 ---
 name: core-data
-description: "Build, review, or improve Core Data persistence in apps that have not adopted SwiftData. Use when working with NSManagedObject subclasses, NSFetchedResultsController for list-driven UI, NSBatchInsertRequest / NSBatchDeleteRequest / NSBatchUpdateRequest for bulk operations, NSPersistentHistoryChangeRequest for persistent history tracking and multi-target sync, NSStagedMigrationManager for staged schema migrations (iOS 17+), NSCompositeAttributeDescription for composite attributes (iOS 17+), or when integrating Core Data threading with Swift Concurrency. For Core Data + SwiftData coexistence or migration, see the swiftdata skill instead."
+description: "Build and maintain Core Data stores. Use when modeling NSManagedObject relationships, isolating context work, driving NSFetchedResultsController, batching changes, merging persistent history across targets, or staging schema migrations. For sharing a store with SwiftData, also use swiftdata."
 ---
 
 # Core Data
@@ -19,6 +19,7 @@ and testing.
 - [Persistent History Tracking](#persistent-history-tracking)
 - [Staged Migration](#staged-migration)
 - [Composite Attributes](#composite-attributes)
+- [Model Shape and SwiftUI Observation](#model-shape-and-swiftui-observation)
 - [SwiftData Boundary](#swiftdata-boundary)
 - [Testing](#testing)
 - [Common Mistakes](#common-mistakes)
@@ -27,100 +28,86 @@ and testing.
 
 ## Stack Setup
 
-`NSPersistentContainer` encapsulates the Core Data stack.
+Load the store once and inject the resulting `NSPersistentContainer`.
+Surface failures before exposing the UI that uses it. This continuation
+requires one store description because the callback fires once per store.
 
 Docs: [NSPersistentContainer](https://sosumi.ai/documentation/coredata/nspersistentcontainer)
 
 ```swift
 import CoreData
 
-final class CoreDataStack: @unchecked Sendable {
-    static let shared = CoreDataStack()
+@MainActor
+func loadPersistentContainer(
+    name: String,
+    model: NSManagedObjectModel,
+    storeURL: URL,
+    trackHistory: Bool = false
+) async throws -> NSPersistentContainer {
+    let container = NSPersistentContainer(name: name, managedObjectModel: model)
+    let description = NSPersistentStoreDescription(url: storeURL)
+    description.shouldAddStoreAsynchronously = true
+    if trackHistory {
+        description.setOption(true as NSNumber, forKey: NSPersistentHistoryTrackingKey)
+        description.setOption(true as NSNumber, forKey: NSPersistentStoreRemoteChangeNotificationPostOptionKey)
+    }
+    container.persistentStoreDescriptions = [description]
 
-    let container: NSPersistentContainer
-
-    private init() {
-        container = NSPersistentContainer(name: "MyAppModel")
-        container.loadPersistentStores { _, error in
-            if let error { fatalError("Core Data store failed: \(error)") }
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        container.loadPersistentStores { @Sendable _, error in
+            if let error {
+                continuation.resume(throwing: error)
+            } else {
+                continuation.resume()
+            }
         }
-        container.viewContext.automaticallyMergesChangesFromParent = true
-        container.viewContext.mergePolicy = NSMergeByPropertyObjectTrumpMergePolicy
     }
-
-    var viewContext: NSManagedObjectContext { container.viewContext }
-
-    func newBackgroundContext() -> NSManagedObjectContext {
-        container.newBackgroundContext()
-    }
+    container.viewContext.automaticallyMergesChangesFromParent = true
+    container.viewContext.mergePolicy = NSMergePolicy.mergeByPropertyObjectTrump
+    return container
 }
 ```
 
-For CloudKit sync, use `NSPersistentCloudKitContainer` instead.
+For CloudKit sync, use `NSPersistentCloudKitContainer`.
 
 ## Concurrency and Threading
 
-Core Data contexts are bound to queues. The `viewContext` is on the main queue;
-background contexts operate on private queues.
+`viewContext` runs on the main queue. Background contexts run on private
+queues. Save new objects before handing their permanent IDs to another
+context. Resolve each ID on the receiving context's queue.
 
 Docs: [NSManagedObjectContext](https://sosumi.ai/documentation/coredata/nsmanagedobjectcontext)
 
-**Rules:**
-- Always use `perform(_:)` or `performAndWait(_:)` when accessing a context
-  off its own queue.
-- Never pass `NSManagedObject` instances across context or thread boundaries.
-  Pass `NSManagedObjectID` instead and re-fetch.
-- Set `automaticallyMergesChangesFromParent = true` on the `viewContext`.
-
 ```swift
-// Writing on a background context
-func updateTrip(id: NSManagedObjectID, newName: String) async throws {
-    let context = CoreDataStack.shared.newBackgroundContext()
+import CoreData
+
+enum PersistenceError: Error { case notFound }
+
+nonisolated func updateTrip(
+    id: NSManagedObjectID,
+    newName: String,
+    in container: NSPersistentContainer
+) async throws {
+    let context = container.newBackgroundContext()
     try await context.perform {
         guard let trip = try context.existingObject(with: id) as? CDTrip else {
             throw PersistenceError.notFound
         }
         trip.name = newName
-        try context.save()
+        if context.hasChanges { try context.save() }
     }
 }
 ```
 
 ### Swift Concurrency Integration
 
-`NSManagedObjectContext.perform(_:)` has an `async throws` overload
-(iOS 15+). Avoid marking `NSManagedObject` subclasses as `Sendable`.
+Keep `NSManagedObject` subclasses confined to their context. The async overload of `perform(_:)` requires iOS 15+.
 
-```swift
-func importItems(_ records: [ItemRecord]) async throws {
-    let context = CoreDataStack.shared.newBackgroundContext()
-    try await context.perform {
-        for record in records {
-            let item = CDItem(context: context)
-            item.id = record.id
-            item.title = record.title
-        }
-        try context.save()
-    }
-    // After save completes, viewContext auto-merges if configured
-}
-```
-
-**Do not use `@unchecked Sendable` on managed objects.** If you need
-cross-boundary communication, pass the `objectID` (which is `Sendable`)
-and re-fetch:
-
-```swift
-let objectID = trip.objectID  // Sendable
-Task.detached {
-    let bgContext = CoreDataStack.shared.newBackgroundContext()
-    try await bgContext.perform {
-        let trip = try bgContext.existingObject(with: objectID) as! CDTrip
-        trip.isFavorite = true
-        try bgContext.save()
-    }
-}
-```
+The SDK marks `NSManagedObjectContext` with `NS_SWIFT_NONISOLATED NS_SWIFT_SENDABLE`.
+[Passing a context between actors](https://fatbobman.com/en/posts/sendable-nsmanagedobjectcontext/)
+can compile under Swift 6. Keep each context on its queue. Use `perform(_:)`
+or `performAndWait(_:)` for its work and pass `NSManagedObjectID` across
+isolation boundaries.
 
 ## NSFetchedResultsController
 
@@ -133,8 +120,9 @@ Docs: [NSFetchedResultsController](https://sosumi.ai/documentation/coredata/nsfe
 import CoreData
 import UIKit
 
-class TripsViewController: UITableViewController, NSFetchedResultsControllerDelegate {
-
+final class TripsViewController: UITableViewController, @MainActor NSFetchedResultsControllerDelegate {
+    private let viewContext: NSManagedObjectContext
+    private var dataSource: UITableViewDiffableDataSource<String, NSManagedObjectID>?
     private lazy var fetchedResultsController: NSFetchedResultsController<CDTrip> = {
         let request: NSFetchRequest<CDTrip> = CDTrip.fetchRequest()
         request.sortDescriptors = [
@@ -144,49 +132,74 @@ class TripsViewController: UITableViewController, NSFetchedResultsControllerDele
 
         let controller = NSFetchedResultsController(
             fetchRequest: request,
-            managedObjectContext: CoreDataStack.shared.viewContext,
+            managedObjectContext: viewContext,
             sectionNameKeyPath: nil,
-            cacheName: "TripsCache"
+            cacheName: nil
         )
         controller.delegate = self
         return controller
     }()
 
+    init(viewContext: NSManagedObjectContext) {
+        precondition(viewContext.concurrencyType == .mainQueueConcurrencyType)
+        self.viewContext = viewContext
+        super.init(style: .plain)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { return nil }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        try? fetchedResultsController.performFetch()
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "TripCell")
+
+        let viewContext = self.viewContext
+        dataSource = UITableViewDiffableDataSource<String, NSManagedObjectID>(
+            tableView: tableView
+        ) { tableView, indexPath, objectID in
+            let cell = tableView.dequeueReusableCell(withIdentifier: "TripCell", for: indexPath)
+            var content = cell.defaultContentConfiguration()
+            do {
+                if let trip = try viewContext.existingObject(with: objectID) as? CDTrip {
+                    content.text = trip.name
+                }
+            } catch {
+                content.secondaryText = error.localizedDescription
+            }
+            cell.contentConfiguration = content
+            return cell
+        }
+
+        do {
+            try fetchedResultsController.performFetch()
+        } catch {
+            var unavailable = UIContentUnavailableConfiguration.empty()
+            unavailable.text = "Unable to Load Trips"
+            unavailable.secondaryText = error.localizedDescription
+            contentUnavailableConfiguration = unavailable
+        }
     }
-
-    // MARK: - UITableViewDataSource
-
-    override func numberOfSections(in tableView: UITableView) -> Int {
-        fetchedResultsController.sections?.count ?? 0
-    }
-
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        fetchedResultsController.sections?[section].numberOfObjects ?? 0
-    }
-
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "TripCell", for: indexPath)
-        let trip = fetchedResultsController.object(at: indexPath)
-        cell.textLabel?.text = trip.name
-        return cell
-    }
-
-    // MARK: - NSFetchedResultsControllerDelegate (diffable)
 
     func controller(
         _ controller: NSFetchedResultsController<any NSFetchRequestResult>,
         didChangeContentWith snapshot: NSDiffableDataSourceSnapshotReference
     ) {
-        let snapshot = snapshot as NSDiffableDataSourceSnapshot<String, NSManagedObjectID>
-        dataSource.apply(snapshot, animatingDifferences: true)
+        contentUnavailableConfiguration = nil
+        guard let dataSource else { return }
+        var changes = snapshot as NSDiffableDataSourceSnapshot<String, NSManagedObjectID>
+        let visible = (tableView.indexPathsForVisibleRows ?? []).compactMap {
+            dataSource.itemIdentifier(for: $0)
+        }
+        changes.reconfigureItems(visible.filter { changes.indexOfItem($0) != nil })
+        dataSource.apply(changes, animatingDifferences: viewIfLoaded?.window != nil)
     }
 }
 ```
 
 **Key points:**
+- Confine the fetched results controller and its context to the main queue.
+- Reconfigure visible IDs that remain in the snapshot so a changed name
+  appears even when the object's position stays the same.
 - The fetch request **must** have at least one sort descriptor.
 - Call `deleteCache(withName:)` before changing the fetch request predicate or
   sort descriptors, or set `cacheName` to `nil`.
@@ -196,97 +209,78 @@ class TripsViewController: UITableViewController, NSFetchedResultsControllerDele
 
 ## Batch Operations
 
-Batch operations execute at the SQL level, bypassing the managed object
-context. They are fast but don't trigger context notifications automatically.
+Batch requests run at the SQL level and bypass context change tracking, so merge returned object IDs into live contexts or consume persistent history.
 
 ### NSBatchInsertRequest (iOS 13+)
 
 Docs: [NSBatchInsertRequest](https://sosumi.ai/documentation/coredata/nsbatchinsertrequest)
 
-```swift
-func batchImport(_ records: [[String: Any]]) async throws {
-    let context = CoreDataStack.shared.newBackgroundContext()
-    try await context.perform {
-        let request = NSBatchInsertRequest(
-            entity: CDTrip.entity(),
-            objects: records
-        )
-        request.resultType = .objectIDs
-        let result = try context.execute(request) as? NSBatchInsertResult
-        if let ids = result?.result as? [NSManagedObjectID] {
-            NSManagedObjectContext.mergeChanges(
-                fromRemoteContextSave: [NSInsertedObjectsKey: ids],
-                into: [CoreDataStack.shared.viewContext]
-            )
-        }
-    }
-}
-```
+Pass `Sendable` values into `context.perform`. Build dictionaries there or
+use `dictionaryHandler` or `managedObjectHandler`. Request `.objectIDs`
+and merge the IDs under `NSInsertedObjectsKey` on the receiving queue.
 
 ### NSBatchDeleteRequest (iOS 9+)
 
 Docs: [NSBatchDeleteRequest](https://sosumi.ai/documentation/coredata/nsbatchdeleterequest)
 
 ```swift
-func deleteOldTrips(before cutoff: Date) async throws {
-    let context = CoreDataStack.shared.newBackgroundContext()
-    try await context.perform {
-        let fetchRequest: NSFetchRequest<NSFetchRequestResult> = CDTrip.fetchRequest()
-        fetchRequest.predicate = NSPredicate(format: "endDate < %@", cutoff as NSDate)
-        let request = NSBatchDeleteRequest(fetchRequest: fetchRequest)
+import CoreData
+
+enum BatchError: Error { case missingObjectIDs }
+
+nonisolated func deleteOldTrips(before cutoff: Date, in container: NSPersistentContainer) async throws {
+    let context = container.newBackgroundContext()
+    let deletedIDs: [NSManagedObjectID] = try await context.perform {
+        let fetch = NSFetchRequest<any NSFetchRequestResult>(entityName: "CDTrip")
+        fetch.predicate = NSPredicate(format: "endDate < %@", cutoff as NSDate)
+        let request = NSBatchDeleteRequest(fetchRequest: fetch)
         request.resultType = .resultTypeObjectIDs
-        let result = try context.execute(request) as? NSBatchDeleteResult
-        if let ids = result?.result as? [NSManagedObjectID] {
-            NSManagedObjectContext.mergeChanges(
-                fromRemoteContextSave: [NSDeletedObjectsKey: ids],
-                into: [CoreDataStack.shared.viewContext]
-            )
+        guard let result = try context.execute(request) as? NSBatchDeleteResult,
+              let ids = result.result as? [NSManagedObjectID] else {
+            throw BatchError.missingObjectIDs
         }
+        return ids
+    }
+    guard !deletedIDs.isEmpty else { return }
+    let viewContext = container.viewContext
+    await viewContext.perform {
+        NSManagedObjectContext.mergeChanges(
+            fromRemoteContextSave: [NSDeletedObjectsKey: deletedIDs],
+            into: [viewContext]
+        )
     }
 }
 ```
 
 ### NSBatchUpdateRequest (iOS 8+)
 
-```swift
-func markAllTripsAsNotFavorite() async throws {
-    let context = CoreDataStack.shared.newBackgroundContext()
-    try await context.perform {
-        let request = NSBatchUpdateRequest(entity: CDTrip.entity())
-        request.propertiesToUpdate = ["isFavorite": false]
-        request.resultType = .updatedObjectIDsResultType
-        let result = try context.execute(request) as? NSBatchUpdateResult
-        if let ids = result?.result as? [NSManagedObjectID] {
-            NSManagedObjectContext.mergeChanges(
-                fromRemoteContextSave: [NSUpdatedObjectsKey: ids],
-                into: [CoreDataStack.shared.viewContext]
-            )
-        }
-    }
-}
-```
+Build `propertiesToUpdate` inside `context.perform` from `Sendable`
+inputs. Request `.updatedObjectIDsResultType` and merge the IDs under
+`NSUpdatedObjectsKey` on the receiving queue.
 
-**Always merge changes** back into relevant contexts after batch operations.
-Batch delete does not enforce the Deny delete rule.
+Always merge batch changes into relevant contexts. Batch deletes bypass
+model validation and are incompatible with the Deny delete rule.
 
-For destructive or retryable batch work, use a proof loop: preflight the predicate and expected count, execute with an object-ID result type, merge IDs into live contexts, refetch, and assert the postcondition. On failure, restore a pristine fixture or prove the operation is idempotent before retrying; never blindly rerun a partially completed batch.
+Check the predicate and expected count before deleting. Merge, refetch
+and verify the outcome. If the merge or result decoding fails, the store
+may already have changed. Restore the fixture or prove that retrying is safe.
 
 ## Persistent History Tracking
 
 Track store-level changes across targets (app, extensions, widgets) and
-processes. The core workflow is:
+processes. Follow these steps.
 
 Docs: [NSPersistentHistoryChangeRequest](https://sosumi.ai/documentation/coredata/nspersistenthistorychangerequest)
 
 1. Enable persistent history and remote-change notifications before loading the
    store.
 2. Observe changes and fetch transactions after the target's durable token.
-3. Merge transaction notifications into live contexts, then persist the new
+3. Merge transaction changes into live contexts, then persist the new
    token.
 4. Purge only history that every relevant consumer has processed.
 
 Load [persistent-history.md](references/persistent-history.md) when implementing
-the store options, observer, token persistence, merge loop, or purge policy.
+the store options, observer, token persistence, merge loop, or purge policy. On iOS 27.0+, Core Data also exposes typed `NotificationCenter.MessageIdentifier` messages (`NSPersistentStoreCoordinator.RemoteChangeMessage`, `StoresDidChangeMessage`, `NSPersistentCloudKitContainer.EventChangedMessage`, and `NSManagedObjectContext` save/change messages). Keep `Notification.Name` observers for iOS 26 and earlier.
 
 ## Staged Migration
 
@@ -297,30 +291,35 @@ lightweight migration or mapping-model path.
 
 Docs: [NSStagedMigrationManager](https://sosumi.ai/documentation/coredata/nsstagedmigrationmanager)
 
-Load [staged-migration.md](references/staged-migration.md) when building the
-ordered stages, model references, custom handler, and persistent-store option.
+Load [staged-migration.md](references/staged-migration.md) for ordered stages,
+model references, custom handlers and store configuration. Keep Core Data’s
+default SQLite settings. A large write-ahead log (WAL) can stall a synchronous
+launch migration. Set `shouldAddStoreAsynchronously` before loading a large
+store and wait for successful loading before exposing its data. See
+[Core Data Migration Incident Analysis](https://fatbobman.com/en/posts/core-data-migration-incident-analysis/).
 
 ## Composite Attributes
 
-iOS 17+ supports composite attributes: groups of sub-attributes on an entity
-that act as a single logical unit. Define them in the model editor by adding a
-Composite type attribute and nesting sub-attributes beneath it.
+iOS 17+ composite attributes group nested sub-attributes on an entity as one logical unit in the model editor.
 
 Docs: [NSCompositeAttributeDescription](https://sosumi.ai/documentation/coredata/nscompositeattributedescription)
 
 Composite attributes map to `Codable` structs in SwiftData coexistence
 scenarios.
 
+## Model Shape and SwiftUI Observation
+
+- Keep boxed values such as `NSNumber?`, raw enum values and bitmasks in private or internal `@NSManaged` properties. Expose typed computed properties such as `Double?` and use the stored keys in predicates.
+- On the context queue, validate inputs before a throwing convenience initializer delegates to `self.init(context: context)`. This initializer inserts the object and requires a subclass mapped to one entity. If you deliberately use `insertInto: nil`, call `context.insert(_:)` before assigning relationships or saving. See [Building Type-Safe, High-Performance SwiftData / Core Data Models](https://fatbobman.com/en/posts/building-typesafe-highperformance-swiftdata-core-data-models/).
+- Drive SwiftUI lists from `@FetchRequest` / `NSFetchedResultsController` or explicit value snapshots instead of expecting `@Observable`-style tracking on raw managed objects, because unlike SwiftData `@Model`, `NSManagedObject` does not provide built-in Swift `Observation` property-level tracking for SwiftUI views ([Core Data + Observation](https://fatbobman.com/en/posts/core-data-observation-freer-mental-model/)).
+
 ## SwiftData Boundary
 
-Use the `swiftdata` skill for Core Data + SwiftData coexistence or migration
-implementation. Before handing off, preserve these Core Data boundaries:
+Use the `swiftdata` skill for Core Data + SwiftData coexistence or migration and preserve these boundaries at handoff.
 
-- SwiftData must point at the existing persistent store URL when it is meant to
-  share or migrate Core Data data.
-- Shared persisted data must keep entity names, property names, types, and
-  schema compatible across the Core Data model and SwiftData `@Model` classes.
-- Map renamed persisted properties with SwiftData `@Attribute(originalName:)`.
+- Point SwiftData at the existing store URL when sharing or migrating a Core Data store.
+- Keep entity names, property names, types, and schema compatible with `@Model` classes.
+- Map renamed properties with `@Attribute(originalName:)`.
 
 ## Testing
 
@@ -330,32 +329,64 @@ implementation. Before handing off, preserve these Core Data boundaries:
 import CoreData
 import Testing
 
-struct CoreDataTests {
-    func makeTestContainer() throws -> NSPersistentContainer {
-        let container = NSPersistentContainer(name: "MyAppModel")
+enum CoreDataTestError: Error {
+    case modelNotFound(String)
+    case modelLoadFailed(URL)
+}
+
+func loadManagedObjectModel(
+    named name: String,
+    in bundle: Bundle
+) throws -> NSManagedObjectModel {
+    guard let url = bundle.url(forResource: name, withExtension: "momd") else {
+        throw CoreDataTestError.modelNotFound(name)
+    }
+    guard let model = NSManagedObjectModel(contentsOf: url) else {
+        throw CoreDataTestError.modelLoadFailed(url)
+    }
+    return model
+}
+
+struct CoreDataTestStore {
+    let model: NSManagedObjectModel
+
+    func makeContainer(name: String = "MyAppModel") throws -> NSPersistentContainer {
+        let container = NSPersistentContainer(name: name, managedObjectModel: model)
         let description = NSPersistentStoreDescription()
         description.type = NSInMemoryStoreType
+        description.shouldAddStoreAsynchronously = false
         container.persistentStoreDescriptions = [description]
 
-        var loadError: Error?
-        container.loadPersistentStores { _, error in loadError = error }
+        var loadError: (any Error)?
+        container.loadPersistentStores { _, error in
+            loadError = error
+        }
         if let loadError { throw loadError }
         return container
     }
+}
 
+struct CoreDataTests {
     @Test func createAndFetchTrip() throws {
-        let container = try makeTestContainer()
+        let model = try loadManagedObjectModel(
+            named: "MyAppModel",
+            in: Bundle(for: CDTrip.self)
+        )
+        let store = CoreDataTestStore(model: model)
+        let container = try store.makeContainer()
         let context = container.viewContext
 
-        let trip = CDTrip(context: context)
-        trip.name = "Test Trip"
-        trip.startDate = .now
-        try context.save()
+        try context.performAndWait {
+            let trip = CDTrip(context: context)
+            trip.name = "Test Trip"
+            trip.startDate = Date(timeIntervalSinceReferenceDate: 0)
+            try context.save()
 
-        let request: NSFetchRequest<CDTrip> = CDTrip.fetchRequest()
-        let trips = try context.fetch(request)
-        #expect(trips.count == 1)
-        #expect(trips.first?.name == "Test Trip")
+            let request: NSFetchRequest<CDTrip> = CDTrip.fetchRequest()
+            let trips = try context.fetch(request)
+            #expect(trips.count == 1)
+            #expect(trips.first?.name == "Test Trip")
+        }
     }
 }
 ```
@@ -363,51 +394,39 @@ struct CoreDataTests {
 **Tips:**
 - Share the `NSManagedObjectModel` instance across tests to avoid "duplicate
   entity" warnings.
-- Use a single shared model loaded once:
-
-```swift
-private let sharedModel: NSManagedObjectModel = {
-    let url = Bundle.main.url(forResource: "MyAppModel", withExtension: "momd")!
-    return NSManagedObjectModel(contentsOf: url)!
-}()
-
-func makeTestContainer() throws -> NSPersistentContainer {
-    let container = NSPersistentContainer(name: "MyAppModel",
-                                          managedObjectModel: sharedModel)
-    // ... configure in-memory store
-}
-```
+- Load the model from the bundle containing the compiled `.momd` and inject it into `CoreDataTestStore`.
 
 ## Common Mistakes
 
 | Mistake | Fix |
 |---------|-----|
-| Passing `NSManagedObject` across threads | Pass `objectID` and re-fetch in the target context |
-| Forgetting to merge batch operation results | Call `mergeChanges(fromRemoteContextSave:into:)` |
-| Calling `save()` without checking `hasChanges` | Guard with `context.hasChanges` first |
-| Using deprecated `init(concurrencyType:)` confinement type | Use `.privateQueueConcurrencyType` or `.mainQueueConcurrencyType` |
-| Not setting `mergePolicy` on `viewContext` | Set `NSMergeByPropertyObjectTrumpMergePolicy` to avoid conflict crashes |
-| Modifying fetch request on live `NSFetchedResultsController` without deleting cache | Call `deleteCache(withName:)` first or use `cacheName: nil` |
-| Batch delete ignoring Deny delete rule | Batch delete bypasses delete rules; validate manually |
-| Marking `NSManagedObject` as `@unchecked Sendable` | Do not. Pass `objectID` instead |
-| Pointing SwiftData at a fresh store during coexistence | Use the existing store URL and compatible schema when SwiftData should share or migrate Core Data data |
+| Passing `NSManagedObject` across threads | Pass `objectID` and re-fetch on the target queue |
+| Forgetting to merge batch results | Merge returned IDs with `mergeChanges(fromRemoteContextSave:into:)` |
+| Saving without checking `hasChanges` | Guard with `context.hasChanges` |
+| Using deprecated confinement concurrency type | Use `.privateQueueConcurrencyType` or `.mainQueueConcurrencyType` |
+| Assuming local edits always win | Choose a merge policy for the conflict behavior you need |
+| Changing a cached `NSFetchedResultsController` request | Call `deleteCache(withName:)` first or use `cacheName: nil` |
+| Using a batch delete with a Deny rule | Delete through the context and handle validation errors |
+| Marking `NSManagedObject` `@unchecked Sendable` | Pass `NSManagedObjectID` across isolation boundaries |
+| Calling an `NS_SWIFT_SENDABLE` context off-queue | Wrap work in `perform` or `performAndWait` and pass `objectID` |
+| Treating `journal_size_limit` as a live WAL cap | It applies on reset. Keep default SQLite settings and test large migrations |
+| Pointing SwiftData at a new store in coexistence | Reuse the existing store URL and compatible schema |
 
 ## Review Checklist
 
-- [ ] `NSPersistentContainer` is initialized once and shared
-- [ ] `viewContext` used only on main queue; background contexts for writes
-- [ ] `perform(_:)` or `performAndWait(_:)` wraps all off-queue context access
-- [ ] `automaticallyMergesChangesFromParent` set on `viewContext`
-- [ ] `mergePolicy` set on `viewContext` to prevent conflict crashes
-- [ ] Batch operation results merged into relevant contexts
-- [ ] `NSFetchedResultsController` fetch requests have sort descriptors
-- [ ] Persistent history tracking enabled for multi-target apps
-- [ ] Core Data + SwiftData handoff preserves store URL, schema compatibility, entity/property names, and rename mappings
-- [ ] Tests use in-memory stores with shared `NSManagedObjectModel`
-- [ ] No `NSManagedObject` instances cross thread boundaries
+- [ ] Load the store asynchronously, handle failure and inject the ready container
+- [ ] `viewContext` configured on main (`automaticallyMergesChangesFromParent`, `mergePolicy`) and writes on background contexts
+- [ ] Off-queue context work uses `perform(_:)` or `performAndWait(_:)`, even when Swift 6 accepts passing a context across actors
+- [ ] `NSManagedObjectID` crosses thread and actor boundaries
+- [ ] Batch results merged into live contexts via object IDs or persistent history
+- [ ] `NSFetchedResultsController` requests specify sort descriptors
+- [ ] Persistent history enabled with per-target tokens for multi-target stores
+- [ ] SwiftData handoff preserves store URL, schema, names, and `@Attribute(originalName:)`
+- [ ] Tests use in-memory stores with a shared `NSManagedObjectModel`
+- [ ] Slow migrations run off main and data access waits for store loading
 
 ## References
 
-- [Persistent history across targets and processes](references/persistent-history.md)
-- [Staged lightweight and custom migration](references/staged-migration.md)
+- [Merge extension changes, advance history tokens and purge transactions](references/persistent-history.md)
+- [Choose migration stages and diagnose launch timeouts](references/staged-migration.md)
 - Apple docs: [Core Data](https://sosumi.ai/documentation/coredata) | [NSPersistentContainer](https://sosumi.ai/documentation/coredata/nspersistentcontainer) | [NSFetchedResultsController](https://sosumi.ai/documentation/coredata/nsfetchedresultscontroller) | [NSStagedMigrationManager](https://sosumi.ai/documentation/coredata/nsstagedmigrationmanager)

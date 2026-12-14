@@ -38,10 +38,13 @@ Your server must:
    `authData`, then compute `nonce = SHA256(authData || clientDataHash)`.
 4. Extract the credential certificate extension with OID
    `1.2.840.113635.100.8.2` and verify its octet string equals `nonce`.
-5. Verify the public-key hash matches the app-provided `keyId`.
-6. Verify the `RP ID` hash matches `SHA256(teamID + "." + bundleID)`.
-7. Verify the initial counter is `0`, the `aaguid` matches the expected
-   development or production environment, and `credentialId` equals `keyId`.
+5. Compare SHA-256 of the credential public key in X9.62 uncompressed
+   point format with the decoded key identifier.
+6. Check `RP ID` against `SHA256(appIDPrefix + "." + bundleID)`. Read the
+   actual App ID prefix. It usually equals the team ID.
+7. Require counter zero and a `credentialId` equal to the decoded key
+   identifier. For `aaguid` expect `appattestdevelop` in development or
+   `appattest` followed by seven zero bytes in production.
 8. Store the verified public key and receipt for future assertion verification.
 9. Mark the challenge consumed only after every verification step succeeds,
    ideally in the same transaction that stores the key state.
@@ -95,111 +98,101 @@ them in addition to App Attest on protected endpoints.
 
 ### DCError Codes
 
-```swift
-import DeviceCheck
+For [`attestKey(_:clientDataHash:completionHandler:)`](https://sosumi.ai/documentation/devicecheck/dcappattestservice/attestkey(_:clientdatahash:completionhandler:)),
+only `DCError.serverUnavailable` retries later with the same `keyId` and
+`clientDataHash`. Every other Apple attestation error requires discarding that
+`keyId` and generating a new key before retrying.
 
-func handleAttestError(_ error: Error) {
-    if let dcError = error as? DCError {
-        switch dcError.code {
-        case .unknownSystemFailure:
-            // Transient system error -- retry with exponential backoff
-            break
-        case .featureUnsupported:
-            // Device or OS does not support this feature
-            // Fall back to alternative verification
-            break
-        case .invalidKey:
-            // Already-attested key, unattested assertion key, or service rejection
-            // Inspect local/server state; discard and regenerate only when bad
-            break
-        case .invalidInput:
-            // The clientDataHash or keyId was malformed
-            break
-        case .serverUnavailable:
-            // Retry attestation later with the same keyId and clientDataHash
-            break
-        @unknown default:
-            break
-        }
-    }
-}
-```
+Check support up front. If App Attest is unavailable, apply the server's
+fallback policy. A failed assertion needs its own diagnosis. Avoid
+applying the key-discard rule for Apple attestation errors to a canceled
+wait, a backend timeout or a failed assertion.
 
 ## Retry Strategy
 
+Keep the same server challenge valid for the retry window. On exhaustion,
+retain the pending record and coordinate resumption of that challenge
+with the server. Stop if the challenge has expired. Resolve the key's
+status with the backend before restarting.
+
 ```swift
 import CryptoKit
+import DeviceCheck
+import Foundation
 
 extension AppAttestManager {
-    func attestKeyWithRetry(challenge: Data, maxAttempts: Int = 3) async throws -> Data {
-        guard let keyId else {
-            throw DeviceIntegrityError.keyNotGenerated
-        }
-
-        let clientDataHash = Data(SHA256.hash(data: challenge))
-        var lastError: Error?
-
-        for attempt in 0..<maxAttempts {
+    private func attestKeyWithRetry(keyId: String, challenge: Data) async throws -> Data {
+        let hash = Data(SHA256.hash(data: challenge))
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
             do {
-                return try await service.attestKey(keyId, clientDataHash: clientDataHash)
+                return try await DCAppAttestService.shared.attestKey(keyId, clientDataHash: hash)
             } catch let error as DCError where error.code == .serverUnavailable {
-                lastError = error
-                if attempt < maxAttempts - 1 {
-                    try await Task.sleep(for: .seconds(pow(2.0, Double(attempt + 1))))
-                }
+                guard attempt < 2 else { throw error }
+                try await clock.sleep(for: .seconds(1 << attempt))
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
-                throw error // Non-retryable errors propagate immediately
+                try discardKey(matching: keyId)
+                throw error
             }
         }
-
-        throw lastError ?? DeviceIntegrityError.attestationFailed
+        throw DeviceIntegrityError.attestationFailed
     }
 }
 ```
 
-Use the same `challenge`, `keyId`, and `clientDataHash` for each retry after
-`.serverUnavailable`. Do not fetch a fresh challenge for that retry loop unless
-you are also starting over with a new attestation attempt.
-
 ## Handling Rejected Keys
 
-`DCError.invalidKey` means the app called `attestKey` for an already-attested
-key, called `generateAssertion` with an unattested key, or the App Attest service
-rejected the key. If local/server state confirms the key cannot be used, delete
-the stored `keyId` and generate a new key:
+A key can be invalid after repeated attestation, use before attestation
+or rejection by the service. For an assertion failure, reconcile with
+the server before calling `handleRejectedKey`. On definitive rejection,
+remove only the matching local record. The next `prepareKey()` performs
+a fresh registration. These reads and writes require one writer across
+all processes. The Keychain does not make separate calls transactional.
 
 ```swift
+import Foundation
+import Security
+
 extension AppAttestManager {
-    func handleRejectedKey() async throws -> String {
-        deleteKeyIdFromKeychain()
-        keyId = nil
-        return try await generateKeyIfNeeded()
+    private func setState(_ state: AppAttestKeyRecord.State, matching keyId: String) throws {
+        guard try loadKeyRecord()?.keyId == keyId else {
+            throw DeviceIntegrityError.keyChanged
+        }
+        let record = AppAttestKeyRecord(keyId: keyId, state: state)
+        let data = try JSONEncoder().encode(record)
+        let update = [kSecValueData as String: data]
+        let status = SecItemUpdate(identityQuery as CFDictionary, update as CFDictionary)
+        guard status == errSecSuccess else { throw mapKeychainFailure(status) }
     }
 
-    private func deleteKeyIdFromKeychain() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: "app-attest-key-id",
-            kSecAttrService as String: Bundle.main.bundleIdentifier ?? ""
-        ]
-        SecItemDelete(query as CFDictionary)
+    private func discardKey(matching keyId: String) throws {
+        guard try loadKeyRecord()?.keyId == keyId else { throw DeviceIntegrityError.keyChanged }
+        let status = SecItemDelete(identityQuery as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw mapKeychainFailure(status)
+        }
+    }
+
+    func handleRejectedKey(matching keyId: String) throws {
+        guard registration == nil else { throw DeviceIntegrityError.registrationInProgress }
+        try discardKey(matching: keyId)
     }
 }
 ```
 
 ## Full Integration Manager
 
-Combine the patterns above into a single `actor` that manages the full lifecycle:
-1. Check `isSupported` and fall back to `DCDevice` tokens on unsupported devices.
-2. Call `generateKeyIfNeeded()` for each user account on each device, reuse the
-   account/device-scoped `keyId`, and limit new key generation to new
-   account/device/install enrollment or confirmed bad-key recovery.
-3. Attest once per key; if `.serverUnavailable` occurs, retry with the same
-   challenge, key, and `clientDataHash`.
-4. For each sensitive request, obtain a one-time assertion challenge and sign
-   client data that includes the challenge plus request context.
-5. Handle `DCError.invalidKey` by checking whether the key was already attested,
-   not yet attested, or rejected before regenerating.
+1. Check service and extension support before registration.
+2. Share one `AppAttestManager` per account on a device. Keep the identifier
+   in a location accessible to the full app when handing off from an App Clip.
+3. Call `prepareKey()` to join a registration already in progress or load a
+   previously verified key. Keep pending and submitted keys across outages.
+4. Use `downloadProof(body:)` for sensitive downloads. Verify the exact
+   body hash, request context, challenge and counter with the stored key.
+5. Discard work for an account after sign-out. Never reuse its manager for
+   a different user.
 
 ## Gradual Rollout
 
@@ -232,13 +225,20 @@ extensions; other extension types are unsupported even if `isSupported` returns
 ### Error Type
 
 ```swift
-enum DeviceIntegrityError: Error {
+import Security
+
+nonisolated enum DeviceIntegrityError: Error, Sendable {
     case deviceCheckUnsupported
-    case keyNotGenerated
+    case invalidKeychainConfiguration
+    case keyChanged
+    case registrationInProgress
     case attestationFailed
-    case attestationVerificationFailed
-    case assertionFailed
+    case attestationRejected
+    case attestationVerificationUncertain
     case serverVerificationFailed
+    case keychainLocked
+    case malformedStoredKey
+    case keychainError(OSStatus)
 }
 ```
 

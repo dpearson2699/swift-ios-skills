@@ -1,11 +1,11 @@
 ---
 name: swift-language
-description: "Apply modern Swift language patterns and idioms for non-concurrency, non-SwiftUI code. Covers if/switch expressions (Swift 5.9+), typed throws (Swift 6+), result builders, property wrappers, opaque and existential types (some vs any), guard patterns, Never type, Regex builders (Swift 5.7+), basic Codable shaping (CodingKeys, custom decoding, nested containers), modern collection APIs (count(where:), contains(where:), replacing()), basic FormatStyle usage, and string interpolation patterns. Use when writing core Swift code involving generics, protocols, enums, closures, or modern language features; route deep Codable to swift-codable, detailed formatting/localization to swift-formatstyle, and API naming to swift-api-design-guidelines."
+description: "Apply Swift 6.4 language features and idioms. Use when working with generics, protocols, some and any, typed throws, result builders, property wrappers, regexes, collections, string interpolation, or C interop. For concurrency diagnostics use swift-concurrency. For API naming use swift-api-design-guidelines."
 ---
 
 # Swift Language Patterns
 
-Apply current Swift language syntax without changing behavior or evaluation order.
+Apply Swift 6.4 syntax without changing behavior or evaluation order.
 Route deep decoding to `swift-codable`, formatting to `swift-formatstyle`, naming
 to `swift-api-design-guidelines`, concurrency to `swift-concurrency`, and SwiftUI
 state/view work to `swiftui-patterns`.
@@ -74,7 +74,7 @@ enum ValidationError: Error {
 
 func validate(username: String) throws(ValidationError) -> String {
     guard username.count >= 3 else { throw .tooShort }
-    guard username.allSatisfy(\.isLetterOrDigit) else { throw .invalidCharacters }
+    guard username.allSatisfy({ $0.isLetter || $0.isNumber }) else { throw .invalidCharacters }
     return username.lowercased()
 }
 
@@ -380,6 +380,8 @@ Extend `DefaultStringInterpolation` for domain-specific formatting. Use `"""` fo
 10. **Owning sibling implementation.** Name the owner skill and stop. Avoid
     snippets for `CodingKeys`, decoders, formatters, SwiftUI, or concurrency.
 
+11. **Xcode 27 reports an error for a computed property with a literal default.** If the default is an array or dictionary literal and the property has an `init` accessor, put that accessor before the getter. See [Swift compiler issue 180969028](https://sosumi.ai/documentation/xcode-release-notes/xcode-27-release-notes).
+
 ## Review Checklist
 
 - [ ] `some` used only when every opaque-return branch has one concrete type
@@ -395,5 +397,5 @@ Extend `DefaultStringInterpolation` for domain-specific formatting. Use `"""` fo
 
 ## References
 
-- Extended patterns and Codable examples: [references/swift-patterns-extended.md](references/swift-patterns-extended.md)
-- Attributes and C interop: [references/swift-attributes-interop.md](references/swift-attributes-interop.md)
+- [Implement custom builders, property wrappers, interpolation or Codable shapes](references/swift-patterns-extended.md)
+- [Export Swift functions to C, disambiguate modules and choose layout attributes](references/swift-attributes-interop.md)

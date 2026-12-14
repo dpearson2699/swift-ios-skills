@@ -28,6 +28,7 @@ square, hexagonal, and isometric grids.
 ### Programmatic Tile Map
 
 ```swift
+@MainActor
 func createTileMap() -> SKTileMapNode {
     // Create tile definitions
     let grassTexture = SKTexture(imageNamed: "grass")
@@ -84,6 +85,7 @@ Tile maps do not expose individual tiles as nodes. Overlay invisible
 `SKNode` objects for physics:
 
 ```swift
+@MainActor
 func addPhysicsToTileMap(_ tileMap: SKTileMapNode) {
     let tileSize = tileMap.tileSize
 
@@ -262,6 +264,7 @@ Organize game objects using a simple entity-component structure. For complex
 games, consider GameplayKit's `GKEntity` and `GKComponent`.
 
 ```swift
+@MainActor
 protocol GameComponent {
     func update(deltaTime: TimeInterval)
 }
@@ -314,11 +317,10 @@ func stopSpawning() {
 
 ### Scene Delegate Pattern
 
-Use `SKSceneDelegate` to share update logic across scenes without
-subclassing:
+Use `SKSceneDelegate` to share update logic across scenes. Retain the controller for as long as the scene needs its delegate.
 
 ```swift
-final class GameController: SKSceneDelegate {
+final class GameController: NSObject, SKSceneDelegate {
 
     func update(_ currentTime: TimeInterval, for scene: SKScene) {
         // Shared game logic applied to any scene
@@ -328,9 +330,10 @@ final class GameController: SKSceneDelegate {
     func didSimulatePhysics(for scene: SKScene) { }
 }
 
-// Usage
-let scene = SKScene(fileNamed: "Level1")!
-scene.delegate = gameController
+@MainActor
+func configureScene(_ scene: SKScene, controller: GameController) {
+    scene.delegate = controller
+}
 ```
 
 ## Audio
@@ -659,6 +662,7 @@ The 3D node participates in the 2D scene's draw order like any other node.
   effects that leave the screen.
 
 ```swift
+@MainActor
 final class NodePool<T: SKNode> {
     private var available: [T] = []
 

@@ -4,7 +4,7 @@
   "checklist": [
     {
       "name": "Background Assets default",
-      "description": "Prefers Background Assets for new large or updateable model assets and frames On-Demand Resources as legacy or existing-project guidance.",
+      "description": "Prefers Background Assets for new large or updateable models and recommends migrating On-Demand Resources, deprecated in iOS 27.",
       "max_score": 22
     },
     {
@@ -24,7 +24,7 @@
     },
     {
       "name": "Background compute guidance",
-      "description": "Softens `.cpuOnly` or background-inference guidance to policy, contention, thermal, energy, and legitimate background-mode constraints instead of claiming GPU or Neural Engine are categorically unavailable.",
+      "description": "Distinguishes authorization for background runtime from the iOS 27+ Background Inference entitlement required to use the Neural Engine. Allows a measured CPU fallback or deferral.",
       "max_score": 20
     }
   ]

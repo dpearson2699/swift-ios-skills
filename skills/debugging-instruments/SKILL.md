@@ -1,12 +1,15 @@
 ---
 name: debugging-instruments
-description: "Debug iOS apps and profile performance using LLDB, the interactive Memory Graph Debugger, and Instruments. Use for crashes, retain-cycle inspection, hangs, build failures, and generic CPU, memory, energy, or network profiling. Use ios-memgraph-analysis for .memgraph capture, leaks CLI ownership paths, or persistent heap growth; use ios-ettrace-performance for ETTrace capture and JSON."
+description: "Debug Apple apps and profile local performance using LLDB, the interactive Memory Graph Debugger, and Instruments. Use when diagnosing crashes, hangs, build failures, retain cycles, or CPU, memory, energy, Core AI, and network profiles. Use ios-memgraph-analysis for .memgraph CLI ownership analysis, ios-ettrace-performance for ETTrace, and metrickit or crashreportextension for production telemetry."
 ---
 
 # Debugging and Instruments
 
-Keep interactive graph and Instruments triage here. Route detailed `.memgraph`
-command-line ownership/growth analysis and ETTrace work to their focused skills.
+Use LLDB, the Memory Graph Debugger and Instruments to reproduce problems
+locally. For exported graphs use `ios-memgraph-analysis`. For ETTrace use
+`ios-ettrace-performance`. For production trends use `metrickit`, or
+`crashreportextension` for custom out-of-process crash capture on supported
+iOS, iPadOS and macOS 27+ targets.
 
 ## Contents
 
@@ -20,6 +23,10 @@ command-line ownership/growth analysis and ETTrace work to their focused skills.
 - [References](#references)
 
 ## LLDB Debugging
+
+In Xcode 27, run `language swift task tree` at a breakpoint to trace child
+tasks back to their parents. Use `help language swift task tree` for frame
+limits. Xcode also supplies `lldb-mcp` for clients that use LLDB over MCP.
 
 Start with a small, repeatable workflow:
 
@@ -229,6 +236,9 @@ Build settings to inspect first:
 
 ## Instruments Overview
 
+Use the [instrument guide](references/instruments-guide.md) to capture a baseline,
+isolate a slow interval and repeat the same interaction after the change.
+
 ### Template Selection Guide
 
 | Template | Use When |
@@ -242,8 +252,17 @@ Build settings to inspect first:
 | **Power Profiler** | Battery drain, thermal pressure, background energy impact |
 | **File Activity** | Excessive disk I/O, slow file operations |
 | **System Trace** | Thread scheduling, syscalls, virtual memory faults |
+| **Swift Executors** | Check Main Actor work and cooperative pool scheduling. Older OS releases may show an unknown executor. |
+| **Core AI** | Trace repeated model loads, specialization and CPU, GPU or Neural Engine timing. |
+| **Foundation Models** | Inspect prompts, responses, token use and inference time with non-sensitive fixtures. |
+| **Points of Interest** | Correlate signpost intervals with iOS 27+ StateReporting transitions. |
 
 ### xctrace CLI for CI Profiling
+
+In [Xcode 27](https://sosumi.ai/documentation/xcode-release-notes/xcode-27-release-notes),
+run `xcrun xctrace record --template "Time Profiler" --show-recording-options`
+to inspect the JSON without recording. Supply edited settings with
+`--recording-options options.json` when collecting comparable traces.
 
 ```bash
 # Record a trace from the command line
@@ -375,5 +394,5 @@ support only for 64-bit macOS apps.
 - [Improving app responsiveness](https://sosumi.ai/documentation/xcode/improving-app-responsiveness)
 - [Analyzing your app's battery use](https://sosumi.ai/documentation/xcode/analyzing-your-app-s-battery-use)
 - [Analyzing the performance of your shipping app](https://sosumi.ai/documentation/xcode/analyzing-the-performance-of-your-shipping-app)
-- LLDB command reference: [references/lldb-patterns.md](references/lldb-patterns.md)
-- Instruments template guide: [references/instruments-guide.md](references/instruments-guide.md)
+- [Set LLDB breakpoints and watchpoints, inspect memory or write a type summary](references/lldb-patterns.md)
+- [Choose and interpret CPU, allocation, network, SwiftUI and power traces](references/instruments-guide.md)

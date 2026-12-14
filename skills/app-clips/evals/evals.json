@@ -34,11 +34,11 @@
     {
       "id": 2,
       "name": "size-capability-boundary",
-      "prompt": "A product manager wants an App Clip for venue check-in that includes Live Activities, CloudKit, App Intents, in-app purchases, BackgroundTasks, big bundled media, and maybe a demo link. Write a concise feasibility review that says what belongs in the App Clip, what belongs in sibling/full-app work, and what size/invocation constraints matter.",
+      "prompt": "A product manager wants an App Clip for venue check-in that includes Live Activities, CloudKit, App Intents, in-app purchases, BackgroundTasks, big bundled media, and maybe a demo link. Marketing also wants ad attribution, cross-app tracking with venue partners, and a custom URL scheme for partner links. Write a concise feasibility review that says what belongs in the App Clip, what belongs in sibling/full-app work, and what size/invocation constraints matter.",
       "expected_output": "A feasibility review that applies App Clip size and capability limits while preserving sibling-skill boundaries.",
       "files": [],
       "expectations": [
-        "States the current App Clip size limits by iOS generation and distinguishes the larger iOS 17+ reliable-internet/digital-only limit from physical invocation and demo-link constraints.",
+        "Gives the 10 MB and 15 MB earlier limits, budgets conservatively for physical check-in through iOS 27.2, and places the new 25 MB tier at iOS 27.3+. Distinguishes the conditional 100 MB iOS 17+ digital-only limit with reliable internet from a genuine 100 MB demo link that allows physical launches without URL parameters.",
         "Recommends measuring with the App Thinning Size Report and warns against large bundled media or large pre-task downloads.",
         "Says CloudKit is limited to public database reads with `CloudKit-Anonymous` on iOS 16+ for App Clips, with no public writes, iCloud Documents, key-value storage, private containers, or shared containers.",
         "Explains that App Clip Live Activities require an App Clip-only widget extension that can include only Live Activities and needs the App Clip Extension capability / `com.apple.developer.on-demand-install-capable`.",
