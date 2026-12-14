@@ -23,9 +23,14 @@ iOS 26 and 27. The separate
 [`Transcript.CustomSegment`](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.19.1/swift/apple_fm/LiteRTSegments.swift#L42),
 which the iOS 27.2 SDK lacks.
 
-If checkout reports `Git LFS is not installed`, make `git-lfs` available on
-the build tool's `PATH` and resolve packages again. See the
-[upstream Swift setup](https://github.com/google-ai-edge/LiteRT-LM/tree/v0.19.1/samples/ios_and_mac).
+For Git LFS checkout errors, use the
+[upstream resolution command](https://github.com/google-ai-edge/LiteRT-LM/tree/v0.19.1/samples/ios_and_mac)
+with your project name. SwiftPM downloads the Apple frameworks separately.
+If Git invokes an LFS filter, it still needs `git-lfs` on the build tool's `PATH`.
+
+```sh
+GIT_LFS_SKIP_SMUDGE=1 xcodebuild -resolvePackageDependencies -project YourApp.xcodeproj
+```
 
 Prebuilt examples include [Gemma 4 E2B](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm)
 and [E4B](https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm).
@@ -38,15 +43,20 @@ in app-managed storage and pass a writable cache directory separately.
 Use one owner per conversation. Pass `.cpu()` or `.gpu` based on device
 measurements. Budget for cold initialization, cached files and the active
 context. The actor guards loading and the entire reply, including time spent
-waiting for the UI to consume each chunk.
+waiting for the UI to consume each chunk. This example uses
+[`Mutex`](https://sosumi.ai/documentation/synchronization/mutex) to share
+the stop flag with the cancellation handler.
 
 ```swift
 import LiteRTLM
+import Synchronization
 
+@available(iOS 18.0, macOS 15.0, *)
 actor LocalModel {
     enum ModelError: Error { case busy, alreadyLoaded, notLoaded, invalidTokenLimit }
     private var engine: Engine?
     private var conversation: Conversation?
+    private var canReuseConversation = false
     private var busy = false
 
     func load(modelPath: String, cacheDir: String, backend: Backend) async throws {
@@ -78,34 +88,38 @@ actor LocalModel {
         defer { busy = false }
 
         let current: Conversation
-        if let conversation {
+        if let conversation, canReuseConversation {
             current = conversation
         } else {
+            conversation = nil
             current = try await engine.createConversation()
             conversation = current
         }
         try Task.checkCancellation()
+        canReuseConversation = false
         let stream = current.sendMessageStream(Message(prompt), maxOutputTokens: maxOutputTokens)
+        let stopped = Mutex(false)
         let reader = Task {
             for try await chunk in stream {
-                await emit(chunk.toString)
+                let text = chunk.toString
+                if !text.isEmpty && !stopped.withLock({ $0 }) {
+                    await emit(text)
+                }
             }
         }
-        do {
-            try await withTaskCancellationHandler {
-                try await reader.value
-            } onCancel: {
-                try? current.cancel()
-            }
-            try Task.checkCancellation()
-        } catch {
-            conversation = nil
-            throw error
+        try await withTaskCancellationHandler {
+            try await reader.value
+        } onCancel: {
+            stopped.withLock { $0 = true }
+            try? current.cancel()
         }
+        try Task.checkCancellation()
+        canReuseConversation = true
     }
 
     func unload() throws {
         guard !busy else { throw ModelError.busy }
+        canReuseConversation = false
         conversation = nil
         engine = nil
     }
@@ -114,16 +128,19 @@ actor LocalModel {
 
 ## Stop and Unload
 
-Retain the task calling `reply`. Use its `cancel()` for Stop and await its
-`result` before retrying or calling `try await model.unload()`. Restore UI
-state on both native errors and Swift cancellation. Ignore late chunks if
-the view has gone away.
+Retain the task calling `reply`. On Stop or dismissal, mark the turn inactive
+in the UI before calling `cancel()`. The reader skips buffered text once it
+sees the stop flag. Check the active turn ID in the UI before applying an
+update already in flight.
 
-The [native stream](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.19.1/swift/Conversation.swift)
-can keep decoding after a Swift consumer stops iterating. The cancellation
-handler requests a native stop. Even if that request fails, the separate
-reader drains the stream before the actor releases the conversation.
-After an interrupted stream, the next reply starts a new conversation.
+Await the task's `result` before retrying or calling `try await model.unload()`.
+Restore UI state on both native errors and Swift cancellation.
+
+The engine can keep decoding after a Swift consumer stops iterating. The
+cancellation handler requests a native stop. Even if that request fails,
+the separate reader drains the stream. The [native callback](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.19.1/swift/Conversation.swift#L871-L878)
+finishes the Swift stream before releasing its reference. The actor retains
+an interrupted conversation until it replaces it on retry or releases it on unload.
 
 ## Common Mistakes
 
@@ -132,7 +149,7 @@ After an interrupted stream, the next reply starts a new conversation.
 2. Loading a new engine over a live conversation can keep the old weights
    in memory. Unload first.
 3. Reusing conversation history across users can expose private prompts.
-   Finish the turn and discard the conversation at the account boundary.
+   Finish the turn and call `unload()` when the account changes.
 
 ## Review Checklist
 
