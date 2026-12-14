@@ -125,7 +125,9 @@ codex plugin add all-ios-skills@swift-ios-skills
 
 For a smaller install, replace `all-ios-skills` with a [bundle name](#plugin-bundles) such as `swiftui-skills`. To see the available bundles, run `codex plugin list --marketplace swift-ios-skills --available --json`.
 
-Codex also detects the repository’s [Tessl MCP server](.mcp.json). To install just one skill without the plugin, use the skill installer in Codex.
+Every bundle declares the [Tessl MCP server](.mcp.json). Codex loads the skills without Tessl. To use the server, install the Tessl CLI and make sure `tessl` is on your `PATH`.
+
+To install just one skill without the plugin, use the skill installer in Codex.
 
 ```sh
 $skill-installer install https://github.com/dpearson2699/swift-ios-skills/tree/main/skills/<skill-name>
@@ -141,7 +143,7 @@ $skill-installer install https://github.com/dpearson2699/swift-ios-skills/tree/m
 
 ### ChatGPT
 
-Workspace admins can [import the marketplace from GitHub](https://learn.chatgpt.com/docs/enterprise/plugin-management) under **Admin > Plugins > Add > Import marketplace**. Use `https://github.com/dpearson2699/swift-ios-skills` as the source and leave **Path** empty. ChatGPT supports the Claude-compatible catalog and may mark plugins that declare MCP servers as **Desktop only**.
+Workspace admins can [import the marketplace from GitHub](https://learn.chatgpt.com/docs/enterprise/plugin-management) under **Admin > Plugins > Add > Import marketplace**. Use `https://github.com/dpearson2699/swift-ios-skills` as the source and leave **Path** empty. ChatGPT supports Claude-compatible marketplaces. Because every bundle declares an MCP server, expect **Desktop only** availability. Before publishing, check the imported skill list for each bundle. We haven't verified bundle selection in a live ChatGPT workspace.
 
 If your account supports skill uploads, you can also install individual skills.
 
