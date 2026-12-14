@@ -398,8 +398,9 @@ extension DiveService: CMWaterSubmersionManagerDelegate {
         _ manager: CMWaterSubmersionManager,
         didUpdate event: CMWaterSubmersionEvent
     ) {
+        let submerged = event.state == .submerged
         Task { @MainActor in
-            isSubmerged = event.state == .submerged
+            isSubmerged = submerged
         }
     }
 
@@ -407,8 +408,9 @@ extension DiveService: CMWaterSubmersionManagerDelegate {
         _ manager: CMWaterSubmersionManager,
         didUpdate measurement: CMWaterSubmersionMeasurement
     ) {
+        let depth = measurement.depth?.value
         Task { @MainActor in
-            currentDepth = measurement.depth?.value
+            currentDepth = depth
         }
     }
 
@@ -416,8 +418,9 @@ extension DiveService: CMWaterSubmersionManagerDelegate {
         _ manager: CMWaterSubmersionManager,
         didUpdate temperature: CMWaterTemperature
     ) {
+        let value = temperature.temperature.value
         Task { @MainActor in
-            waterTemperature = temperature.temperature.value
+            waterTemperature = value
         }
     }
 

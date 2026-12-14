@@ -1,0 +1,1 @@
+Data minimization, corpsePort privacy limits, and bounded storage

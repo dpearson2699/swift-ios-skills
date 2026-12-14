@@ -1,6 +1,6 @@
 ---
 name: widgetkit
-description: "Implement, review, or improve WidgetKit widgets and controls. Use when building Home Screen, Lock Screen, StandBy, or CarPlay widgets with timeline providers; configurable widgets with AppIntentTimelineProvider; interactive widgets or Control Center controls with Button/Toggle wiring; WidgetKit push reloads, refresh budgets, deep links, Smart Stack relevance, Liquid Glass/accented rendering, widget extension setup, WidgetBundle, App Groups, and entitlements."
+description: "Implement and review WidgetKit widgets and Control Center controls. Use when building Home Screen, Lock Screen, StandBy, or CarPlay widgets with timeline or AppIntentTimelineProvider configurations, interactive controls with Button or Toggle, WidgetKit push reloads and refresh budgets, deep links, Liquid Glass or accented rendering, or WidgetBundle and App Group setup."
 ---
 
 # WidgetKit
@@ -351,8 +351,7 @@ On watchOS, contextual relevance uses
   surface is a single tap target.
 - **Match timeline refresh to data granularity.** The budget is dynamic and opportunistic; schedule useful future entries, avoid unnecessary reloads, and use `Text(timerInterval:countsDown:)` for live countdowns. Load the advanced reference for current budget guidance.
 
-See [references/widgetkit-advanced.md](references/widgetkit-advanced.md) for
-code examples and detailed guidance on each pattern.
+For push reloads and timeline budgets, see the [widget refresh examples](references/widgetkit-advanced.md).
 
 ## iOS 26 Additions
 
@@ -445,5 +444,5 @@ opening the app, CarPlay integration.
 
 ## References
 
-- Advanced guide: [references/widgetkit-advanced.md](references/widgetkit-advanced.md)
+- [Configure timeline budgets, push reloads, App Intent settings and widget previews](references/widgetkit-advanced.md)
 - Apple docs: [WidgetKit](https://sosumi.ai/documentation/widgetkit) | [Keeping a widget up to date](https://sosumi.ai/documentation/widgetkit/keeping-a-widget-up-to-date) | [Smart Stack visibility](https://sosumi.ai/documentation/widgetkit/widget-suggestions-in-smart-stacks)

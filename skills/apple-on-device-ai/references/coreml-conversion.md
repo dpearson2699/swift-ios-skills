@@ -52,12 +52,11 @@ Your App (SwiftUI / UIKit)
 
 | Format | Extension | Model Type | When to Use |
 |---|---|---|---|
-| `.mlpackage` | Directory | mlprogram | All new models (iOS 15+) |
-| `.mlmodel` | Single file | neuralnetwork | Legacy only (iOS 11-14) |
-| `.mlmodelc` | Compiled | Either | Pre-compiled for faster loading |
+| `.mlpackage` | Directory | ML program with separate weights | Modern neural network conversions (iOS 15+) |
+| `.mlmodel` | Single file | Serialized model specification | Self-contained models such as regressors, classifiers and earlier neural networks |
+| `.mlmodelc` | Compiled directory | Runtime artifact | Loading a model compiled by Xcode or on device |
 
-Always use mlprogram (.mlpackage) for new work. Neural network format is frozen
-and receives no new features.
+Prefer `mlprogram` for new neural network conversions on supported targets. Choose the representation that matches the model family. For example, the scikit-learn regressor below writes a `.mlmodel`.
 
 ### mlprogram vs neuralnetwork
 
@@ -296,7 +295,7 @@ mlmodel = ct.convert(model,
 | Value | Description | When to Use |
 |---|---|---|
 | `.all` | CPU + GPU + Neural Engine | Default, recommended |
-| `.cpuOnly` | CPU exclusively | Debugging, FP32 accuracy |
+| `.cpuOnly` | CPU exclusively | Reference measurements, accelerator restrictions or competing workloads |
 | `.cpuAndGPU` | CPU and GPU, no ANE | When ANE causes issues |
 | `.cpuAndNeuralEngine` | CPU and ANE, no GPU | Energy efficiency (macOS 13+) |
 
@@ -323,19 +322,7 @@ state = mlmodel.make_state()
 result = mlmodel.predict({"x": np.array([2.0])}, state=state)
 ```
 
-### Swift Usage
-
-```swift
-let model = try MLModel(contentsOf: modelURL, configuration: config)
-let state = model.makeState()
-let input = try MLDictionaryFeatureProvider(
-    dictionary: ["x": MLFeatureValue(double: 2.0)]
-)
-let output = try model.prediction(from: input, using: state)
-```
-
-Impact: Llama 3.1 with stateful KV-cache achieves 16.26 tokens/s vs 1.25
-tokens/s without (13x improvement).
+Use the `coreml` skill to integrate stateful prediction in Swift. Validate each sequence against the source model, including a reset between independent sessions.
 
 ## Multifunction Models (iOS 18+)
 
@@ -421,11 +408,10 @@ def selu(context, node):
    tracing or exporting.
 2. **Using RangeDim when EnumeratedShapes would work.** Known input sizes
    should use EnumeratedShapes for better Neural Engine performance.
-3. **Targeting neuralnetwork format for new models.** Always use mlprogram.
+3. **Overlooking deployment constraints.** Prefer `mlprogram` for modern neural networks and verify minimum OS support for the chosen operations.
 4. **Not specifying minimum_deployment_target.** Always set it explicitly.
 5. **Using Float32 when Float16 suffices.** Float16 is the default and correct
    for most models.
 6. **Converting from ONNX directly.** ONNX conversion is deprecated. Convert
    from the original framework.
-7. **Not testing on physical devices.** Simulator does not support Metal GPU
-   or Neural Engine.
+7. **Using Simulator for compute benchmarks.** Simulator uses the host Mac GPU for Metal. Validate latency, memory and Neural Engine placement on the target device.

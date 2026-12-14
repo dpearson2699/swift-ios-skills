@@ -19,7 +19,7 @@
     },
     {
       "name": "Ordered relevance",
-      "description": "Returns `WidgetRelevance` with `WidgetRelevanceAttribute` values ordered by priority and using appropriate date `RelevantContext` clues.",
+      "description": "Returns `WidgetRelevance` with priority-ordered `WidgetRelevanceAttribute` values and a current time clue such as `date(range:kind:)`. Leaves final placement to the system.",
       "max_score": 20
     },
     {

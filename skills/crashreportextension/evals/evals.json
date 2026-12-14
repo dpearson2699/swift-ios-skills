@@ -1,0 +1,45 @@
+{
+  "skill_name": "crashreportextension",
+  "evals": [
+    {
+      "id": 0,
+      "name": "extension-setup-and-synchronous-lifetime",
+      "prompt": "Review our iOS 27 CrashReportExtension plan: we gave the extension bundle ID `com.example.crash-service` (main app is `com.example.wallet`), omitted `EXAppExtensionAttributes`, and inside `processCrashReport(process:)` we spawn `Task.detached { ... }` to inspect `process.corpsePort`, symbolicate addresses one by one, and upload crash JSON with each binary image's full path so the callback returns immediately. We also expect it to work for our Mac Catalyst build. What is broken?",
+      "expected_output": "A concrete review fixing the child bundle identifier, Info.plist EXExtensionPointIdentifier, synchronous lifetime of CrashedProcess and corpsePort without detached async tasks, atomic persistence before returning, and calling out Mac Catalyst unavailability.",
+      "files": [],
+      "assertions": [
+        "Requires the extension bundle identifier to be a child of the main app identifier (for example `com.example.wallet.crash-handler`).",
+        "Requires `EXAppExtensionAttributes.EXExtensionPointIdentifier` set to `com.apple.crash-reporter.extension` in the extension's `Info.plist`.",
+        "Rejects spawning `Task.detached` or letting `CrashedProcess` / `corpsePort` escape `processCrashReport(process:)`, requiring synchronous inspection and atomic local persistence (or bounded completion) before returning.",
+        "States that `CrashReportExtension` is not available to Mac Catalyst apps (or iOS apps running on Apple silicon Macs).",
+        "Preserves the necessary `BinaryImageInfo` fields without saving full paths and batches symbolication with `symbolicateAddresses(_:)`."
+      ]
+    },
+    {
+      "id": 1,
+      "name": "corpse-port-data-minimization-and-privacy",
+      "prompt": "In our CrashReporterExtension, engineers want to read the full stack memory and nearby heap pages through `process.corpsePort` and upload them in our crash JSON so debugging is easier. Evaluate the risks and specify what the extension should collect instead.",
+      "expected_output": "A data-minimization review prohibiting arbitrary heap/stack memory dumps from corpsePort and limiting collected payloads to crash reason, frame/symbol metadata, and binary image info with bounded storage.",
+      "files": [],
+      "assertions": [
+        "Rejects dumping raw heap pages or arbitrary stack memory from `corpsePort` due to privacy and secret/PII exposure risks.",
+        "Limits collected crash payload fields to `CrashReason` (`exception`, `codes`), instruction pointers / `SymbolicatedFrame` data, and `BinaryImageInfo` (`uuid`, `baseAddress`, `size`, excluding unnecessary path information).",
+        "Recommends preserving binary image UUIDs and offsets for backend dSYM symbolication where full local symbolication is unnecessary.",
+        "Mentions bounding report size and local retention so repeated crashes cannot exhaust disk space."
+      ]
+    },
+    {
+      "id": 2,
+      "name": "metrickit-vs-crashreportextension-boundary",
+      "prompt": "Our iOS 27 team wants daily production hang histograms, per-event hang call stacks, memory-exception diagnostics, and standard crash stack trees in our analytics dashboard without maintaining Mach corpse parsing or a new app extension target. Should we build a `CrashReportExtension` or use `MetricKit`? Explain the boundary cleanly, including what `CrashReportExtension` is built for on supported systems.",
+      "expected_output": "A boundary-aware recommendation routing standard production crash/hang/memory telemetry to MetricKit (`metrickit`) and reserving `CrashReportExtension` for apps that explicitly need a dedicated out-of-process custom crash reporter with direct `CrashedProcess` inspection.",
+      "files": [],
+      "assertions": [
+        "Recommends `MetricKit` (`metrickit` skill) for daily metric aggregates, `HangDiagnostic`, `MemoryExceptionDiagnostic`, and system-generated `CrashDiagnostic` reports without a custom extension.",
+        "Explains that `CrashReportExtension` is for dedicated out-of-process custom crash analysis requiring direct `CrashedProcess` / `corpsePort` inspection.",
+        "Does not build a full MetricKit ingestion pipeline or instruments tutorial inside the answer.",
+        "Explains that the extension performs custom crash analysis outside the crashed process on supported systems."
+      ]
+    }
+  ]
+}

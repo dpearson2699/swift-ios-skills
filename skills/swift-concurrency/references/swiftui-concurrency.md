@@ -161,15 +161,15 @@ final class ImageProcessor {
     var processedImage: UIImage?
 
     func process(data: Data) async {
-        // Offload heavy work
         let result = await Self.runProcessing(data: data)
+        guard !Task.isCancelled else { return }
         processedImage = result
     }
 
     @concurrent
-    nonisolated static func runProcessing(data: Data) async -> UIImage {
-        // Runs on background thread pool
-        // ...
+    nonisolated static func runProcessing(data: Data) async -> UIImage? {
+        guard let image = UIImage(data: data) else { return nil }
+        return image.preparingForDisplay() ?? image
     }
 }
 ```

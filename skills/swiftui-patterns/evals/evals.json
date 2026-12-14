@@ -19,15 +19,15 @@
     {
       "id": 1,
       "name": "migration-accuracy-review",
-      "prompt": "Review this SwiftUI iOS 26 migration note: always mark every @Observable type @MainActor; `Color(uiColor:)` is deprecated and replaced by shader libraries; SwiftUI `.copyable`, `.cuttable`, and `.pasteDestination` are iOS 16 APIs; `matchedTransitionSource` and `navigationTransition(.zoom)` are iOS 26 only; `PreviewProvider`, `EditButton`, and `.onDelete` are all deprecated. Correct the note.",
-      "expected_output": "A source-grounded correction that narrows actor isolation to UI-bound observable state, keeps Color(uiColor:) valid for UIKit bridging, states current Apple docs list copy/cut/command paste modifiers as macOS 13+ and iOS/iPadOS 27 beta rather than iOS 16/iOS 26 defaults, marks matchedTransitionSource/navigation zoom as iOS 18+, and distinguishes modern defaults from APIs that are not formally deprecated.",
+      "prompt": "Review this SwiftUI iOS 26 and iOS 27 SDK migration note. It claims you should always mark every @Observable type @MainActor, that `Color(uiColor:)` is deprecated and replaced by shader libraries, that SwiftUI `.copyable`, `.cuttable`, and `.pasteDestination` are iOS 16 APIs, that `matchedTransitionSource` and `navigationTransition(.zoom)` are iOS 26 only, and that `PreviewProvider`, `EditButton`, `.onDelete`, and `.onMove` are all deprecated. Correct the note. Give the clipboard modifiers’ availability on iOS, iPadOS, Mac Catalyst, and macOS, and explain the iOS 26 fallback. What should we use for contextual row actions?",
+      "expected_output": "A source-grounded correction that narrows actor isolation to UI-bound observable state, keeps Color(uiColor:) valid for UIKit bridging, states copy/cut/command paste modifiers ship on macOS 13+ and iOS/iPadOS/Mac Catalyst 27.0+ rather than being iOS 16/iOS 26 defaults, marks matchedTransitionSource/navigation zoom as iOS 18+, notes PreviewProvider is deprecated in iOS 27.0+ while EditButton/.onDelete/.onMove remain valid.",
       "files": [],
       "assertions": [
         "Narrows `@MainActor` guidance to UI-bound observable stores/view models and avoids a universal rule for every `@Observable` type.",
         "States that `Color(uiColor:)` remains valid for bridging existing UIKit colors.",
-        "Does not recommend `.copyable`, `.cuttable`, or command-based `.pasteDestination(for:action:validator:)` as iOS 16 or iOS 26 defaults; cites current Apple docs as macOS 13+ and iOS/iPadOS 27 beta for those command modifiers.",
+        "Does not recommend `.copyable`, `.cuttable`, or command-based `.pasteDestination(for:action:validator:)` as iOS 16 or iOS 26 defaults; cites macOS 13+ and iOS/iPadOS/Mac Catalyst 27.0+ for those command modifiers and preserves UIPasteboard/drag-drop/ShareLink for iOS 26 targets.",
         "Corrects `matchedTransitionSource` and `navigationTransition(.zoom)` availability to iOS 18+.",
-        "Treats `#Preview` as the modern preview default without falsely saying all `PreviewProvider` use is compiler-deprecated.",
+        "Notes `#Preview` as the modern default and recognizes that `PreviewProvider` is deprecated starting in iOS 27.0+ while still distinguishing it from `EditButton`, `.onDelete`, and `.onMove`.",
         "Treats `EditButton`, `.onDelete`, and `.onMove` as still valid for edit-mode list workflows while recommending `.swipeActions` for contextual row actions."
       ]
     },
@@ -75,6 +75,19 @@
         "Moves non-trivial Save and task closures to thin named methods so `body` reads as UI.",
         "Keeps validation, persistence, and reusable loading policy in services or models rather than hiding business logic in view methods.",
         "Builds the affected target and renders independently useful deterministic previews after refactoring."
+      ]
+    },
+    {
+      "id": 5,
+      "name": "state-macro-and-contentbuilder-compat",
+      "prompt": "After upgrading to Xcode 27 / iOS 27, two SwiftUI files stopped compiling: (1) a view declares `@State private var store = EditorStore()` and also assigns `self.store = EditorStore(id: id)` in `init`, plus an extension calls the synthesized private `self.init(store:title:)`; (2) a view using `.overlay(Color.blue.opacity(0.2))` and an empty `Group {}` in a file that imports MapKit now reports ambiguity. Explain what changed in Xcode 27 and how to fix both while preserving iOS 17+ compatibility.",
+      "expected_output": "An explanation grounded in Xcode 27's @State macro (single lazy initialization back-deploying to iOS 17+, banning inline default + init assignment and disabling synthesized private memberwise init in extensions) and @ContentBuilder (typealias for ViewBuilder using conditional conformances, fixed via closure .overlay { ... } and explicit EmptyView()).",
+      "files": [],
+      "assertions": [
+        "Explains that Xcode 27 implements `@State` as a macro whose single-init class behavior back-deploys to iOS 17+.",
+        "Fixes the `@State` compile error by removing the inline default value when assigning in `init`.",
+        "Explains that the `@State` macro disables the synthesized private memberwise initializer in extensions and fixes it by assigning stored members explicitly.",
+        "Explains that `ContentBuilder` is a `ViewBuilder` typealias using relaxed constraints and conditional conformances, and resolves ambiguity with closure `.overlay { ... }` and explicit `EmptyView()`."
       ]
     }
   ]

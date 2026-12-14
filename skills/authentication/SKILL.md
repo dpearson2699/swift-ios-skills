@@ -1,6 +1,6 @@
 ---
 name: authentication
-description: "Implement iOS authentication flows with AuthenticationServices and LocalAuthentication. Use when building Sign in with Apple, passkey/WebAuthn registration or sign-in with ASAuthorizationPlatformPublicKeyCredentialProvider, ASAuthorizationController credential state and revocation handling, ASWebAuthenticationSession OAuth or third-party login, Password AutoFill, identity-token server validation, or local biometric re-authentication with LAContext."
+description: "Implement sign-in and reauthentication with AuthenticationServices and LocalAuthentication. Use when adding Sign in with Apple, passkeys, WebAuthn, OAuth with ASWebAuthenticationSession, Password AutoFill, credential revocation checks, identity-token validation, or LAContext biometric prompts."
 ---
 
 # Authentication
@@ -205,49 +205,53 @@ security-key flows.
 
 ## ASWebAuthenticationSession (OAuth)
 
-Use `ASWebAuthenticationSession` for OAuth and third-party authentication
-(Google, GitHub, etc.). Never use `WKWebView` for auth flows.
+Use `ASWebAuthenticationSession` for web sign-in. Keep provider credentials
+out of embedded `WKWebView` content. Create one controller for the active
+presenting window, retain it during sign-in, and release it on completion.
+Pass an authorization URL with fresh state and a PKCE S256 challenge. Keep
+the verifier with this attempt.
 
 ```swift
 import AuthenticationServices
 
+@MainActor
 final class OAuthController: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private weak var presentationAnchor: ASPresentationAnchor?
+    private let window: ASPresentationAnchor
 
-    init(presentationAnchor: ASPresentationAnchor) {
-        self.presentationAnchor = presentationAnchor
+    init(window: ASPresentationAnchor) {
+        self.window = window
     }
 
-    func startOAuthFlow() {
-        let authURL = URL(string:
-            "https://provider.com/oauth/authorize?client_id=YOUR_ID&redirect_uri=myapp://callback&response_type=code"
-        )!
+    func start(url: URL, callback: ASWebAuthenticationSession.Callback,
+               completion: @escaping ASWebAuthenticationSession.CompletionHandler) throws {
         let session = ASWebAuthenticationSession(
-            url: authURL, callback: .customScheme("myapp")
-        ) { callbackURL, error in
-            guard let callbackURL, error == nil,
-                  let code = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?
-                      .queryItems?.first(where: { $0.name == "code" })?.value else { return }
-            Task { await self.exchangeCodeForTokens(code) }
-        }
+            url: url, callback: callback, completionHandler: completion
+        )
         session.presentationContextProvider = self
-        session.prefersEphemeralWebBrowserSession = true  // No shared cookies
-        session.start()
+        guard session.start() else { throw SignInError.couldNotStart }
     }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        guard let presentationAnchor else {
-            fatalError("ASWebAuthenticationSession needs the active window")
-        }
-        return presentationAnchor
+        window
     }
+
+    enum SignInError: Error { case couldNotStart }
 }
 ```
 
-In SwiftUI, use `@Environment(\.webAuthenticationSession)` and call
-`authenticate(using:callback:preferredBrowserSession:additionalHeaderFields:)`
-with `.customScheme("myapp")` or `.https(host:path:)`; prefer `.ephemeral`
-only when the provider flow should avoid shared browser cookies.
+Create a fresh session for each attempt. After [`start()`](https://sosumi.ai/documentation/authenticationservices/aswebauthenticationsession/start())
+succeeds on iOS 13+, the session retains itself until completion. The
+presentation provider is weak, so keep `OAuthController` alive.
+
+Prefer `.https(host:path:)` for an associated domain or use a registered
+`.customScheme(_:)`. Handle `ASWebAuthenticationSessionError.canceledLogin`
+separately from provider failures. Validate the redirect and returned
+state, exchange the code with the original verifier and store tokens in Keychain.
+
+In SwiftUI, use `@Environment(\.webAuthenticationSession)` and
+`authenticate(using:callback:preferredBrowserSession:additionalHeaderFields:)`.
+Request an ephemeral browser session only when sign-in should avoid shared
+browser cookies.
 
 ## Password AutoFill Credentials
 
@@ -333,8 +337,8 @@ Request `.fullName` and `.email`, downcast a successful result to
 
 ## References
 
-- Keychain & biometric patterns: [references/keychain-biometric.md](references/keychain-biometric.md)
-- Passkey patterns: [references/passkeys.md](references/passkeys.md)
+- [Store tokens and require biometric access with Keychain](references/keychain-biometric.md)
+- [Implement passkey registration, sign-in and AutoFill](references/passkeys.md)
 - [AuthenticationServices](https://sosumi.ai/documentation/authenticationservices)
 - [ASAuthorizationAppleIDProvider](https://sosumi.ai/documentation/authenticationservices/asauthorizationappleidprovider)
 - [ASAuthorizationAppleIDCredential](https://sosumi.ai/documentation/authenticationservices/asauthorizationappleidcredential)

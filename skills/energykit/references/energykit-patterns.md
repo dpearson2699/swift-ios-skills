@@ -1,12 +1,13 @@
 # EnergyKit Extended Patterns
 
-Overflow reference for the `energykit` skill. Contains advanced patterns
-that exceed the main skill file's scope.
+Use these examples for venue selection, live guidance, EV charging history,
+HVAC transitions and retry handling.
 
 ## Contents
 
 - [Full App Architecture](#full-app-architecture)
 - [EV Charging Session Manager](#ev-charging-session-manager)
+- [EV Charging Status](#ev-charging-status)
 - [HVAC Control Manager](#hvac-control-manager)
 - [SwiftUI Energy Dashboard](#swiftui-energy-dashboard)
 - [Insight Data Visualization](#insight-data-visualization)
@@ -15,529 +16,518 @@ that exceed the main skill file's scope.
 
 ## Full App Architecture
 
-An `@Observable` manager that ties together guidance, venues, and load events.
+Let SwiftUI own the lifetime of discovery and the selected venue's guidance
+stream. Keep the venue choice across refreshes if the site still exists.
+Clear the previous forecast immediately when selection changes. The
+dashboard uses `.shift` for an EV. Choose `.reduce` for HVAC setback.
 
 ```swift
 import EnergyKit
-import SwiftUI
+import Foundation
+import Observation
+
+enum VenueLoadState {
+    case loading
+    case loaded([EnergyVenue])
+    case empty
+    case unavailable(String)
+    case failed(String)
+}
 
 @Observable
 @MainActor
 final class EnergyManager {
-    var venues: [EnergyVenue] = []
-    var selectedVenue: EnergyVenue?
-    var currentGuidance: ElectricityGuidance?
-    var guidanceValues: [ElectricityGuidance.Value] = []
-    var isLoading = false
-    var errorMessage: String?
-
-    private var guidanceTask: Task<Void, Never>?
+    private(set) var venueState: VenueLoadState = .loading
+    private(set) var currentGuidance: ElectricityGuidance?
+    private(set) var guidanceError: String?
+    var selectedVenueID: UUID? {
+        didSet {
+            if oldValue != selectedVenueID { clearGuidance() }
+        }
+    }
 
     func loadVenues() async {
-        isLoading = true
-        errorMessage = nil
-
+        guard #available(iOS 26.1, *) else {
+            venueState = .unavailable("Venue discovery requires iOS 26.1 or later.")
+            return
+        }
+        venueState = .loading
+        clearGuidance()
         do {
-            venues = try await EnergyVenue.venues()
-            selectedVenue = venues.first
-            if let venue = selectedVenue {
-                startObservingGuidance(for: venue.id)
+            let venues = try await EnergyVenue.venues()
+            try Task.checkCancellation()
+            if !venues.contains(where: { $0.id == selectedVenueID }) {
+                selectedVenueID = venues.first?.id
             }
-        } catch let error as EnergyKitError {
-            errorMessage = handleError(error)
+            venueState = venues.isEmpty ? .empty : .loaded(venues)
         } catch {
-            errorMessage = error.localizedDescription
-        }
-
-        isLoading = false
-    }
-
-    func startObservingGuidance(for venueID: UUID) {
-        guidanceTask?.cancel()
-        guidanceTask = Task { [weak self] in
-            let query = ElectricityGuidance.Query(suggestedAction: .shift)
-            let service = ElectricityGuidance.sharedService
-
-            do {
-                for try await guidance in service.guidance(using: query, at: venueID) {
-                    self?.currentGuidance = guidance
-                    self?.guidanceValues = guidance.values
-                }
-            } catch {
-                self?.errorMessage = error.localizedDescription
+            guard !Task.isCancelled else { return }
+            switch error {
+            case EnergyKitError.unsupportedRegion, EnergyKitError.locationServicesDenied,
+                 EnergyKitError.venueUnavailable:
+                venueState = .unavailable(error.localizedDescription)
+            default:
+                venueState = .failed(error.localizedDescription)
             }
         }
     }
 
-    func stopObserving() {
-        guidanceTask?.cancel()
-        guidanceTask = nil
-    }
-
-    var bestWindow: ElectricityGuidance.Value? {
-        guidanceValues.min(by: { $0.rating < $1.rating })
-    }
-
-    var hasRatePlan: Bool {
-        currentGuidance?.options.contains(.locationHasRatePlan) ?? false
-    }
-
-    var usesRatePlan: Bool {
-        currentGuidance?.options.contains(.guidanceIncorporatesRatePlan) ?? false
-    }
-
-    // EnergyKitError cases
-    private func handleError(_ error: EnergyKitError) -> String {
-        switch error {
-        case .unsupportedRegion:
-            return "Energy guidance is not available in your region."
-        case .guidanceUnavailable:
-            return "Grid guidance data is currently unavailable."
-        case .venueUnavailable:
-            return "No energy venue found. Set up your home in the Home app."
-        case .permissionDenied:
-            return "Permission to access energy data was denied."
-        case .serviceUnavailable:
-            return "The energy service is temporarily unavailable."
-        case .rateLimitExceeded:
-            return "Too many requests. Please try again later."
-        case .invalidLoadEvent:
-            return "The load event data was invalid."
-        case .inProgress:
-            return "A request is already in progress."
-        case .locationServicesDenied:
-            return "Location services are required for energy guidance."
-        @unknown default:
-            return "An unknown error occurred."
+    func observeGuidance(for venueID: UUID) async {
+        guard !Task.isCancelled, selectedVenueID == venueID else { return }
+        clearGuidance()
+        let query = ElectricityGuidance.Query(suggestedAction: .shift)
+        let service = ElectricityGuidance.sharedService
+        do {
+            for try await guidance in service.guidance(using: query, at: venueID) {
+                guard !Task.isCancelled, selectedVenueID == venueID else { return }
+                guard guidance.energyVenueID == venueID else { continue }
+                currentGuidance = guidance
+            }
+            guard !Task.isCancelled, selectedVenueID == venueID else { return }
+            if currentGuidance == nil { guidanceError = "No forecast available." }
+        } catch {
+            guard !Task.isCancelled, selectedVenueID == venueID else { return }
+            currentGuidance = nil
+            guidanceError = error.localizedDescription
         }
+    }
+
+    private func clearGuidance() {
+        currentGuidance = nil
+        guidanceError = nil
     }
 }
 ```
 
 ## EV Charging Session Manager
 
-Manage the full lifecycle of an EV charging session with guidance tracking.
-Use only a `guidanceToken` returned by EnergyKit for the venue and device that
-requested guidance. Do not synthesize placeholder tokens.
+Bind each queue to the venue and device that requested guidance. Keep it
+alive when the UI changes venue. Create one session per charging cycle and
+a separate one for discharging. Pass the forecast used for the reading and
+whether the device followed it, including overrides.
 
-Record `.begin` and `.end`, a steady active sample about every 15 minutes, and
-additional active samples for user actions, pauses, new guidance, or rapid power
-changes. Submit promptly; use the queue to survive failures and bounded retries,
-not to hold events for a long batch.
-
-The iOS/iPadOS 27 branch requires the iOS 27 SDK. It uses
-`ElectricalLoadDevice`; the `deviceID:` branch exists only for 26.x runtimes.
+[`submitEvents(_:)`](https://sosumi.ai/documentation/energykit/energyvenue/submitevents(_:))
+takes a single concrete element type. A queue can *store* heterogeneous
+events. To submit them, open the first value as a generic `Event` and
+batch only consecutive values of that type. A load, a status and a load
+therefore produce three calls in order. Each successful call removes
+only its own prefix, including when new readings arrive during submission.
 
 ```swift
 import EnergyKit
 import Foundation
-import Observation
 
-@Observable
+enum LoadSessionError: Error {
+    case invalidTransition
+    case invalidMeasurement
+    case wrongSource
+    case outOfOrder
+}
+
+enum LoadSessionPhase {
+    case notStarted, active, ended
+}
+
 @MainActor
-final class EVChargingManager {
-    var isCharging = false
-    var currentSessionID: UUID?
-    var stateOfCharge: Int = 0
-    var currentPower: Double = 0  // kW
-    var totalEnergy: Double = 0   // kWh
+final class LoadEventQueue {
+    let venue: EnergyVenue
+    private var pending: [any ElectricalLoadEventProtocol] = []
+    private var lastTimestamp: Date?
+    private var activeFlush: Task<Void, any Error>?
 
-    private let deviceID: String
-    private let deviceName: String
-    private var venue: EnergyVenue?
-    private var guidanceToken: UUID?
-    private var pendingEvents: [ElectricVehicleLoadEvent] = []
-    private var isFlushing = false
-
-    init(deviceID: String, deviceName: String) {
-        self.deviceID = deviceID
-        self.deviceName = deviceName
-    }
-
-    func setVenue(_ venue: EnergyVenue) {
+    init(venue: EnergyVenue) {
         self.venue = venue
     }
 
-    func setGuidanceToken(_ token: UUID) {
-        self.guidanceToken = token
-    }
+    var hasPendingEvents: Bool { !pending.isEmpty }
 
-    func startCharging(stateOfCharge: Int) async throws {
-        guard venue != nil else { throw EVError.noVenue }
-
-        let sessionID = UUID()
-        currentSessionID = sessionID
-        self.stateOfCharge = stateOfCharge
-        isCharging = true
-
-        let event = try makeEvent(
-            sessionState: .begin,
-            stateOfCharge: stateOfCharge,
-            power: 0,
-            energy: 0
-        )
-        pendingEvents.append(event)
-        try await flushPendingEvents()
-    }
-
-    func updateCharging(
-        stateOfCharge: Int,
-        power: Double,
-        energy: Double
-    ) async throws {
-        guard venue != nil, isCharging else { return }
-
-        self.stateOfCharge = stateOfCharge
-        self.currentPower = power
-        self.totalEnergy = energy
-
-        let event = try makeEvent(
-            sessionState: .active,
-            stateOfCharge: stateOfCharge,
-            power: power,
-            energy: energy
-        )
-        pendingEvents.append(event)
-        try await flushPendingEvents()
-    }
-
-    func stopCharging() async throws {
-        guard venue != nil, isCharging else { return }
-
-        let event = try makeEvent(
-            sessionState: .end,
-            stateOfCharge: stateOfCharge,
-            power: 0,
-            energy: totalEnergy
-        )
-        pendingEvents.append(event)
-        try await flushPendingEvents()
-
-        isCharging = false
-        currentSessionID = nil
-    }
-
-    func flushPendingEvents() async throws {
-        guard !isFlushing, let venue, !pendingEvents.isEmpty else { return }
-        isFlushing = true
-        defer { isFlushing = false }
-
-        while !pendingEvents.isEmpty {
-            // Calls can append while submitEvents suspends. Snapshot the prefix,
-            // then remove only that acknowledged prefix after success.
-            let submittedCount = pendingEvents.count
-            let events = Array(pendingEvents.prefix(submittedCount))
-            try await submitWithRateLimitRetry(events, to: venue)
-            pendingEvents.removeFirst(submittedCount)
+    func enqueue(_ event: any ElectricalLoadEventProtocol, at timestamp: Date) throws {
+        if let lastTimestamp, timestamp < lastTimestamp {
+            throw LoadSessionError.outOfOrder
         }
+        pending.append(event)
+        lastTimestamp = timestamp
     }
 
-    private func makeEvent(
-        sessionState: ElectricVehicleLoadEvent.Session.State,
-        stateOfCharge: Int,
-        power: Double,
-        energy: Double
-    ) throws -> ElectricVehicleLoadEvent {
-        guard let guidanceToken else { throw EVError.missingGuidanceToken }
-        guard let currentSessionID else { throw EVError.noActiveSession }
+    func flush() async throws {
+        try Task.checkCancellation()
+        if let activeFlush { return try await activeFlush.value }
+        guard !pending.isEmpty else { return }
 
-        let guidanceState = ElectricVehicleLoadEvent.Session.GuidanceState(
-            wasFollowingGuidance: true,
-            guidanceToken: guidanceToken
-        )
+        let task = Task {
+            defer { activeFlush = nil }
+            while let first = pending.first {
+                let count = try await submitPrefix(startingWith: first)
+                pending.removeFirst(count)
+            }
+        }
+        activeFlush = task
+        try await task.value
+    }
 
-        let session = ElectricVehicleLoadEvent.Session(
-            id: currentSessionID,
-            state: sessionState,
-            guidanceState: guidanceState
-        )
-
-        let measurement = ElectricVehicleLoadEvent.ElectricalMeasurement(
-            stateOfCharge: stateOfCharge,
-            direction: .imported,
-            power: Measurement(value: power, unit: .kilowatts),
-            energy: Measurement(value: energy, unit: .kilowattHours)
-        )
-
-        if #available(iOS 27.0, iPadOS 27.0, *) {
-            let device = ElectricalLoadDevice(
-                id: deviceID,
-                name: deviceName,
-                type: .electricVehicle
-            )
-            return ElectricVehicleLoadEvent(
-                timestamp: Date(), measurement: measurement,
-                session: session, device: device
-            )
+    private func submitPrefix<Event: ElectricalLoadEventProtocol>(
+        startingWith first: Event
+    ) async throws -> Int {
+        var batch = [first]
+        for next in pending.dropFirst() {
+            guard let event = next as? Event else { break }
+            batch.append(event)
         }
 
-        // iOS/iPadOS 26 compatibility; deprecated in the iOS 27 SDK.
-        return ElectricVehicleLoadEvent(
-            timestamp: Date(), measurement: measurement,
-            session: session, deviceID: deviceID
-        )
-    }
-
-    private func submitWithRateLimitRetry(
-        _ events: [ElectricVehicleLoadEvent],
-        to venue: EnergyVenue
-    ) async throws {
-        var retryCount = 0
-
+        var retries = 0
         while true {
             do {
-                try await venue.submitEvents(events)
-                return
-            } catch let error as EnergyKitError {
-                guard case .rateLimitExceeded = error, retryCount < 2 else {
-                    throw error
-                }
-                retryCount += 1
-                try await Task.sleep(
-                    for: .seconds(pow(2.0, Double(retryCount)))
-                )
+                try await venue.submitEvents(batch)
+                return batch.count
+            } catch {
+                guard #available(iOS 26.1, *),
+                      error as? EnergyKitError == .rateLimitExceeded,
+                      retries < 2 else { throw error }
+                try await Task.sleep(for: .seconds(1 << retries))
+                retries += 1
             }
         }
     }
+}
+```
 
-    enum EVError: Error {
-        case noVenue
-        case missingGuidanceToken
-        case noActiveSession
+The following `record` method validates and queues a reading synchronously.
+Call `try await session.flushPendingEvents()` promptly after recording.
+If a flush fails, the reading is already queued. Never record it a second
+time. A failed final submission leaves the session closed to new load
+readings. Keep it until `hasPendingEvents` becomes `false`.
+
+```swift
+struct EVReading {
+    let timestamp: Date
+    let stateOfCharge: Int
+    let power: Measurement<UnitPower>
+    let energy: Measurement<UnitEnergy>
+    let estimatedRange: Measurement<UnitLength>?
+    let batteryTemperature: Measurement<UnitTemperature>?
+}
+
+@MainActor
+final class EVChargingSession {
+    let sessionID: UUID
+    let deviceID: String
+    let deviceName: String
+    let direction: ElectricityFlowDirection
+    private var phase: LoadSessionPhase = .notStarted
+    private var previousEnergy = Measurement(value: 0, unit: UnitEnergy.EnergyKit.milliwattHours)
+    private let queue: LoadEventQueue
+
+    init(
+        venue: EnergyVenue,
+        deviceID: String,
+        deviceName: String,
+        direction: ElectricityFlowDirection = .imported,
+        sessionID: UUID = UUID()
+    ) {
+        self.sessionID = sessionID
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.direction = direction
+        self.queue = LoadEventQueue(venue: venue)
+    }
+
+    var hasPendingEvents: Bool { queue.hasPendingEvents }
+
+    func flushPendingEvents() async throws { try await queue.flush() }
+
+    func record(
+        _ state: ElectricVehicleLoadEvent.Session.State,
+        reading: EVReading,
+        guidance: ElectricityGuidance,
+        wasFollowingGuidance: Bool
+    ) throws {
+        guard guidance.energyVenueID == queue.venue.id else { throw LoadSessionError.wrongSource }
+        let convertedPower = reading.power.converted(to: .milliwatts)
+        let convertedEnergy = reading.energy.converted(to: .EnergyKit.milliwattHours)
+        guard (0...100).contains(reading.stateOfCharge),
+              convertedPower.value.isFinite, convertedPower.value >= 0,
+              convertedEnergy.value.isFinite, convertedEnergy.value >= 0 else {
+            throw LoadSessionError.invalidMeasurement
+        }
+        switch (phase, state) {
+        case (.notStarted, .begin), (.active, .active), (.active, .end): break
+        default: throw LoadSessionError.invalidTransition
+        }
+        let cumulative = state == .begin
+            ? Measurement(value: 0, unit: UnitEnergy.EnergyKit.milliwattHours)
+            : convertedEnergy
+        guard cumulative >= previousEnergy else { throw LoadSessionError.invalidMeasurement }
+
+        let session = ElectricVehicleLoadEvent.Session(
+            id: sessionID,
+            state: state,
+            guidanceState: .init(
+                wasFollowingGuidance: wasFollowingGuidance,
+                guidanceToken: guidance.guidanceToken
+            )
+        )
+        let power = state == .active ? convertedPower : Measurement(value: 0, unit: .milliwatts)
+        let energy = Measurement(value: cumulative.value.rounded(), unit: UnitEnergy.EnergyKit.milliwattHours)
+        let event: ElectricVehicleLoadEvent
+        if #available(iOS 27.0, *) {
+            let metrics: ElectricVehicleLoadEvent.ElectricalMeasurement.PerformanceMetrics? =
+                if reading.estimatedRange != nil || reading.batteryTemperature != nil {
+                    .init(estimatedRange: reading.estimatedRange, batteryTemperature: reading.batteryTemperature)
+                } else {
+                    nil
+                }
+            event = ElectricVehicleLoadEvent(
+                timestamp: reading.timestamp,
+                measurement: .init(
+                    stateOfCharge: reading.stateOfCharge, direction: direction,
+                    power: power, energy: energy, performanceMetrics: metrics
+                ),
+                session: session,
+                device: .init(id: deviceID, name: deviceName, type: .electricVehicle)
+            )
+        } else {
+            event = ElectricVehicleLoadEvent(
+                timestamp: reading.timestamp,
+                measurement: .init(
+                    stateOfCharge: reading.stateOfCharge, direction: direction,
+                    power: power, energy: energy
+                ),
+                session: session,
+                deviceID: deviceID
+            )
+        }
+        try queue.enqueue(event, at: reading.timestamp)
+        previousEnergy = cumulative
+        phase = state == .end ? .ended : .active
     }
 }
 ```
+
+Send `.active` readings about every 15 minutes during steady charging and on
+significant changes. Energy accumulates from `.begin` through the final
+reading. Supply the final state of charge and total energy at `.end`.
+
+- **Rate limits** get two retries after one and two seconds in this example.
+  Other failures propagate. Stop automatic delivery on `.invalidLoadEvent`
+  and inspect the source, measurements and state sequence before resuming.
+  A bad event blocks later events in its queue.
+- **Cancellation** before flushing leaves the batch queued. The shared
+  task finishes independently of any one caller cancelling its wait.
+- **Persistence** requires saving the `Codable` events, their concrete types,
+  venue, ordering and session state before submission. This example keeps
+  them in memory. Delete durable entries only after success. Apple provides
+  no documented deduplication guarantee after an ambiguous failure.
+
+## EV Charging Status
+
+Use status snapshots on iOS 27+ to explain why charging is idle or active.
+For a car waiting for cleaner energy, use its actual target and schedule.
+Before a load session begins, leave `sessionIdentifier` unset. Supply the
+matching ID when associating a snapshot with a session. Convert current
+battery energy to `.EnergyKit.milliwattHours` before constructing
+`ElectricVehicleStatusEvent`, and keep state and target charge within
+`0...100`.
+
+```swift
+@available(iOS 27.0, *)
+func makeEVIdleStatus(
+    venueID: UUID,
+    device: ElectricalLoadDevice,
+    observedAt: Date,
+    stateOfCharge: Int,
+    batteryEnergy: Measurement<UnitEnergy>,
+    targetStateOfCharge: Int,
+    scheduledStartTime: Date,
+    estimatedCompletionTime: Date,
+    estimatedRange: Measurement<UnitLength>? = nil,
+    estimatedRangeAtTarget: Measurement<UnitLength>? = nil,
+    sessionIdentifier: UUID? = nil
+) throws -> ElectricVehicleStatusEvent {
+    let energy = batteryEnergy.converted(to: .EnergyKit.milliwattHours)
+    guard (0...100).contains(stateOfCharge),
+          (0...100).contains(targetStateOfCharge),
+          energy.value.isFinite, energy.value >= 0 else {
+        throw LoadSessionError.invalidMeasurement
+    }
+    let target = ElectricVehicleStatusEvent.ChargingTarget(
+        stateOfCharge: targetStateOfCharge,
+        estimatedCompletionTime: estimatedCompletionTime,
+        scheduledStartTime: scheduledStartTime,
+        estimatedRangeAtTarget: estimatedRangeAtTarget
+    )
+    return ElectricVehicleStatusEvent(
+        timestamp: observedAt,
+        device: device,
+        venueID: venueID,
+        status: .chargingIdle(.waitingForCleanerEnergy),
+        stateOfCharge: stateOfCharge,
+        energy: energy,
+        estimatedRange: estimatedRange,
+        chargingTarget: target,
+        sessionIdentifier: sessionIdentifier
+    )
+}
+
+@available(iOS 27.0, *)
+extension EVChargingSession {
+    func recordStatus(_ status: ElectricVehicleStatusEvent) throws {
+        guard status.venueID == queue.venue.id, status.deviceID == deviceID,
+              status.sessionIdentifier == nil || status.sessionIdentifier == sessionID else {
+            throw LoadSessionError.wrongSource
+        }
+        try queue.enqueue(status, at: status.timestamp)
+    }
+}
+```
+
+The charging-history article shows a mixed `[any ElectricalLoadEventProtocol]`
+argument. That call fails to compile against the iOS 27.2 SDK. This queue
+submits `[ElectricVehicleLoadEvent]` and `[ElectricVehicleStatusEvent]`
+separately. A failed status batch leaves earlier acknowledged loads removed.
 
 ## HVAC Control Manager
 
-Track HVAC load events with guidance compliance.
-Submit events when the heating or cooling stage changes, and use the real
-guidance token that was in effect for that venue.
-Treat heat stage 1 -> heat stage 2, heat -> cooling, cooling -> idle, and
-equipment stop as distinct load events instead of one summarized session row.
-Submit each transition promptly and apply the EV manager's acknowledged-prefix
-queue when the app needs durable delivery across transient failures.
+Use the same queue for one active heating or cooling cycle. Map each stage
+to relative power, with 100 for maximum consumption or an active single-stage
+unit. Record the first positive stage as `.begin` and each subsequent stage
+change as `.active`. Returning to zero ends the cycle. Skip idle samples
+and start a new session for the next cycle.
 
 ```swift
-import EnergyKit
-import Foundation
-import Observation
-
-@Observable
 @MainActor
-final class HVACManager {
-    var isRunning = false
-    var currentStage: Int = 0
-    var sessionID: UUID?
+final class HVACSession {
+    let sessionID: UUID
+    let deviceID: String
+    let deviceName: String
+    private var phase: LoadSessionPhase = .notStarted
+    private let queue: LoadEventQueue
 
-    private let deviceID: String
-    private let deviceName: String
-    private var venue: EnergyVenue?
-    private var guidanceToken: UUID?
-
-    init(deviceID: String, deviceName: String) {
+    init(venue: EnergyVenue, deviceID: String, deviceName: String, sessionID: UUID = UUID()) {
+        self.sessionID = sessionID
         self.deviceID = deviceID
         self.deviceName = deviceName
+        self.queue = LoadEventQueue(venue: venue)
     }
 
-    func configure(venue: EnergyVenue, guidanceToken: UUID) {
-        self.venue = venue
-        self.guidanceToken = guidanceToken
-    }
+    var hasPendingEvents: Bool { queue.hasPendingEvents }
 
-    func start(stage: Int) async throws {
-        guard let venue else { return }
-        sessionID = UUID()
-        currentStage = stage
-        isRunning = true
+    func flushPendingEvents() async throws { try await queue.flush() }
 
-        let event = try makeEvent(state: .begin, stage: stage)
-        try await submitWithRateLimitRetry([event], to: venue)
-    }
-
-    func updateStage(_ stage: Int) async throws {
-        guard let venue, isRunning else { return }
-        currentStage = stage
-
-        let event = try makeEvent(state: .active, stage: stage)
-        try await submitWithRateLimitRetry([event], to: venue)
-    }
-
-    func stop() async throws {
-        guard let venue, isRunning else { return }
-
-        let event = try makeEvent(state: .end, stage: 0)
-        try await submitWithRateLimitRetry([event], to: venue)
-
-        isRunning = false
-        sessionID = nil
-    }
-
-    private func makeEvent(
-        state: ElectricHVACLoadEvent.Session.State,
-        stage: Int
-    ) throws -> ElectricHVACLoadEvent {
-        guard let guidanceToken else { throw HVACError.missingGuidanceToken }
-        guard let sessionID else { throw HVACError.noActiveSession }
-
-        let guidanceState = ElectricHVACLoadEvent.Session.GuidanceState(
-            wasFollowingGuidance: true,
-            guidanceToken: guidanceToken
-        )
-
+    func recordStageChange(
+        stage: Int,
+        timestamp: Date,
+        guidance: ElectricityGuidance,
+        wasFollowingGuidance: Bool
+    ) throws {
+        guard guidance.energyVenueID == queue.venue.id else { throw LoadSessionError.wrongSource }
+        guard (0...100).contains(stage) else { throw LoadSessionError.invalidMeasurement }
+        guard phase != .ended, phase == .active || stage > 0 else {
+            throw LoadSessionError.invalidTransition
+        }
+        let state: ElectricHVACLoadEvent.Session.State =
+            if stage == 0 { .end } else if phase == .notStarted { .begin } else { .active }
         let session = ElectricHVACLoadEvent.Session(
             id: sessionID,
             state: state,
-            guidanceState: guidanceState
+            guidanceState: .init(
+                wasFollowingGuidance: wasFollowingGuidance,
+                guidanceToken: guidance.guidanceToken
+            )
         )
-
         let measurement = ElectricHVACLoadEvent.ElectricalMeasurement(stage: stage)
-
-        if #available(iOS 27.0, iPadOS 27.0, *) {
-            let device = ElectricalLoadDevice(
-                id: deviceID,
-                name: deviceName,
-                type: .hvac
+        let event: ElectricHVACLoadEvent
+        if #available(iOS 27.0, *) {
+            event = ElectricHVACLoadEvent(
+                timestamp: timestamp,
+                measurement: measurement,
+                session: session,
+                device: .init(id: deviceID, name: deviceName, type: .hvac)
             )
-            return ElectricHVACLoadEvent(
-                timestamp: Date(), measurement: measurement,
-                session: session, device: device
+        } else {
+            event = ElectricHVACLoadEvent(
+                timestamp: timestamp, measurement: measurement, session: session, deviceID: deviceID
             )
         }
-
-        // iOS/iPadOS 26 compatibility; deprecated in the iOS 27 SDK.
-        return ElectricHVACLoadEvent(
-            timestamp: Date(), measurement: measurement,
-            session: session, deviceID: deviceID
-        )
-    }
-
-    private func submitWithRateLimitRetry(
-        _ events: [ElectricHVACLoadEvent],
-        to venue: EnergyVenue
-    ) async throws {
-        var retryCount = 0
-
-        while true {
-            do {
-                try await venue.submitEvents(events)
-                return
-            } catch let error as EnergyKitError {
-                guard case .rateLimitExceeded = error, retryCount < 2 else {
-                    throw error
-                }
-                retryCount += 1
-                try await Task.sleep(
-                    for: .seconds(pow(2.0, Double(retryCount)))
-                )
-            }
-        }
-    }
-
-    enum HVACError: Error {
-        case missingGuidanceToken
-        case noActiveSession
+        try queue.enqueue(event, at: timestamp)
+        phase = state == .end ? .ended : .active
     }
 }
 ```
 
+Call `try await session.flushPendingEvents()` after recording a transition. Retain a closed
+session with pending events until its final batch succeeds.
+
 ## SwiftUI Energy Dashboard
 
-A complete dashboard view showing guidance and insights.
+The selected venue and retry count identify the stream. Leaving the
+loaded view cancels observation. The lowest rating identifies a useful
+interval. Check the duration needed before promising a complete charge.
 
 ```swift
-import SwiftUI
 import EnergyKit
+import SwiftUI
 
 struct EnergyDashboardView: View {
-    @Environment(EnergyManager.self) private var energyManager
+    @State private var manager = EnergyManager()
+    @State private var reload = 0
+    @State private var retry = 0
+
+    private struct StreamID: Equatable {
+        let venueID: UUID
+        let attempt: Int
+    }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if energyManager.isLoading {
-                    ProgressView("Loading energy data...")
-                } else if let error = energyManager.errorMessage {
-                    ContentUnavailableView(
-                        "Energy Guidance Unavailable",
-                        systemImage: "bolt.slash",
-                        description: Text(error)
-                    )
-                } else {
-                    dashboardContent
-                }
-            }
-            .navigationTitle("Energy")
-            .task {
-                await energyManager.loadVenues()
-            }
-        }
-    }
-
-    private var dashboardContent: some View {
         List {
-            if let venue = energyManager.selectedVenue {
-                Section("Venue") {
-                    LabeledContent("Name", value: venue.name)
+            switch manager.venueState {
+            case .loading:
+                ProgressView("Loading venues")
+            case .empty:
+                Text("Set up a home in the Home app, then check again.")
+                Button("Check again") { reload += 1 }
+            case .unavailable(let message):
+                Text(message)
+                if #available(iOS 26.1, *) {
+                    Button("Check again") { reload += 1 }
                 }
-            }
-
-            if let best = energyManager.bestWindow {
-                Section("Best Time") {
-                    VStack(alignment: .leading) {
-                        Text("Optimal usage window")
-                            .font(.headline)
-                        Text(best.interval.start, style: .time)
-                        + Text(" - ")
-                        + Text(best.interval.end, style: .time)
-                        Text("Rating: \(best.rating, specifier: "%.2f")")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            if !energyManager.guidanceValues.isEmpty {
-                Section("Timeline") {
-                    ForEach(energyManager.guidanceValues, id: \.interval.start) { value in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(value.interval.start, style: .time)
-                                Text(value.interval.end, style: .time)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            guidanceRatingView(value.rating)
+            case .failed(let message):
+                Text("Could not load venues. \(message)")
+                Button("Retry") { reload += 1 }
+            case .loaded(let venues):
+                VenuePickerSection(venues: venues, selection: $manager.selectedVenueID)
+                if let id = manager.selectedVenueID {
+                    forecast
+                        .task(id: StreamID(venueID: id, attempt: retry)) {
+                            await manager.observeGuidance(for: id)
                         }
-                    }
                 }
-            }
-
-            if energyManager.hasRatePlan {
-                Section("Rate Plan") {
-                    Label(
-                        energyManager.usesRatePlan
-                            ? "Guidance incorporates your rate plan"
-                            : "Rate plan available but not yet incorporated",
-                        systemImage: "dollarsign.circle"
-                    )
-                }
+                Button("Refresh venues") { reload += 1 }
             }
         }
+        .task(id: reload) { await manager.loadVenues() }
     }
 
-    private func guidanceRatingView(_ rating: Double) -> some View {
-        let color: Color = rating <= 0.3 ? .green : rating <= 0.6 ? .yellow : .red
-        let label = rating <= 0.3 ? "Good" : rating <= 0.6 ? "Fair" : "Avoid"
-
-        return Text(label)
-            .font(.caption)
-            .fontWeight(.medium)
-            .padding(.horizontal)
-            .padding(.vertical)
-            .background(color.opacity(0.15))
-            .foregroundStyle(color)
-            .clipShape(Capsule())
+    private var forecast: some View {
+        Section("Guidance") {
+            if let message = manager.guidanceError {
+                Text(message)
+                Button("Retry guidance") { retry += 1 }
+            } else if let guidance = manager.currentGuidance {
+                if let best = guidance.values.min(by: { $0.rating < $1.rating }) {
+                    Text(best.interval.start..<best.interval.end, format: .interval.hour().minute())
+                    LabeledContent("Rating", value: best.rating, format: .number.precision(.fractionLength(2)))
+                } else {
+                    Text("No suggested intervals.")
+                }
+                if guidance.options.contains(.guidanceIncorporatesRatePlan) {
+                    Text("Includes the electricity rate plan.")
+                } else if guidance.options.contains(.locationHasRatePlan) {
+                    Text("Rate plan available for this venue.")
+                }
+            } else {
+                ProgressView("Waiting for guidance")
+            }
+        }
     }
 }
 ```
@@ -564,7 +554,7 @@ func processInsightRecords(
         guard let total = record.totalEnergy else { return nil }
 
         let cleanliness: (cleaner: Double?, lessClean: Double?)
-        if #available(iOS 26.1, iPadOS 26.1, *) {
+        if #available(iOS 26.1, *) {
             cleanliness = (
                 record.dataByGridCleanliness?.cleaner?
                     .converted(to: .kilowattHours).value,
@@ -587,83 +577,68 @@ func processInsightRecords(
 
 ## Error Handling Strategies
 
-Comprehensive error handling with retry logic.
+For a one-time forecast, retry transient errors with a bounded delay.
+Propagate the final error. An empty stream returns `nil` immediately.
 
 ```swift
-@Observable
-@MainActor
-final class ResilientEnergyService {
-    private let maxRetries = 3
+import EnergyKit
+import Foundation
 
-    func fetchGuidanceWithRetry(venueID: UUID) async throws -> ElectricityGuidance? {
-        let query = ElectricityGuidance.Query(suggestedAction: .shift)
-        let service = ElectricityGuidance.sharedService
-
-        for attempt in 0..<maxRetries {
-            do {
-                for try await guidance in service.guidance(using: query, at: venueID) {
-                    return guidance
-                }
-            } catch let error as EnergyKitError {
-                switch error {
-                case .serviceUnavailable, .rateLimitExceeded:
-                    if attempt < maxRetries - 1 {
-                        try await Task.sleep(for: .seconds(pow(2.0, Double(attempt + 1))))
-                    }
-                case .unsupportedRegion, .permissionDenied, .venueUnavailable:
-                    throw error  // Do not retry permanent failures
-                default:
-                    throw error
-                }
+func fetchGuidanceWithRetry(
+    venueID: UUID,
+    action: ElectricityGuidance.SuggestedAction = .shift
+) async throws -> ElectricityGuidance? {
+    let query = ElectricityGuidance.Query(suggestedAction: action)
+    let service = ElectricityGuidance.sharedService
+    var retries = 0
+    while true {
+        try Task.checkCancellation()
+        do {
+            for try await guidance in service.guidance(using: query, at: venueID) {
+                try Task.checkCancellation()
+                if guidance.energyVenueID == venueID { return guidance }
+            }
+            try Task.checkCancellation()
+            return nil
+        } catch let error as EnergyKitError {
+            guard retries < 2 else { throw error }
+            switch error {
+            case .serviceUnavailable, .rateLimitExceeded:
+                retries += 1
+                try await Task.sleep(for: .seconds(1 << retries))
+            default:
+                throw error
             }
         }
-
-        return nil
     }
 }
 ```
 
 ## Venue Discovery Flow
 
-Guide users through venue setup if none exist.
+The dashboard uses the selected ID as the picker tag. Keep the site name
+visible when there is only one option. On a failed lookup show the error
+and preserve the last selection for the next successful refresh.
 
 ```swift
-import SwiftUI
 import EnergyKit
+import SwiftUI
 
-struct VenueSetupView: View {
-    @State private var venues: [EnergyVenue] = []
-    @State private var isLoading = true
-    @State private var showSetupGuide = false
+struct VenuePickerSection: View {
+    let venues: [EnergyVenue]
+    @Binding var selection: UUID?
 
     var body: some View {
-        Group {
-            if isLoading {
-                ProgressView()
-            } else if venues.isEmpty {
-                ContentUnavailableView {
-                    Label("No Energy Venues", systemImage: "house")
-                } description: {
-                    Text("Set up your home in the Home app to use energy guidance.")
-                } actions: {
-                    Button("Learn More") { showSetupGuide = true }
-                        .buttonStyle(.borderedProminent)
-                }
-            } else {
-                List(venues, id: \.id) { venue in
-                    NavigationLink(value: venue.id) {
-                        Label(venue.name, systemImage: "house.fill")
+        Section("Venue") {
+            if venues.count > 1 {
+                Picker("Home", selection: $selection) {
+                    ForEach(venues) { venue in
+                        Text(venue.name).tag(Optional(venue.id))
                     }
                 }
+            } else if let venue = venues.first {
+                LabeledContent("Home", value: venue.name)
             }
-        }
-        .task {
-            do {
-                venues = try await EnergyVenue.venues()
-            } catch {
-                venues = []
-            }
-            isLoading = false
         }
     }
 }

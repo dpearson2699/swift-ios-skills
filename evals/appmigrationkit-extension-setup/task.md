@@ -2,9 +2,9 @@
 
 ## Problem/Feature Description
 
-A document editor team is preparing a migration path for users who buy a new iPhone after using the Android version of the app for years. The Android app can provide a directory of user documents and metadata during device setup. The iOS team needs a concise implementation brief for the iOS side before they create the migration target.
+A document editor team maintains a multi-target Apple app for iPhone, iPad, and Mac Catalyst and is preparing a migration path for users moving from the Android version of the app. The Android app can provide a directory of user documents and metadata during device setup. The Apple team needs a concise implementation brief before they create the migration target.
 
-The brief should cover the shape of the extension, how it participates in import and optional export, what entitlement and platform availability details the project owner needs to know, how the extension reaches the containing app's files, and what the installed app should do when it launches after migration.
+The brief should cover the shape of the extension, how it participates in import and optional export, what entitlement, OS version, and target coverage rules apply across iPhone, iPad, and Mac Catalyst, how the extension reaches the containing app's files, and what the installed app should do when it launches after migration.
 
 ## Output Specification
 

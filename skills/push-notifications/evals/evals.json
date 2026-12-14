@@ -11,7 +11,7 @@
         "Explains that requestAuthorization is for alerts, sounds, and badges, while registerForRemoteNotifications is the APNs token registration path.",
         "Says APNs registration should not be gated on .authorized when the app needs silent pushes or server token binding.",
         "Requires sending the device token to the provider server on every didRegister callback and not persisting it locally as a source of truth.",
-        "Notes that Simulator can simulate pushes with .apns or simctl but does not provide real APNs device-token registration."
+        "Distinguishes local .apns or simctl injection from APNs sandbox registration on supported simulators and checks the environment before treating a failure as a production bug."
       ]
     },
     {

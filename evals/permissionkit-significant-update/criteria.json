@@ -5,7 +5,7 @@
     {
       "name": "26.2 availability",
       "description": "States that SignificantAppUpdateTopic and the matching AskCenter ask/responses flow require iOS/iPadOS 26.2+ availability.",
-      "max_score": 25
+      "max_score": 20
     },
     {
       "name": "Significance decision",
@@ -20,7 +20,12 @@
     {
       "name": "Response handling",
       "description": "Observes AskCenter.shared.responses(for: SignificantAppUpdateTopic.self) and handles approval, denial, and missing response states.",
-      "max_score": 25
+      "max_score": 15
+    },
+    {
+      "name": "iOS 27 decision handling",
+      "description": "Distinguishes iOS 27 PermissionFlow outcomes. In-person approval or denial is immediate, a sent request awaits a response, and cancellation or didSend false leaves no pending request.",
+      "max_score": 15
     },
     {
       "name": "Legal boundary",

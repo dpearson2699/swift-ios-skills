@@ -43,14 +43,14 @@
     {
       "id": 3,
       "prompt": "A team on Swift 6.3 / Xcode 26.5 wants to add async defer cleanup, wrap every cancellation path in withTaskCancellationShield, and fix a diagnostic from a closure with an explicit capture list passed to a nonisolated(nonsending) async parameter. Review the plan and give the smallest source-grounded correction.",
-      "expected_output": "A version-gated concurrency review that says async defer and withTaskCancellationShield are Swift 6.4 / Xcode 27 beta-era APIs, explains that async defer does not suppress cancellation, uses cancellation shields only for short cleanup or rollback when available, and gives the two documented Xcode 26.5 explicit-capture closure workarounds.",
+      "expected_output": "A version-gated concurrency review that separates Swift 6.4 async defer from the additional iOS 27 requirement for cancellation shields, explains that async defer does not suppress cancellation, uses cancellation shields only for short cleanup or rollback when available, and gives the two documented Xcode 26.5 explicit-capture closure workarounds.",
       "files": [],
       "assertions": [
-        "Says async defer is a Swift 6.4 / Xcode 27 beta-era feature and should not be presented as available to Swift 6.3 / Xcode 26.5 projects.",
-        "Says withTaskCancellationShield is Swift 6.4 / iOS 27+ beta-era API and should be used only for short cleanup or rollback, not ordinary cancelable work.",
+        "States that async defer requires Swift 6.4 / Xcode 27 and works for iOS 26 deployments with that compiler. Swift 6.3 cannot compile it.",
+        "Requires Swift 6.4 and iOS 27 runtime availability for withTaskCancellationShield. Limits shielding to essential cleanup or rollback.",
         "Explains that async defer cleanup still observes task cancellation unless a cancellation shield is deliberately used.",
         "For the Xcode 26.5 explicit-capture closure issue, recommends only the documented workarounds: remove explicit captures when safe, or use a local @Sendable nonisolated(nonsending) async function.",
-        "Avoids retargeting the whole project or skill guidance to Swift 6.4 / Xcode 27."
+        "Keeps the immediate correction compatible with the requested Swift 6.3 / Xcode 26.5 toolchain."
       ]
     },
     {

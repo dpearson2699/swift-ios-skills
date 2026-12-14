@@ -1,6 +1,6 @@
 # CallKit + PushKit Extended Patterns
 
-Overflow reference for the `callkit` skill. Contains advanced patterns that exceed the main skill file's scope.
+Use one retained manager for call state, signaling requests and provider actions. The app supplies the signaling and audio operations.
 
 ## Contents
 
@@ -17,7 +17,7 @@ Overflow reference for the `callkit` skill. Contains advanced patterns that exce
 ```swift
 import CallKit
 import AVFoundation
-import PushKit
+import Observation
 
 @Observable
 @MainActor
@@ -26,6 +26,9 @@ final class VoIPCallManager: NSObject {
     let callController = CXCallController()
 
     private(set) var activeCalls: [UUID: CallInfo] = [:]
+    @ObservationIgnored private var connectTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var timedOutActions: Set<UUID> = []
+    @ObservationIgnored private var resetGeneration = 0
 
     struct CallInfo {
         let uuid: UUID
@@ -38,7 +41,6 @@ final class VoIPCallManager: NSObject {
 
     override init() {
         let config = CXProviderConfiguration()
-        config.localizedName = "My VoIP"
         config.supportsVideo = true
         config.maximumCallGroups = 2
         config.maximumCallsPerCallGroup = 1
@@ -67,207 +69,242 @@ final class VoIPCallManager: NSObject {
         update.supportsGrouping = false
         update.supportsUngrouping = false
 
-        try await withCheckedThrowingContinuation {
-            (continuation: CheckedContinuation<Void, Error>) in
-            provider.reportNewIncomingCall(
-                with: uuid, update: update
-            ) { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
-                }
-            }
-        }
-
         activeCalls[uuid] = CallInfo(
             uuid: uuid, handle: handle, isOutgoing: false
         )
+        do {
+            try await provider.reportNewIncomingCall(with: uuid, update: update)
+        } catch {
+            activeCalls.removeValue(forKey: uuid)
+            throw error
+        }
     }
 
     // MARK: - Outgoing
 
-    func startCall(handle: String, hasVideo: Bool) {
+    @discardableResult
+    func startCall(handle: String, hasVideo: Bool) async throws -> UUID {
         let uuid = UUID()
         let cxHandle = CXHandle(type: .phoneNumber, value: handle)
         let action = CXStartCallAction(call: uuid, handle: cxHandle)
         action.isVideo = hasVideo
 
-        callController.request(
-            CXTransaction(action: action)
-        ) { error in
-            if let error {
-                print("Start call failed: \(error)")
-            }
-        }
-
         activeCalls[uuid] = CallInfo(
             uuid: uuid, handle: handle, isOutgoing: true
         )
+        do {
+            try await callController.request(CXTransaction(action: action))
+        } catch {
+            activeCalls.removeValue(forKey: uuid)
+            throw error
+        }
+        return uuid
     }
 
     // MARK: - Actions
 
-    func endCall(uuid: UUID) {
+    func endCall(uuid: UUID) async throws {
         let action = CXEndCallAction(call: uuid)
-        callController.request(CXTransaction(action: action)) { error in
-            if let error { print("End call failed: \(error)") }
-        }
+        try await callController.request(CXTransaction(action: action))
     }
 
-    func setHeld(uuid: UUID, onHold: Bool) {
+    func setHeld(uuid: UUID, onHold: Bool) async throws {
         let action = CXSetHeldCallAction(call: uuid, onHold: onHold)
-        callController.request(CXTransaction(action: action)) { error in
-            if let error { print("Hold failed: \(error)") }
-        }
+        try await callController.request(CXTransaction(action: action))
     }
 
-    func setMuted(uuid: UUID, muted: Bool) {
+    func setMuted(uuid: UUID, muted: Bool) async throws {
         let action = CXSetMutedCallAction(call: uuid, muted: muted)
-        callController.request(CXTransaction(action: action)) { error in
-            if let error { print("Mute failed: \(error)") }
-        }
+        try await callController.request(CXTransaction(action: action))
     }
 }
 ```
 
 ## Hold and Mute Actions
 
+Use `configureAudioSession()` from the main guide. Supply `connectToServer(callUUID:) async -> Bool`, `disconnectCall(_:)`, `pauseAudio(for:)`, `resumeAudio(for:)`, `setMicrophoneMuted(_:)`, `startAudioEngine()`, and `stopAudioEngine()` on `VoIPCallManager`. Pass `nil` for immediate `startedConnectingAt`, `connectedAt`, and `endedAt` dates so `CXProvider` records the current time, and report `connectedAt` only after `connectToServer` confirms the call. During iOS 26 call translation, mute app microphone input while keeping upstream audio active for translated audio.
+
 ```swift
-extension VoIPCallManager: CXProviderDelegate {
-    nonisolated func providerDidReset(_ provider: CXProvider) {
-        Task { @MainActor in
-            for uuid in activeCalls.keys {
-                disconnectCall(uuid)
-            }
-            activeCalls.removeAll()
-        }
+extension VoIPCallManager: @MainActor CXProviderDelegate {
+    private func endLocalCall(_ callUUID: UUID) {
+        connectTasks.removeValue(forKey: callUUID)?.cancel()
+        disconnectCall(callUUID)
+        activeCalls.removeValue(forKey: callUUID)
     }
 
-    nonisolated func provider(
+    private func failCall(_ callUUID: UUID, action: CXCallAction? = nil) {
+        endLocalCall(callUUID)
+        if let action, !action.isComplete { action.fail() }
+        provider.reportCall(with: callUUID, endedAt: nil, reason: .failed)
+    }
+
+    func providerDidReset(_ provider: CXProvider) {
+        resetGeneration += 1
+        connectTasks.values.forEach { $0.cancel() }
+        connectTasks.removeAll()
+        timedOutActions.removeAll()
+        activeCalls.keys.forEach { disconnectCall($0) }
+        activeCalls.removeAll()
+        stopAudioEngine()
+    }
+
+    func provider(
+        _ provider: CXProvider,
+        timedOutPerforming action: CXAction
+    ) {
+        guard let callAction = action as? CXCallAction,
+              action is CXAnswerCallAction || action is CXStartCallAction else {
+            return
+        }
+        if action is CXAnswerCallAction, connectTasks[callAction.callUUID] != nil {
+            timedOutActions.insert(action.uuid)
+        }
+        endLocalCall(callAction.callUUID)
+    }
+
+    func provider(
         _ provider: CXProvider,
         perform action: CXSetHeldCallAction
     ) {
-        Task { @MainActor in
-            activeCalls[action.callUUID]?.isOnHold = action.isOnHold
-            if action.isOnHold {
-                pauseAudio(for: action.callUUID)
-            } else {
-                resumeAudio(for: action.callUUID)
-            }
-            action.fulfill()
+        guard !action.isComplete else { return }
+        guard activeCalls[action.callUUID] != nil else {
+            action.fail()
+            return
         }
+        activeCalls[action.callUUID]?.isOnHold = action.isOnHold
+        if action.isOnHold {
+            pauseAudio(for: action.callUUID)
+        } else {
+            resumeAudio(for: action.callUUID)
+        }
+        action.fulfill()
     }
 
-    nonisolated func provider(
+    func provider(
         _ provider: CXProvider,
         perform action: CXSetMutedCallAction
     ) {
-        Task { @MainActor in
-            activeCalls[action.callUUID]?.isMuted = action.isMuted
-            // If call translation is active, mute app input without deactivating
-            // upstream audio that translated audio may need.
-            setMicrophoneMuted(action.isMuted)
-            action.fulfill()
+        guard !action.isComplete else { return }
+        guard activeCalls[action.callUUID] != nil else {
+            action.fail()
+            return
         }
+        activeCalls[action.callUUID]?.isMuted = action.isMuted
+        setMicrophoneMuted(action.isMuted)
+        action.fulfill()
     }
 
-    nonisolated func provider(
+    func provider(
         _ provider: CXProvider,
         perform action: CXAnswerCallAction
     ) {
-        Task { @MainActor in
-            configureAudioSession()
-            connectToServer(callUUID: action.callUUID) { success in
-                if success {
-                    activeCalls[action.callUUID]?.isConnected = true
-                    action.fulfill()
-                } else {
-                    provider.reportCall(
-                        with: action.callUUID,
-                        endedAt: Date(),
-                        reason: .failed
-                    )
-                    action.fail()
-                }
+        guard !action.isComplete else { return }
+        let callUUID = action.callUUID
+        guard activeCalls[callUUID] != nil, connectTasks[callUUID] == nil else {
+            action.fail()
+            return
+        }
+        do {
+            try configureAudioSession()
+        } catch {
+            failCall(callUUID, action: action)
+            return
+        }
+        let generation = resetGeneration
+        connectTasks[callUUID] = Task {
+            let connected = await connectToServer(callUUID: callUUID)
+            let timedOut = timedOutActions.remove(action.uuid) != nil || action.isComplete
+            guard resetGeneration == generation else {
+                if connected { disconnectCall(callUUID) }
+                return
+            }
+            connectTasks.removeValue(forKey: callUUID)
+            guard !timedOut, !Task.isCancelled, activeCalls[callUUID] != nil else {
+                if connected { disconnectCall(callUUID) }
+                activeCalls.removeValue(forKey: callUUID)
+                if !timedOut { action.fail() }
+                return
+            }
+            if connected {
+                activeCalls[callUUID]?.isConnected = true
+                action.fulfill()
+            } else {
+                failCall(callUUID, action: action)
             }
         }
     }
 
-    nonisolated func provider(
+    func provider(
         _ provider: CXProvider,
         perform action: CXStartCallAction
     ) {
-        Task { @MainActor in
-            configureAudioSession()
-            provider.reportOutgoingCall(
-                with: action.callUUID,
-                startedConnectingAt: Date()
+        guard !action.isComplete else { return }
+        let callUUID = action.callUUID
+        if activeCalls[callUUID] == nil {
+            activeCalls[callUUID] = CallInfo(
+                uuid: callUUID,
+                handle: action.handle.value,
+                isOutgoing: true
             )
-            connectToServer(callUUID: action.callUUID)
-            provider.reportOutgoingCall(
-                with: action.callUUID,
-                connectedAt: Date()
-            )
-            activeCalls[action.callUUID]?.isConnected = true
-            action.fulfill()
+        }
+        do {
+            try configureAudioSession()
+        } catch {
+            activeCalls.removeValue(forKey: callUUID)
+            action.fail()
+            return
+        }
+        action.fulfill()
+        provider.reportOutgoingCall(with: callUUID, startedConnectingAt: nil)
+        let generation = resetGeneration
+        connectTasks[callUUID] = Task {
+            let connected = await connectToServer(callUUID: callUUID)
+            guard resetGeneration == generation else {
+                if connected { disconnectCall(callUUID) }
+                return
+            }
+            connectTasks.removeValue(forKey: callUUID)
+            guard !Task.isCancelled, activeCalls[callUUID] != nil else {
+                if connected { disconnectCall(callUUID) }
+                return
+            }
+            if connected {
+                activeCalls[callUUID]?.isConnected = true
+                provider.reportOutgoingCall(with: callUUID, connectedAt: nil)
+            } else {
+                failCall(callUUID)
+            }
         }
     }
 
-    nonisolated func provider(
+    func provider(
         _ provider: CXProvider,
         perform action: CXEndCallAction
     ) {
-        Task { @MainActor in
-            disconnectCall(action.callUUID)
-            activeCalls.removeValue(forKey: action.callUUID)
-            action.fulfill()
-        }
+        guard !action.isComplete else { return }
+        endLocalCall(action.callUUID)
+        action.fulfill()
     }
 
-    nonisolated func provider(
+    func provider(
         _ provider: CXProvider,
         didActivate audioSession: AVAudioSession
     ) {
-        Task { @MainActor in
-            startAudioEngine()
-        }
+        startAudioEngine()
     }
 
-    nonisolated func provider(
+    func provider(
         _ provider: CXProvider,
         didDeactivate audioSession: AVAudioSession
     ) {
-        Task { @MainActor in
-            stopAudioEngine()
-        }
+        stopAudioEngine()
     }
 }
 ```
 
 ## Multiple Concurrent Calls
 
-When a second call arrives while one is active, CallKit automatically puts
-the first call on hold. Handle the hold action to pause your audio stream:
-
-```swift
-nonisolated func provider(
-    _ provider: CXProvider,
-    perform action: CXSetHeldCallAction
-) {
-    Task { @MainActor in
-        if action.isOnHold {
-            // Pause the RTP stream for this call
-            pauseMediaStream(for: action.callUUID)
-        } else {
-            // Resume the RTP stream
-            resumeMediaStream(for: action.callUUID)
-        }
-        activeCalls[action.callUUID]?.isOnHold = action.isOnHold
-        action.fulfill()
-    }
-}
-```
+Use the hold handler above when CallKit sends a `CXSetHeldCallAction`. Pause or resume only the media for `action.callUUID`. Keep other calls and their signaling alive.
 
 Configure `maximumCallGroups` and `maximumCallsPerCallGroup` in
 `CXProviderConfiguration` to control how many concurrent calls your app
@@ -409,15 +446,14 @@ reporting method:
 
 ```swift
 #if DEBUG
-func simulateIncomingCall() {
-    let uuid = UUID()
-    Task {
-        try? await CallManager.shared.reportIncomingCall(
-            uuid: uuid,
-            handle: "+15551234567",
-            hasVideo: false
-        )
-    }
+@MainActor
+func simulateIncomingCall(using calls: VoIPCallManager) async throws {
+    try await calls.reportIncoming(
+        uuid: UUID(),
+        handle: "+15551234567",
+        callerName: "Test Caller",
+        hasVideo: false
+    )
 }
 #endif
 ```

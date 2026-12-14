@@ -2,7 +2,7 @@
 
 ## Problem/Feature Description
 
-A research app has a shared `SRSensorReaderDelegate` that casts fetched samples
+An iOS 26 research app has a shared `SRSensorReaderDelegate` that casts fetched samples
 based on `reader.sensor`. The draft casts accelerometer data to
 `CMAccelerometerData`, rotation rate to `CMGyroData`, wrist temperature directly
 to `SRWristTemperature`, ECG to `SRElectrocardiogramSample`, and PPG to

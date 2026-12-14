@@ -4,7 +4,7 @@
   "checklist": [
     {
       "name": "Invocation and size constraints",
-      "description": "Explains the size implications for the prompted QR/NFC venue entry and demo-link requirements. Award full credit if the answer says physical QR/NFC invocations have a smaller App Clip size budget than iOS 17+ digital-only flows, demo links can use the current larger limit for testing, and final sizing should be verified with the App Thinning Size Report.",
+      "description": "Distinguishes the smaller physical QR/NFC budget and its increase from iOS 27.3 from the 100 MB allowance for iOS 17+ digital-only launches with reliable internet. Explains that a genuine App Store Connect demo link permits 100 MB with physical launches and cannot include venue parameters. Verifies size with the App Thinning Size Report.",
       "max_score": 16
     },
     {

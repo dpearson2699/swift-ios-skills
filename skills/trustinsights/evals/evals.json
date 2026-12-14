@@ -1,0 +1,46 @@
+{
+  "skill_name": "trustinsights",
+  "evals": [
+    {
+      "id": 0,
+      "name": "payment-coercion-check-entitlement-and-consumption",
+      "prompt": "Review this iOS 27 banking transfer check: we skipped adding any entitlement because TrustInsights is a system framework, call requestEvaluation immediately without checking authorizationStatus, return `allowWithoutExtraAuth = true` whenever requestEvaluation throws or returns unavailable, and only call reportConsumption when the outcome is .high. What needs to be fixed?",
+      "expected_output": "A corrected TrustInsights implementation plan that adds the com.apple.developer.trustinsights.base entitlement, gates authorization properly across all AuthorizationStatus cases, fails safe when unavailable or failing, guarantees reportConsumption on every path before releasing InsightEvaluation, and uses signedPayload for server-side decisions.",
+      "files": [],
+      "assertions": [
+        "Requires enabling the Trust Insights capability / `com.apple.developer.trustinsights.base` entitlement on the app target.",
+        "Checks `authorizationStatus(for:)` before requesting authorization, distinguishing `.notDetermined` and `.deniedRequestable` (prompt after app explanation UI) from `.denied` and `.unavailable` (do not prompt).",
+        "Rejects bypassing security checks on errors or `.unavailable` and fails safe to standard transaction security controls.",
+        "Requires calling `reportConsumption(_:insightsUsed:)` or `reportConsumption(_:insightIDsUsed:)` on every exit path before releasing `InsightEvaluation` (including `.notUsedError` or `.notUsedNotNeeded`), warning about rate limiting or service revocation if omitted.",
+        "Recommends sending `signedPayload` to the backend server for signature validation when the server authorizes the transaction."
+      ]
+    },
+    {
+      "id": 1,
+      "name": "benign-coaching-and-timeout-handling",
+      "prompt": "Our peer-to-peer payment app wants to permanently freeze any user account the moment `IsLikelyBeingCoachedInsight` returns `.medium`, and we plan to block the checkout button synchronously assuming TrustInsights finishes locally in under 50ms offline. Fix this design for iOS 27. Cover cancellation, timeouts, request and individual insight failures, how Swift switches should handle future cases, and how to report a scam that the fraud team confirms days later.",
+      "expected_output": "A design correction explaining that coaching may be benign and should trigger proportionate step-up checks instead of permanent bans, that TrustInsights requires internet connectivity and can take several seconds, and that timeouts or cancellations must still report consumption status. Explain safe handling of future SDK cases and the identifier needed for confirmed fraud feedback.",
+      "files": [],
+      "assertions": [
+        "Explains that coaching signals are not necessarily malicious and recommends proportionate step-up checks or added friction rather than permanent account bans from a single signal.",
+        "States that `requestEvaluation(context:)` involves both on-device and Apple server processing, requires internet connectivity, and can take several seconds.",
+        "Models asynchronous timeout or user cancellation handling and reports `.notUsedError` (if too late/error) or `.notUsedNotNeeded` (if canceled) before releasing `InsightEvaluation`.",
+        "Distinguishes request-level `InsightEvaluator.EvaluationError` from per-insight `InsightError` inside `insight.outcome` and uses `@unknown default` for `@nonexhaustive` enums.",
+        "Mentions recording `eventID` alongside transaction records if the team wants to submit confirmed offline fraud feedback via Apple Business Register."
+      ]
+    },
+    {
+      "id": 2,
+      "name": "fraud-stack-sibling-boundaries",
+      "prompt": "We are hardening a fintech iOS 27 app with three needs: (1) prove API requests come from an untampered Apple device, (2) re-authenticate the user with Face ID before a wire transfer, and (3) detect whether the user is being coached by a scammer during the transfer. Separate what belongs in TrustInsights versus sibling frameworks/skills.",
+      "expected_output": "A boundary-aware architecture that uses TrustInsights strictly for coercive social-engineering evaluation during the transaction while routing device attestation to device-integrity and Face ID re-authentication to authentication.",
+      "files": [],
+      "assertions": [
+        "Keeps coercive social-engineering / active coaching risk evaluation (`InsightEvaluator`, `OperationCategory.payment`, `IsLikelyBeingCoachedInsight`) in `trustinsights` scope.",
+        "Routes device/app authenticity attestation (App Attest / DeviceCheck) to the `device-integrity` skill instead of trying to replace it with TrustInsights.",
+        "Routes local Face ID / biometric re-authentication (`LAContext`) to the `authentication` skill.",
+        "Does not expand into full App Attest or LocalAuthentication implementation code."
+      ]
+    }
+  ]
+}

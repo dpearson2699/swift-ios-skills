@@ -1,11 +1,11 @@
 ---
 name: swiftui-patterns
-description: "Builds and reviews SwiftUI views with modern MV architecture, state, composition, isolated previews, and migration guidance. Covers @Observable ownership, @State/@Bindable/@Environment wiring, view decomposition, ViewModifiers, environment values, .task loading, iOS 26+ handoffs, Writing Tools, clipboard availability, and performance. Use when structuring SwiftUI state, managing @Observable, composing views, previewing meaningful UI states, or correcting SwiftUI patterns."
+description: "Structure SwiftUI views and view state. Use when deciding who owns @Observable, @State, @Bindable or @Environment data, decomposing views and modifiers, loading data with .task, isolating previews, or adopting SwiftUI documents and clipboard actions. For routing use swiftui-navigation. For lists and forms use swiftui-layout-components."
 ---
 
 # SwiftUI Patterns
 
-Modern SwiftUI patterns targeting iOS 26+ with Swift 6.3. Covers architecture, state management, view composition, environment wiring, async loading, design polish, and platform/share integration. Navigation, layout, animation, and Liquid Glass patterns live in dedicated sibling skills. Patterns are backward-compatible to iOS 17 unless noted.
+Start with view identity, state ownership and composition. Preserve the host app’s architecture and deployment target. The examples use Swift 6.4 and cover iOS 26 and 27.
 
 ## Contents
 
@@ -16,7 +16,7 @@ Modern SwiftUI patterns targeting iOS 26+ with Swift 6.3. Covers architecture, s
 - [View Composition](#view-composition)
 - [Environment](#environment)
 - [Async Data Loading](#async-data-loading)
-- [iOS 26+ New APIs](#ios-26-new-apis)
+- [iOS 26+ and iOS 27+ APIs](#ios-26-and-ios-27-apis)
 - [Performance Guidelines](#performance-guidelines)
 - [HIG Alignment](#hig-alignment)
 - [Writing Tools (iOS 18+)](#writing-tools-ios-18)
@@ -38,54 +38,13 @@ Load [Behavior-Preserving View Refactoring](references/view-refactoring.md) for 
 
 ## Architecture: Model-View (MV) Pattern
 
-Default to MV -- views are lightweight state expressions; models and services own business logic. Do not introduce view models unless the existing code already uses them.
+Keep transient UI state in the view. Inject shared models and services through
+the environment or initializer. Put reusable validation, persistence and loading
+policy in testable models or services. Preserve an existing view model when it
+owns meaningful behavior. Split a large body along independent UI boundaries.
 
-**Core principles:**
-- Favor `@State`, `@Environment`, `@Query`, `.task`, and `.onChange` for orchestration
-- Inject services and shared models via `@Environment`; keep views small and composable
-- Split large views into smaller subviews rather than introducing a view model
-- Test models, services, and business logic; keep views simple and declarative
-
-```swift
-struct FeedView: View {
-    @Environment(FeedClient.self) private var client
-
-    enum ViewState {
-        case loading, error(String), loaded([Post])
-    }
-
-    @State private var viewState: ViewState = .loading
-
-    var body: some View {
-        List {
-            switch viewState {
-            case .loading:
-                ProgressView()
-            case .error(let message):
-                ContentUnavailableView("Error", systemImage: "exclamationmark.triangle",
-                                       description: Text(message))
-            case .loaded(let posts):
-                ForEach(posts) { post in
-                    PostRow(post: post)
-                }
-            }
-        }
-        .task { await loadFeed() }
-        .refreshable { await loadFeed() }
-    }
-
-    private func loadFeed() async {
-        do {
-            let posts = try await client.getFeed()
-            viewState = .loaded(posts)
-        } catch {
-            viewState = .error(error.localizedDescription)
-        }
-    }
-}
-```
-
-For MV pattern rationale, app wiring, and lightweight client examples, see [references/architecture-patterns.md](references/architecture-patterns.md).
+Use the [feed and dependency examples](references/architecture-patterns.md#mv-pattern-in-practice)
+when deciding how to connect a view to a service or where to store loading state.
 
 ## State Management
 
@@ -149,11 +108,28 @@ struct DeepView: View {
 }
 ```
 
-**Granular tracking:** SwiftUI only re-renders views that read properties that changed. If a view reads `items` but not `isLoading`, changing `isLoading` does not trigger a re-render. This is a major performance advantage over `ObservableObject`.
+Track the properties a view reads in `body`. A change to an unread property
+won’t invalidate that view through Observation. Other dependencies can still
+trigger an update.
+
+### `@State` Macro (Xcode 27+)
+
+Xcode 27 implements [`@State`](https://sosumi.ai/documentation/swiftui/state())
+as a macro. An inline default like `ItemStore()` initializes once for that
+view identity, including when deploying to iOS 17+. Replacing the identity
+creates new state. Older compilers can evaluate the expression each time the
+view value is constructed. See [the initialization trace](https://fatbobman.com/en/posts/lazy-initialization-state-in-swiftui/)
+when diagnosing repeated work.
+
+- If `init` supplies the initial value, declare `@State private var store: ItemStore`
+  without an inline default. Combining both can discard the assignment or fail to compile.
+- An initializer in an extension can lose access to the synthesized private
+  memberwise initializer. Assign stored members explicitly.
+- Add type annotations if inference fails and avoid stacking wrappers on the macro.
 
 ### Legacy ObservableObject
 
-Only use if supporting iOS 16 or earlier. `@StateObject` → `@State`, `@ObservedObject` → `let`, `@EnvironmentObject` → `@Environment(Type.self)`.
+For an existing `ObservableObject` keep its wrappers until migrating the model to `@Observable`. Then use `@State` for ownership, `let` for observed inputs and typed `@Environment` for shared objects.
 
 ## View Ordering Convention
 
@@ -193,7 +169,7 @@ Reuse is a useful outcome, not a prerequisite for decomposition.
 
 Extensions and `// MARK: -` organize a large file; they do not create view boundaries or replace extraction.
 
-### ViewBuilder Functions
+### ViewBuilder and ContentBuilder Functions
 
 For conditional logic that does not warrant a separate struct:
 
@@ -206,6 +182,15 @@ private func statusBadge(for status: Status) -> some View {
     }
 }
 ```
+
+In Xcode 27, [`ContentBuilder`](https://sosumi.ai/documentation/swiftui/contentbuilder)
+aliases `ViewBuilder`. [`TupleContent`](https://sosumi.ai/documentation/swiftui/tuplecontent)
+and its `View` conformance date to iOS 26. The general `buildBlock` overload
+that returns it and its `ToolbarContent` and `Commands` conformances require
+iOS 27. If relaxed constraints make an overload
+ambiguous, try `.overlay { Color.blue.opacity(0.2) }` or `Group { EmptyView() }`.
+See [builder diagnostics](https://fatbobman.com/en/posts/contentbuilder-explained/)
+for examples involving MapKit.
 
 ### Custom View Modifiers
 
@@ -250,7 +235,7 @@ extension EnvironmentValues {
 @Environment(\.refreshFeed) private var refreshFeed
 ```
 
-For iOS 17-compatible code or older compatibility shims, use manual `EnvironmentKey` types instead.
+For iOS 17-compatible code or older compatibility shims, use manual `EnvironmentKey` types instead. In Xcode 27+, `@Entry` warns if a default value stores a class instance or closure, so prefer value-type defaults or optional entries injected at the scene/root level.
 
 ### Common Built-in Environment Values
 
@@ -266,11 +251,12 @@ For iOS 17-compatible code or older compatibility shims, use manual `Environment
 
 ## Async Data Loading
 
-Always use `.task` -- it cancels automatically on view disappear:
+Use `.task` for work tied to a view’s lifetime. SwiftUI requests cancellation
+on disappearance. Check cancellation before publishing a late response.
 
 ```swift
 struct ItemListView: View {
-    @State var store = ItemStore()
+    @State private var store = ItemStore()
 
     var body: some View {
         List(store.items) { item in
@@ -291,15 +277,26 @@ Use `.task(id:)` to re-run when a dependency changes:
 }
 ```
 
-Never create manual `Task` in `onAppear` unless you need to store a reference for cancellation. Exception: `Task {}` is acceptable in synchronous action closures (e.g., Button actions) for immediate state updates before async work.
+Use `Task` to bridge a synchronous action such as a button tap. Decide who cancels that task if the user leaves.
 
 Use `swift-concurrency` for cancellation handlers, debounce and clocks, `AsyncSequence`, or actor isolation.
 
-## iOS 26+ New APIs
+## iOS 26+ and iOS 27+ APIs
 
-Route `.scrollEdgeEffectStyle`, `.backgroundExtensionEffect`, and glass controls to `swiftui-liquid-glass`; route `@Animatable` to `swiftui-animation`. `TextEditor(text: Binding<AttributedString>)` is the iOS 26 rich-text editing path. Keep availability checks beside code that adopts these APIs.
+For iOS 26+ rich text use `TextEditor(text: Binding<AttributedString>)`.
+Route glass and scroll-edge effects to `swiftui-liquid-glass` and animation
+to `swiftui-animation`.
 
-Clipboard command modifiers are not iOS 26 defaults: `.copyable`, `.cuttable`, and command-based `.pasteDestination(for:action:validator:)` are macOS 13+ and iOS/iPadOS/Mac Catalyst 27 beta in current Apple docs. For iOS 26 targets, use `UIPasteboard` for custom clipboard commands, or use drag/drop and `ShareLink` for `Transferable` flows. See [references/platform-and-sharing.md](references/platform-and-sharing.md).
+- Use `.copyable`, `.cuttable` and `.pasteDestination(for:action:validator:)`
+  on iOS, iPadOS and Mac Catalyst 27+ or macOS 13+. Use `UIPasteboard` for
+  custom commands on iOS 26. See [drag, drop and sharing](references/platform-and-sharing.md).
+- On iOS 27+, `AsyncImage` honors HTTP cache policy. Pass a `URLRequest`
+  or use `.asyncImageURLSession(_:)` to control downloads.
+- On iOS 27+, adopt URL-backed `Document` for new read/write apps. Choose
+  `ReadableDocument` or `WritableDocument` for one-way access. Preserve
+  `FileDocument` or `ReferenceFileDocument` for iOS 26 compatibility.
+- For the iOS 27+ status bar, target `.statusBar` with `.toolbarColorScheme`
+  or `.toolbarVisibility`.
 
 ## Performance Guidelines
 
@@ -316,7 +313,7 @@ Follow Apple Human Interface Guidelines for layout, typography, color, and acces
 - Use system font styles (`.title`, `.headline`, `.body`, `.caption`) for Dynamic Type support
 - Use `ContentUnavailableView` for empty and error states
 - Omit `spacing:` on stacks unless a specific value is required — `nil` (the default) uses platform-appropriate adaptive spacing
-- Support adaptive layouts via `horizontalSizeClass`
+- Support adaptive layouts using available space (`containerRelativeFrame`, `.adaptive` grids, `ViewThatFits`, or measured geometry) alongside `horizontalSizeClass`, because on iOS 27+ resizable iPhone and iPad windows `horizontalSizeClass` expresses coarse host trait semantics instead of raw window width ([From Size Class to Available Space](https://fatbobman.com/en/posts/from-size-class-to-available-space/)).
 - Provide VoiceOver labels (`.accessibilityLabel`) and support Dynamic Type accessibility sizes by switching layout orientation
 
 See [references/design-polish.md](references/design-polish.md) for HIG, theming, haptics, focus, transitions, and loading patterns.
@@ -345,48 +342,26 @@ TextField("Search…", text: $query)
 
 ## Common Mistakes
 
-1. Using `@ObservedObject` to create objects -- use `@StateObject` (legacy) or `@State` (modern)
-2. Heavy computation in view `body` -- move to model or computed property
-3. Not using `.task` for async work -- manual `Task` in `onAppear` leaks if not cancelled
-4. Array indices as `ForEach` IDs -- causes incorrect diffing and UI bugs
-5. Forgetting `@Bindable` -- `$property` syntax on `@Observable` requires `@Bindable`
-6. Over-using `@State` -- only for view-local state; shared state belongs in `@Observable`
-7. Keeping complex or independently previewable sections computed -- extract `View` types; extensions and `// MARK:` only organize
-8. Using `NavigationView` -- deprecated; use `NavigationStack`
-9. Reaching for `foregroundColor(_:)` when `foregroundStyle(_:)` better matches semantic styling
-10. Inline closures in body -- extract complex closures to methods
-11. `.sheet(isPresented:)` when state represents a model -- use `.sheet(item:)` instead
-12. **Using `AnyView` for routine branching** -- type erasure hides structure and can hurt performance or identity-sensitive transitions. Use `@ViewBuilder`, `Group`, or generics unless an API genuinely needs heterogeneous view storage. See [references/deprecated-migration.md](references/deprecated-migration.md)
-13. **Putting `@AppStorage` inside an `@Observable` class.** `@AppStorage` is a view `DynamicProperty`; keep it in a `View`, or expose a normal observed property backed by `UserDefaults` in the model.
-
-14. Hard-coding `spacing:` on every stack -- omit it to get adaptive platform spacing; only specify when the value is intentional
-15. Treating `.copyable`, `.cuttable`, or command-based `.pasteDestination(for:action:validator:)` as iOS 16/iOS 26 APIs -- they are macOS 13+ and iOS/iPadOS/Mac Catalyst 27 beta in current Apple docs. Use `UIPasteboard`, drag/drop, or `ShareLink` for iOS 26 targets.
-16. Treating modern defaults as formal deprecations -- `#Preview` is the modern preview default, but `PreviewProvider` is legacy rather than compiler-deprecated. `EditButton`, `.onDelete`, and `.onMove` remain valid for edit-mode list workflows; use `.swipeActions` for contextual row actions.
-17. Making a required dependency optional to stop a preview crash -- install deterministic preview dependencies instead, without live networking, authentication, production databases, or global singletons
+| Symptom | Correction |
+|---|---|
+| A row edits the wrong item after a move | Use a stable model ID. Array offsets move with the collection. |
+| A binding to an injected observable is missing | Introduce `@Bindable` where the binding is needed. |
+| A preference fails to refresh the UI | Keep `@AppStorage` in the view or expose an observed model property backed by injected storage. |
+| A long body still performs expensive work after extraction | A computed property can run on every update. Move reusable work into a model or service. |
+| A preview crashes on a required dependency | Supply a deterministic fixture and preserve the production requirement. |
+| A sheet’s Boolean and selection disagree | Use `.sheet(item:)` when the selection is the presentation state. |
+| Transitions lose identity | Keep structural branches visible with `@ViewBuilder`, `Group` or generics. Reserve `AnyView` for actual type erasure. |
+| A migration removes working list editing | Keep `EditButton`, `.onDelete` and `.onMove` for edit mode. Use `.swipeActions` for contextual actions. |
 
 ## Review Checklist
 
-- [ ] `@Observable` used for shared state models (not `ObservableObject` on iOS 17+)
-- [ ] `@State` owns objects; `let`/`@Bindable` receives them
-- [ ] Migration and availability claims checked for current platform support, especially clipboard and sharing APIs
-- [ ] `NavigationStack` used (not `NavigationView`)
-- [ ] `.task` modifier for async data loading
-- [ ] `LazyVStack`/`LazyHStack` for large collections
-- [ ] Stable `Identifiable` IDs (not array indices)
-- [ ] Extraction uses branching/layout, lifecycle, dependency, preview, or parent-flow signals; small stateless fragments stay computed
-- [ ] Extensions and `// MARK:` only organize files
-- [ ] Structure-only refactors preserve behavior; use thin action/lifecycle methods, keep reusable logic in services/models, then build and render useful previews
-- [ ] Previews cover meaningful loaded/loading/empty/error states with deterministic fixtures and every required environment dependency
-- [ ] No heavy computation in view `body`
-- [ ] Environment used for deeply shared state
-- [ ] `foregroundStyle(_:)` used when semantic styling is preferable to a fixed color
-- [ ] Custom `ViewModifier` for repeated styling
-- [ ] `.sheet(item:)` preferred over `.sheet(isPresented:)`
-- [ ] Sheets own their actions and call `dismiss()` internally
-- [ ] MV pattern followed -- no unnecessary view models
-- [ ] UI-bound `@Observable` stores and view models are `@MainActor`-isolated
-- [ ] Model types passed across concurrency boundaries are `Sendable`
-- [ ] Stack `spacing:` omitted unless a specific value is required (prefer adaptive default)
+- [ ] The owning view uses private `@State`. Children receive values, models or bindings.
+- [ ] UI-bound stores are main-actor isolated. Actor crossings carry Sendable values.
+- [ ] Changing an input restarts dependent `.task(id:)` work and cancelled results cannot overwrite newer state.
+- [ ] Extracted views have independent layout, state or preview needs. Thin actions preserve existing side effects.
+- [ ] Use `NavigationStack` for modern navigation and `foregroundStyle` for semantic styling. Check availability before migrating clipboard or document actions.
+- [ ] Prefer `#Preview` for new code. `PreviewProvider` is deprecated in iOS 27.
+- [ ] Build the affected target and render meaningful loaded, loading, empty and failure states with injected fixtures.
 
 ## References
 

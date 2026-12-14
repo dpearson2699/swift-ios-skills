@@ -36,7 +36,7 @@
         "Routes camera, Bluetooth/BLE, barometer, and accelerometer/gyroscope-dependent behavior to real hardware testing.",
         "Treats Face ID/Touch ID fallback, memory warnings, and manual iCloud sync trigger as Simulator-supported scenarios.",
         "States that Simulator is not an accurate performance proxy for processing, graphics, memory, networking, or Metal GPU behavior.",
-        "States that real APNs delivery must be verified on a device and `simctl push` is only local payload/display handling.",
+        "Separates local `simctl push` testing from sandbox APNs on supported simulators and verifies release delivery on a device.",
         "Keeps the answer focused on iOS Simulator boundaries instead of turning it into an Instruments, Core Motion, Core Bluetooth, or push server implementation guide."
       ]
     }

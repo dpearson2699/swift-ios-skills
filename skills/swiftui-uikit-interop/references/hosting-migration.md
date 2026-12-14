@@ -12,6 +12,7 @@ Patterns for incrementally migrating a UIKit app to SwiftUI. Each pattern is sel
 - [4. Data Sharing Between UIKit and SwiftUI](#4-data-sharing-between-uikit-and-swiftui)
 - [5. UIHostingConfiguration (iOS 16+)](#5-uihostingconfiguration-ios-16)
 - [6. Environment Bridging](#6-environment-bridging)
+- [7. iOS 27 UIKit Interop and Lifecycle Notes](#7-ios-27-uikit-interop-and-lifecycle-notes)
 
 ## 1. Screen-by-Screen Migration
 
@@ -205,9 +206,10 @@ struct LegacyEditorWrapper: UIViewControllerRepresentable {
 
 ### Passing NavigationController Reference
 
-For deep integration where SwiftUI needs to push onto the UIKit navigation stack:
+Keep UIKit pushes on `MainActor`. Inject `NavigationBridge(navigationController: navigationController)` through `.environment(\.navigationBridge, bridge)` on the hosted root view. The default bridge has no navigation controller.
 
 ```swift
+@MainActor
 struct NavigationBridge {
     weak var navigationController: UINavigationController?
 
@@ -222,16 +224,8 @@ struct NavigationBridge {
     }
 }
 
-// Inject via environment
-private struct NavigationBridgeKey: EnvironmentKey {
-    static let defaultValue = NavigationBridge()
-}
-
 extension EnvironmentValues {
-    var navigationBridge: NavigationBridge {
-        get { self[NavigationBridgeKey.self] }
-        set { self[NavigationBridgeKey.self] = newValue }
-    }
+    @Entry var navigationBridge = NavigationBridge()
 }
 ```
 
@@ -311,7 +305,7 @@ final class DashboardViewController: UIViewController {
 }
 ```
 
-Use `updateProperties()` for labels, colors, visibility, and other non-layout properties. Use `layoutSubviews()` for geometry work, and use `configurationUpdateHandler` for table or collection view cells.
+Use `updateProperties()` for labels, colors, visibility, and other non-layout properties. Use `layoutSubviews()` for geometry work, and use `configurationUpdateHandler` for table or collection view cells. On iOS 27.0+, `UICollectionViewCompositionalLayoutSectionProvider` closures also participate in automatic `@Observable` tracking and invalidate the compositional layout when observed properties change.
 
 For iOS 17 back-deployment with `@Observable`, do not describe this as UIKit automatic observation tracking. `@Observable` is available, but UIKit's automatic tracking hooks are not. Manual `withObservationTracking` registrations are one-shot; if you use them, re-register from an explicit invalidation point and avoid polling loops. For iOS 15-16 or existing `ObservableObject` models, subscribe to `objectWillChange`:
 
@@ -322,13 +316,26 @@ final class SettingsViewController: UIViewController {
     let settings: SettingsModel  // ObservableObject
     private var cancellable: AnyCancellable?
 
+    init(settings: SettingsModel) {
+        self.settings = settings
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
     override func viewDidLoad() {
         super.viewDidLoad()
+        updateUI()
         cancellable = settings.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.updateUI()
             }
+    }
+
+    private func updateUI() {
+        navigationItem.title = settings.statusText
     }
 }
 ```
@@ -527,3 +534,30 @@ state.currentRole = .admin
 - **`@Environment(\.dismiss)` in hosted views.** This works for SwiftUI presentations and navigation contexts. For a `UIHostingController` pushed by UIKit, pass an explicit callback that calls `popViewController(animated:)`; the pushed controller is not inside a SwiftUI `NavigationStack`.
 - **Missing environment.** If a SwiftUI view expects an `@Environment` object and it is not provided, the app crashes at runtime. Always set required environment values before creating the hosting controller.
 - **Overriding traits.** Use `hostingVC.overrideUserInterfaceStyle` to force light/dark mode for a hosted SwiftUI view. This propagates to `\.colorScheme` automatically.
+
+---
+
+## 7. iOS 27 UIKit Interop and Lifecycle Notes
+
+### Mandatory Scene-Based Lifecycle (iOS 27.0+)
+
+Apps built with the iOS 27.0 SDK must adopt the `UIScene` lifecycle (`UIApplicationSceneManifest` and `UISceneDelegate`) or they fail to launch. Apps built with the 27.0 SDK also require an explicit launch screen key in `Info.plist` (`UILaunchStoryboardName`, `UILaunchStoryboards`, `UILaunchScreen`, or `UILaunchScreens`).
+
+### Layout Margins and Trait Propagation
+
+- On iOS 27.1+, plain `UIView` instances default to zero `layoutMargins`, while view controllers continue to supply `systemMinimumLayoutMargins` on their root view. Set `preservesSuperviewLayoutMargins = true` on child views that should inherit them.
+- On iOS 27.0+, audit custom `UIPresentationController` subclasses that override traits, because presented view controllers inherit `traitCollection` by walking up their view's superview chain through intermediate presentation views instead of jumping directly to `UIPresentationController`.
+
+### Adaptive Arrangement and Bar APIs (iOS 27.0+ / 27.1+)
+
+- Use `UIArrangementViewController` (iOS 27.1+) to manage primary and secondary child view controllers with `.split` (`UISplitArrangement`) or `.overlay` (`UIOverlayArrangement`) across orientations and folded displays. Avoid nesting it inside scroll, split, or collection containers or placing split/tab controllers inside it.
+- On iOS 27.1+, query `view.reservedRegions(kind:options:)` (`.occlusion`, `.division`) and add `UIHingeInteraction` only when custom UIKit positioning must adapt around hardware regions.
+- On iOS 27.0+, use `UINavigationItem.navigationBarMinimization` (replaces `barMinimizeBehavior` and `barMinimizationSafeAreaAdjustment`). On iPadOS/macOS 27.0+, configure `preferredImageVisibility` where icons should remain visible because menu bars and context menus hide `UIMenuElement` images by default.
+- On iOS 27.0+, perform drag-related modal UI or animations in `dragInteraction(_:sessionDidMove:)` instead of `dragInteraction(_:sessionWillBegin:)`, because Siri can initiate `UIDragInteraction` sessions to load resources without a user drag gesture. Use `UIDragInteraction.allowsPointerDragBeforeLiftDelay` for pointer drag timing.
+
+### Liquid Glass Hybrid Diagnostics
+
+Check hybrid bars on both iOS 26 and 27.
+- When `UIBarButtonItem(customView:)` backed by pure UIKit views experiences altered sizes or missing `CALayer`-drawn colors under Liquid Glass, wrap the custom bar content in a `UIHostingController` with `sizingOptions = [.intrinsicContentSize]` or use `navigationItem.trailingItemGroups` / `navigationItem.titleView` as a diagnostic escape hatch.
+- iOS 27.0 fixed a regression where setting `UIBarButtonItem.hidesSharedBackground` could hide the bottom toolbar background.
+- Read [Liquid Glass: A Field Guide to UIKit Compatibility Pitfalls](https://fatbobman.com/en/posts/liquid-glass-a-field-guide-to-uikit-compatibility-pitfalls/) and [Grow on iOS 26](https://fatbobman.com/en/posts/grow-on-ios26/) for hybrid UIKit compatibility diagnostics.

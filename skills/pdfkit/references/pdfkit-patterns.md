@@ -401,6 +401,7 @@ func splitDocument(_ document: PDFDocument, pagesPerChunk: Int) -> [PDFDocument]
 ### Using UIPrintInteractionController
 
 ```swift
+@MainActor
 func printPDF(document: PDFDocument, from viewController: UIViewController) {
     guard let data = document.dataRepresentation() else { return }
 
@@ -418,6 +419,7 @@ func printPDF(document: PDFDocument, from viewController: UIViewController) {
 ### Print a Specific Page Range
 
 ```swift
+@MainActor
 func printPageRange(
     document: PDFDocument,
     range: ClosedRange<Int>,
@@ -495,6 +497,7 @@ func buildOutline(for document: PDFDocument) {
 ### Navigating to an Outline Entry
 
 ```swift
+@MainActor
 func goToOutlineEntry(_ outline: PDFOutline, in pdfView: PDFView) {
     if let destination = outline.destination {
         pdfView.go(to: destination)
@@ -615,7 +618,8 @@ calls the lifecycle hooks as pages enter and leave the visible range. Keep
 overlay state outside the view so scrolling does not discard edits.
 
 ```swift
-class PageOverlayProvider: NSObject, PDFPageOverlayViewProvider {
+@MainActor
+final class PageOverlayProvider: NSObject, @MainActor PDFPageOverlayViewProvider {
     private var pageNotes: [PDFPage: String] = [:]
 
     func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> UIView? {
@@ -736,17 +740,24 @@ func checkPermissions(_ document: PDFDocument) {
 ### Writing with Access Permissions
 
 ```swift
-func saveWithRestrictions(_ document: PDFDocument, to url: URL) {
-    let permissions: PDFAccessPermissions = [
-        .allowsLowQualityPrinting,
-        .allowsContentCopying,
-        .allowsCommenting
+func saveWithRestrictions(
+    _ document: PDFDocument,
+    to url: URL,
+    ownerPassword: String,
+    userPassword: String? = nil
+) -> Bool {
+    let permissions =
+        PDFAccessPermissions.allowsLowQualityPrinting.rawValue
+        | PDFAccessPermissions.allowsContentCopying.rawValue
+        | PDFAccessPermissions.allowsCommenting.rawValue
+    var options: [PDFDocumentWriteOption: Any] = [
+        .ownerPasswordOption: ownerPassword,
+        .accessPermissionsOption: permissions
     ]
-    document.write(to: url, withOptions: [
-        .ownerPasswordOption: "ownerSecret",
-        .userPasswordOption: "userPass",
-        .accessPermissionsOption: permissions.rawValue
-    ])
+    if let userPassword {
+        options[.userPasswordOption] = userPassword
+    }
+    return document.write(to: url, withOptions: options)
 }
 ```
 
@@ -775,6 +786,7 @@ struct ManagedPDFView: UIViewRepresentable {
     }
 
     func updateUIView(_ pdfView: PDFView, context: Context) {
+        context.coordinator.parent = self
         if pdfView.document !== document {
             pdfView.document = document
         }
@@ -787,13 +799,15 @@ struct ManagedPDFView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: PDFView, coordinator: Coordinator) {
+        uiView.delegate = nil
         NotificationCenter.default.removeObserver(coordinator)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    class Coordinator: NSObject, PDFViewDelegate {
-        let parent: ManagedPDFView
+    @MainActor
+    final class Coordinator: NSObject, @MainActor PDFViewDelegate {
+        var parent: ManagedPDFView
 
         init(_ parent: ManagedPDFView) {
             self.parent = parent

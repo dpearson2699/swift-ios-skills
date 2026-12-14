@@ -16,6 +16,6 @@ Create a file named `relevancekit-meeting-widget.md` containing:
 
 - The relevant-widget API shape for watchOS 26.
 - A `RelevanceEntry` and `RelevanceEntriesProvider` sketch.
-- Priority-ordered `WidgetRelevanceAttribute` creation with date clues.
+- Priority-ordered `WidgetRelevanceAttribute` creation with date clues and a note on who decides when the widget appears.
 - Preview and placeholder handling.
 - Guidance for avoiding duplicate cards with the existing timeline widget.

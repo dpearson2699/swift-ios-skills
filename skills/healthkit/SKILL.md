@@ -1,11 +1,11 @@
 ---
 name: healthkit
-description: "Read, write, and query Apple Health data using HealthKit. Covers HKHealthStore authorization, sample queries, statistics queries, statistics collection queries for charts, saving HKQuantitySample data, background delivery, workout sessions with HKWorkoutSession and HKLiveWorkoutBuilder, HKUnit, and HKQuantityTypeIdentifier values. Use when integrating with Apple Health, displaying health metrics, recording workouts, or enabling background health data delivery."
+description: "Read, write, and query Apple Health data with HealthKit. Use when requesting HKHealthStore authorization including iOS 27+ limited history access, running sample or statistics collection queries, saving HKQuantitySample records, recording workouts and workout zones with HKWorkoutSession and HKLiveWorkoutBuilder, or configuring background health delivery."
 ---
 
 # HealthKit
 
-Read and write health and fitness data from the Apple Health store. Covers authorization, queries, writing samples, background delivery, and workout sessions. Targets Swift 6.3 / iOS 26+.
+Read and write health and fitness data from the Apple Health store. Covers authorization, queries, writing samples, background delivery, and workout sessions. Targets Swift 6.4 / iOS 26+.
 
 ## Contents
 
@@ -106,12 +106,25 @@ case .sharingDenied:
 }
 ```
 
+### Limited history on iOS 27+
+
+After requesting access, check each type’s earliest readable date. A date indicates limited history. An omitted type can mean full access, denial, or limited access without a known date. On iOS 26 and watchOS 26, this helper returns `nil`.
+
+```swift
+func historyBoundary(for type: HKSampleType, in store: HKHealthStore) async throws -> Date? {
+    guard #available(iOS 27.0, watchOS 27.0, *) else { return nil }
+    return try await store.earliestAuthorizedSampleDate(for: [type])[type]
+}
+```
+
+HealthKit checks the sample’s **end date**. A sample that starts before the cutoff can still appear if it ends after it. Treat earlier history as unknown. Even a nonempty result may contain only the app’s own samples.
+
 ## Reading Data: Sample Queries
 
 Use `HKSampleQueryDescriptor` (async/await) for one-shot reads. Prefer descriptors over the older callback-based `HKSampleQuery`.
 
 ```swift
-func fetchRecentHeartRates() async throws -> [HKQuantitySample] {
+func fetchRecentHeartRates(in healthStore: HKHealthStore) async throws -> [HKQuantitySample] {
     let heartRateType = HKQuantityType(.heartRate)
 
     let descriptor = HKSampleQueryDescriptor(
@@ -120,44 +133,34 @@ func fetchRecentHeartRates() async throws -> [HKQuantitySample] {
         limit: 20
     )
 
-    let results = try await descriptor.result(for: healthStore)
-    return results
+    return try await descriptor.result(for: healthStore)
 }
 
-// Extracting values from samples:
-for sample in results {
-    let bpm = sample.quantity.doubleValue(
-        for: HKUnit.count().unitDivided(by: .minute())
-    )
-    print("\(bpm) bpm at \(sample.endDate)")
+func beatsPerMinute(_ sample: HKQuantitySample) -> Double {
+    let unit = HKUnit.count().unitDivided(by: .minute())
+    return sample.quantity.doubleValue(for: unit)
 }
 ```
 
 ## Reading Data: Statistics Queries
 
-Use `HKStatisticsQueryDescriptor` for aggregated single-value stats (sum, average, min, max).
+Use `HKStatisticsQueryDescriptor` for one sum, average, minimum, or maximum. Pass the device’s current calendar with its time zone. On days when the clock jumps at midnight, adding a day to the first valid time can overshoot the next midnight.
 
 ```swift
-func fetchTodayStepCount() async throws -> Double? {
-    let calendar = Calendar.current
-    let startOfDay = calendar.startOfDay(for: Date())
-    let endOfDay = calendar.date(byAdding: .day, value: 1, to: startOfDay)!
+func fetchTodayStepCount(
+    for date: Date,
+    calendar: Calendar,
+    in healthStore: HKHealthStore
+) async throws -> Double? {
+    guard let day = calendar.dateInterval(of: .day, for: date) else { return nil }
 
-    let predicate = HKQuery.predicateForSamples(
-        withStart: startOfDay, end: endOfDay
-    )
     let stepType = HKQuantityType(.stepCount)
-    let samplePredicate = HKSamplePredicate.quantitySample(
-        type: stepType, predicate: predicate
-    )
-
+    let predicate = HKQuery.predicateForSamples(withStart: day.start, end: day.end)
     let query = HKStatisticsQueryDescriptor(
-        predicate: samplePredicate,
+        predicate: .quantitySample(type: stepType, predicate: predicate),
         options: .cumulativeSum
     )
-
-    let result = try await query.result(for: healthStore)
-    return result?.sumQuantity()?.doubleValue(for: .count())
+    return try await query.result(for: healthStore)?.sumQuantity()?.doubleValue(for: .count())
 }
 ```
 
@@ -167,56 +170,72 @@ func fetchTodayStepCount() async throws -> Double? {
 
 ## Reading Data: Statistics Collection Queries
 
-Use `HKStatisticsCollectionQueryDescriptor` for time-series data grouped into intervals -- ideal for charts.
+For chart data, `result(for:)` returns an `HKStatisticsCollection` directly. Use the device’s current calendar to set the dates. The descriptor has no calendar parameter. `enumerateStatistics(from:to:)` includes the interval containing `to`, so stop just inside the last day. The anchor uses an actual midnight even when the first day starts later.
 
 ```swift
-func fetchDailySteps(forLast days: Int) async throws -> [(date: Date, steps: Double)] {
-    let calendar = Calendar.current
-    let endDate = calendar.startOfDay(
-        for: calendar.date(byAdding: .day, value: 1, to: Date())!
-    )
-    let startDate = calendar.date(byAdding: .day, value: -days, to: endDate)!
+struct DailyStepBucket: Identifiable, Sendable {
+    var id: Date { date }
+    let date: Date
+    let steps: Double?
+    let isPartialBeforeCutoff: Bool
+}
 
-    let predicate = HKQuery.predicateForSamples(
-        withStart: startDate, end: endDate
-    )
+func fetchDailySteps(
+    forLast days: Int,
+    endingOn referenceDate: Date,
+    calendar: Calendar,
+    in healthStore: HKHealthStore
+) async throws -> [DailyStepBucket] {
+    guard
+        days > 0,
+        let today = calendar.dateInterval(of: .day, for: referenceDate),
+        let shiftedStart = calendar.date(byAdding: .day, value: -(days - 1), to: today.start),
+        let firstDay = calendar.dateInterval(of: .day, for: shiftedStart),
+        let anchorDate = calendar.nextDate(
+            after: firstDay.start.addingTimeInterval(-1),
+            matching: DateComponents(hour: 0, minute: 0, second: 0),
+            matchingPolicy: .strict
+        )
+    else { return [] }
+
     let stepType = HKQuantityType(.stepCount)
-    let samplePredicate = HKSamplePredicate.quantitySample(
-        type: stepType, predicate: predicate
-    )
-
+    let cutoff = try await historyBoundary(for: stepType, in: healthStore)
+    let predicate = HKQuery.predicateForSamples(withStart: firstDay.start, end: today.end)
     let query = HKStatisticsCollectionQueryDescriptor(
-        predicate: samplePredicate,
+        predicate: .quantitySample(type: stepType, predicate: predicate),
         options: .cumulativeSum,
-        anchorDate: endDate,
+        anchorDate: anchorDate,
         intervalComponents: DateComponents(day: 1)
     )
 
     let collection = try await query.result(for: healthStore)
-    var dailySteps: [(date: Date, steps: Double)] = []
+    var dailySteps: [DailyStepBucket] = []
 
-    collection.statisticsCollection.enumerateStatistics(
-        from: startDate, to: endDate
-    ) { statistics, _ in
-        let steps = statistics.sumQuantity()?
-            .doubleValue(for: .count()) ?? 0
-        dailySteps.append((date: statistics.startDate, steps: steps))
+    collection.enumerateStatistics(from: firstDay.start, to: today.end.addingTimeInterval(-1)) { stats, _ in
+        let steps = stats.sumQuantity()?.doubleValue(for: .count())
+        let isPartial = cutoff.map { stats.startDate < $0 } ?? false
+        dailySteps.append(DailyStepBucket(date: stats.startDate, steps: steps, isPartialBeforeCutoff: isPartial))
     }
 
     return dailySteps
 }
 ```
 
+Show `nil` as a gap and keep a measured zero. Exclude days that start before the known cutoff from trends, even if they contain readings. A false `isPartialBeforeCutoff` flag says nothing about read permission or total coverage.
+
 ### Long-Running Collection Query
 
-Use `results(for:)` (plural) to get an `AsyncSequence` that emits updates as new data arrives:
+Use `results(for:)` to stream an initial statistics collection followed by incremental updates. Run this function inside a SwiftUI `.task` modifier or a stored `Task` that you cancel when observation ends so HealthKit stops the query.
 
 ```swift
-let updateStream = query.results(for: healthStore)
-
-Task {
-    for try await result in updateStream {
-        // result.statisticsCollection contains updated data
+nonisolated(nonsending) func observeStatisticsUpdates(
+    using descriptor: HKStatisticsCollectionQueryDescriptor,
+    in healthStore: HKHealthStore,
+    onUpdate: (HKStatisticsCollection, [HKStatistics]?) async -> Void
+) async throws {
+    for try await update in descriptor.results(for: healthStore) {
+        try Task.checkCancellation()
+        await onUpdate(update.statisticsCollection, update.updatedStatistics)
     }
 }
 ```
@@ -299,41 +318,19 @@ rate sensor. Apple Watch sessions can collect high-frequency heart-rate data.
 For locked iPhone workouts, plan for the system's workout-data access flow
 before showing health metrics on the Lock Screen.
 
-```swift
-func startWorkout() async throws {
-    let configuration = HKWorkoutConfiguration()
-    configuration.activityType = .running
-    configuration.locationType = .outdoor
+1. Keep the session, its associated builder and both delegates alive. Reject overlapping starts and ignore callbacks from earlier sessions.
+2. Call `startActivity(with:)`, then await `beginCollection(at:)`. On failure, discard the builder’s workout, end the session and report the error.
+3. Defer a stop requested during startup. Once collection starts and the session is running, call `stopActivity(with:)`.
+4. Wait for `.stopped`. Use the delegate’s date for `endCollection(at:)`, then await `finishWorkout()`. A `nil` result without an error means the workout was saved while the device was locked.
+5. Call `session.end()` and release state even if saving fails. A stopped session keeps the system in workout mode until it ends.
 
-    let session = try HKWorkoutSession(
-        healthStore: healthStore,
-        configuration: configuration
-    )
-    session.delegate = self
+Load the [full workout manager](references/healthkit-patterns.md#full-workout-manager) for live tracking, pause and resume, or cleanup after a failed start or save.
 
-    let builder = session.associatedWorkoutBuilder()
-    builder.dataSource = HKLiveWorkoutDataSource(
-        healthStore: healthStore,
-        workoutConfiguration: configuration
-    )
+### Workout zones on iOS 27+
 
-    session.startActivity(with: Date())
-    try await builder.beginCollection(at: Date())
-}
+Request workout access and the relevant quantity types (`.heartRate` or `.cyclingPower`). HealthKit derives time in each zone from samples added to the builder. Read `workout.zoneGroupsByType` or the activity’s groups for multisport workouts. Compare `HKWorkoutZoneGroup.configuration` before comparing durations.
 
-// Request teardown; finalize from the delegate's .stopped transition.
-session.stopActivity(with: Date())
-```
-
-Do not call `endCollection` and `finishWorkout` immediately after requesting the
-stop. Wait for the session delegate's `.stopped` transition, then await
-`builder.endCollection(at:)` followed by `builder.finishWorkout()`. Report the
-workout as saved and clear session state only after both operations return.
-Handle each thrown error without blindly repeating teardown. A successful
-`finishWorkout()` can return no workout object while the device is locked, so a
-`nil` result alone is not failure.
-
-For full workout lifecycle management including pause/resume, delegate handling, and multi-device mirroring, see [references/healthkit-patterns.md](references/healthkit-patterns.md).
+Use `preferredWorkoutZoneConfiguration(for:)` for Health Settings preferences. Set a workout-specific configuration with `setCustomZoneConfiguration(_:for:)` before `beginCollection(at:)`. Handle live zone transitions in `workoutBuilder(_:didUpdateWorkoutZone:)`.
 
 ## Common Data Types
 
@@ -356,7 +353,7 @@ For full workout lifecycle management including pause/resume, delegate handling,
 
 ### HKCategoryTypeIdentifier
 
-Common category types: `.sleepAnalysis`, `.mindfulSession`, `.appleStandHour`
+Common types include `.sleepAnalysis`, `.mindfulSession` and `.appleStandHour`. On iOS 27+, `.menopausalState` records a point in time and requires equal start and end dates. `HKCategoryValueMenopausalState.none` is an explicit value. Never infer it from missing history. Use `HKCategoryValueVaginalBleeding` for `.bleedingAfterMenopause`.
 
 ### HKCharacteristicType
 
@@ -365,25 +362,20 @@ Read-only user characteristics include `.dateOfBirth`, `.biologicalSex`,
 
 ## HKUnit Reference
 
-```swift
-// Basic units
-HKUnit.count()                              // Steps, counts
-HKUnit.meter()                              // Distance
-HKUnit.mile()                               // Distance (imperial)
-HKUnit.kilocalorie()                        // Energy
-HKUnit.joule(with: .kilo)                   // Energy (SI)
-HKUnit.gramUnit(with: .kilo)                // Mass (kg)
-HKUnit.pound()                              // Mass (imperial)
-HKUnit.percent()                            // Percentage
-
-// Compound units
-HKUnit.count().unitDivided(by: .minute())   // Heart rate (bpm)
-HKUnit.meter().unitDivided(by: .second())   // Speed (m/s)
-
-// Prefixed units
-HKUnit.gramUnit(with: .milli)               // Milligrams
-HKUnit.literUnit(with: .deci)               // Deciliters
-```
+| Measurement | Unit |
+|---|---|
+| Steps, counts | `HKUnit.count()` |
+| Distance | `HKUnit.meter()` |
+| Distance (imperial) | `HKUnit.mile()` |
+| Energy | `HKUnit.kilocalorie()` |
+| Energy (SI) | `HKUnit.jouleUnit(with: .kilo)` |
+| Mass (kg) | `HKUnit.gramUnit(with: .kilo)` |
+| Mass (imperial) | `HKUnit.pound()` |
+| Percentage | `HKUnit.percent()` |
+| Heart rate (bpm) | `HKUnit.count().unitDivided(by: .minute())` |
+| Speed (m/s) | `HKUnit.meter().unitDivided(by: .second())` |
+| Milligrams | `HKUnit.gramUnit(with: .milli)` |
+| Deciliters | `HKUnit.literUnit(with: .deci)` |
 
 ## Common Mistakes
 
@@ -403,6 +395,9 @@ HKUnit.literUnit(with: .deci)               // Deciliters
 7. **Using cumulative stats for discrete values.** Match statistics options to
    the data type: cumulative sums for steps/energy, discrete average/min/max for
    heart rate, weight, and similar samples.
+8. **Replacing missing readings with zero.** Show missing data and query errors separately. A recorded zero is a measurement.
+9. **Including tomorrow in a daily chart.** An enumeration ending at midnight includes the next day’s bucket.
+10. **Leaving a stopped session open.** End the session after finishing the builder, including when saving throws.
 
 ## Review Checklist
 
@@ -412,6 +407,8 @@ HKUnit.literUnit(with: .deci)               // Deciliters
 - [ ] HealthKit capability enabled in Xcode project
 - [ ] Write authorization checked before saving; read denial handled as partial
       or empty query results
+- [ ] Empty results, errors, zero values, and limited history distinguished
+- [ ] Calendar boundaries checked across daylight saving changes
 - [ ] Single `HKHealthStore` instance reused (not created per query)
 - [ ] Async query descriptors used instead of callback-based queries
 - [ ] Heavy queries not blocking main thread
@@ -420,14 +417,14 @@ HKUnit.literUnit(with: .deci)               // Deciliters
       `completionHandler` called
 - [ ] Background delivery entitlement enabled if using `enableBackgroundDelivery`
 - [ ] Background delivery tested on device and frequency caps considered
-- [ ] Workout stop waits for the delegate's `.stopped` transition before
-      `endCollection` and `finishWorkout`; state clears only after successful
-      finalization
+- [ ] Workout finalization waits for `.stopped`, handles locked-device success and ends the session on every exit path
+- [ ] Long-running HealthKit `AsyncSequence` queries run inside `.task` or a stored `Task` cancelled when observation ends
 - [ ] Workout API availability and live heart-rate sensor requirements handled
 - [ ] Delete operations target only objects the app previously saved
 
 ## References
 
+- [Read-access boundaries](https://sosumi.ai/documentation/healthkit/hkhealthstore/getearliestauthorizedsampledate(for:completion:)), [workout zones](https://sosumi.ai/documentation/healthkit/accessing-workout-zone-data), and [menopausal state](https://sosumi.ai/documentation/healthkit/recording-and-querying-menopausal-state)
 - Extended patterns (workouts, anchored queries, SwiftUI integration): [references/healthkit-patterns.md](references/healthkit-patterns.md)
 - [HealthKit framework](https://sosumi.ai/documentation/healthkit)
 - [HKHealthStore](https://sosumi.ai/documentation/healthkit/hkhealthstore)

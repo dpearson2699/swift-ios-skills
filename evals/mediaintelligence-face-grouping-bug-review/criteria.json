@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent fixes unstable asset IDs, missing state/.stale -> update() clustering, top-left Face.bounds math, API-managed deletion/purge, and ephemeral identifyFaces(in:) matching.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Stable persistent asset IDs",
+      "description": "Flags per-run random UUID asset IDs as breaking deduplication and requires a stable persistent `MediaIntelligenceImageAsset.ID` for each image across launches.",
+      "max_score": 20
+    },
+    {
+      "name": "Update clustering after insert",
+      "description": "Explains that `insertOrUpdateAssets(_:)` returns faces with `entityID == nil` and requires checking `await analyzer.state == .stale` and calling `try await analyzer.update()` before querying person entities.",
+      "max_score": 25
+    },
+    {
+      "name": "Top-left normalized coordinates",
+      "description": "Flags the vertical flip (`1 - bounds.maxY`) as wrong because `FaceGroupAnalyzer.Face.bounds` uses normalized top-left origin (`0.0` top-left to `1.0` bottom-right), unlike Vision's bottom-left origin.",
+      "max_score": 20
+    },
+    {
+      "name": "API-managed delete and purge",
+      "description": "Rejects deleting files inside `workingDirectory` with `FileManager` and uses `deleteAssets(_:)` (followed by `update()` when `.stale`), `deleteAllAssets()`, or `FaceGroupAnalyzer.purge(workingDirectory:)`.",
+      "max_score": 20
+    },
+    {
+      "name": "Ephemeral identifyFaces matching",
+      "description": "Uses `identifyFaces(in:)` (calling `update()` first if `.stale`) to match faces against known people without persisting the preview image to the store.",
+      "max_score": 15
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 ---
 name: weatherkit
-description: "Fetch WeatherKit current, minute, hourly, and daily forecasts; weather alerts; iOS 18+ changes, historical comparisons, summaries, and statistics; and required Apple Weather attribution. Use when integrating weather data, showing forecasts or alerts, caching WeatherKit responses, displaying attribution, or reviewing WeatherKit query limits in iOS apps."
+description: "Fetch WeatherKit forecasts, weather alerts, and iOS 18+ historical comparisons, summaries, and statistics with required Apple Weather attribution. Use when integrating WeatherService data, displaying forecasts or alerts, caching responses, showing attribution marks, or reviewing WeatherKit query limits."
 ---
 
 # WeatherKit
@@ -369,4 +369,4 @@ is in [references/weatherkit-patterns.md](references/weatherkit-patterns.md#cach
 - [WeatherQuery.historicalComparisons](https://sosumi.ai/documentation/weatherkit/weatherquery/historicalcomparisons)
 - [WeatherKit updates](https://sosumi.ai/documentation/updates/weatherkit)
 - [Bring context to today's weather](https://sosumi.ai/videos/play/wwdc2024/10067)
-- [Fetching weather forecasts with WeatherKit](https://sosumi.ai/documentation/weatherkit/fetching_weather_forecasts_with_weatherkit)
+- [WeatherService.weather(for:)](https://sosumi.ai/documentation/weatherkit/weatherservice/weather(for:))

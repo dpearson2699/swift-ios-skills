@@ -1,0 +1,47 @@
+{
+  "skill_name": "usdkit",
+  "evals": [
+    {
+      "id": 1,
+      "name": "procedural-usd-authoring-and-usdz-packaging",
+      "prompt": "Write a Swift 6.4 utility using USDKit, gated for iOS 27 availability and isolated to a dedicated actor for offline work, that builds an in-memory USD scene with Y-up meter units, defines a default root Xform and a child Cube with a custom 32-bit integer attribute, authors 'small' and 'large' size variants in a variant set so switching selections changes the resolved cube size, applies a vertical translation transform, and exports a compact USDZ archive (to a file URL or as in-memory Data).",
+      "expected_output": "An iOS 27 availability-gated, single-actor-isolated USDKit authoring utility that sets upAxis, metersPerUnit, and defaultPrim, authors the custom 32-bit integer attribute with explicit Int32 typing (such as makeAttribute(named:as:custom:) with .int32 and Int32), selects each variant and authors size opinions inside variantSet.withEditTarget (which installs and restores stage.editTarget automatically) while omitting any masking local size opinion on the cube, writes a USDValue.Vec3d translation to the appended transform operation's attribute after addTransformOperation(type: .translate), and exports a compact USDZ archive with stage.exportPackage(to:options:) or stage.exportPackage(options:).",
+      "files": [],
+      "assertions": [
+        "Sets stage.upAxis, stage.metersPerUnit, and stage.defaultPrim on the generated USDStage.",
+        "Authors the custom 32-bit integer attribute with explicit Int32 typing (such as makeAttribute(named:as:custom:) with .int32 and Int32) and avoids deprecated Swift Int subscripts and USDArray<Int>.",
+        "Creates the variant set and options, selects each variant before authoring its size opinion inside variantSet.withEditTarget (which installs and restores stage.editTarget automatically), and omits any stronger local size opinion on the cube that would mask the variants.",
+        "Calls addTransformOperation(type: .translate) without assigning its Void return value and writes a USDValue.Vec3d value to the appended transform operation's attribute via prim.transformOperations.",
+        "Gates the utility for iOS 27 availability, keeps USDStage and derived handles isolated to a dedicated actor for offline work, and exports the USDZ archive with stage.exportPackage(to:options:) or stage.exportPackage(options:) using compact ExportOptions such as .preferSmallMeshFiles, .preferSmallTextureFiles, or .preferSmallTextureFiles(quality:)."
+      ]
+    },
+    {
+      "id": 2,
+      "name": "swift6-concurrency-and-ios-sdk-pitfall-review",
+      "prompt": "Review this iOS 27 USDKit code: it opens a USDStage on the main actor, passes the USDPrim to Task.detached to mutate attributes, sets stage.editTarget = USDStage.EditTarget(layer: overlayLayer), reads prim[\"count\", as: Int.self], drops the return value of stage.addObserver(for: USDStage.ObjectsDidChange.self), and calls USDStageComponent.coordinateSpace(on: entity, at: \"/World/Item\") on iPhone. List every bug and how to fix it.",
+      "expected_output": "A strict iOS 27 / Swift 6.4 review identifying non-Sendable USDStage/USDPrim isolation violations, nonexistent USDStage.EditTarget(layer:) initializer, deprecated Int subscript, unretained ObservationToken, and visionOS-only coordinateSpace(on:at:timeCode:).",
+      "files": [],
+      "assertions": [
+        "Flags passing USDStage or USDPrim into Task.detached because USDStage, USDLayer, and USDPrim are explicitly non-Sendable and must stay isolated on a single actor.",
+        "Flags USDStage.EditTarget(layer:) as unavailable in iOS 27.2 SDK and recommends sessionLayer in USDStage.open, variantSet.withEditTarget, or direct USDLayer authoring.",
+        "Flags prim[\"count\", as: Int.self] as deprecated and recommends Int32 or Int64.",
+        "Flags dropping the USDStage.ObservationToken because releasing it immediately unregisters the observer.",
+        "Flags USDStageComponent.coordinateSpace(on:at:timeCode:) as visionOS 27.0+ only and unavailable on iOS."
+      ]
+    },
+    {
+      "id": 3,
+      "name": "usdkit-vs-realitykit-boundary-architecture",
+      "prompt": "Our iOS 27 furniture configurator app needs two features. One is an offline product-catalog builder that composes chair variants from external USD parts and exports USDZ files. The other is an iPhone AR placement screen that displays either static bundled USDZ models or a live edited USD stage on a detected living-room floor with tap-to-move gestures and a lock toggle to disable dragging once placed. Explain what belongs in USDKit versus RealityKit, including how to isolate the offline builder off the main actor, where camera permission and device support checks before placement belong, and how the live stage bridges cleanly for controlling re-renders, checking render errors, and toggling hit testing.",
+      "expected_output": "A clear separation keeping USD composition, variant authoring, and USDZ export in USDKit, static USDZ loading, AR camera setup, plane anchoring, and gestures in RealityKit, and live stage rendering bridged via USDStageComponent (automatic or manual mode) with RenderResult error handling.",
+      "files": [],
+      "assertions": [
+        "Keeps part composition, variant sets, and USDZ export inside USDKit (isolated off the main thread in an actor when offline).",
+        "Recommends RealityKit ModelEntity(named:) / Entity(named:) for unchanged static bundled USDZ assets rather than routing static models through USDKit.",
+        "Bridges the live edited USDStage into RealityKit using USDStageComponent (imported via USDKit + RealityKit), contrasting automatic mode vs manual USDStageComponent.render(_:to:at:) mode and checking RenderResult.errors.",
+        "Notes that allowsHitTesting on USDStageComponent is fixed at initialization and cannot be toggled later.",
+        "Hands off ARKit camera permission, ARWorldTrackingConfiguration.isSupported, AnchorEntity(.plane(...)), and RealityKit gestures to RealityKit rather than duplicating AR setup in USDKit."
+      ]
+    }
+  ]
+}

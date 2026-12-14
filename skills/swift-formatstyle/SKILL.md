@@ -1,6 +1,6 @@
 ---
 name: swift-formatstyle
-description: "Formats and parses locale-aware numbers, decimals, currencies, percentages, dates, durations, measurements, names, lists, byte counts, and URLs with Foundation FormatStyle and ParseableFormatStyle. Use when replacing legacy Formatter subclasses, designing reusable format APIs, using SwiftUI Text(_:format:), correcting availability, or testing user-facing formatted output across locales."
+description: "Format and parse locale-aware values such as numbers, currencies, dates, durations, measurements, names, and lists with Foundation FormatStyle and ParseableFormatStyle. Use when replacing legacy Formatter subclasses, building reusable format styles, formatting values in SwiftUI Text views, or testing localized output across locales."
 ---
 
 # Swift FormatStyle
@@ -130,5 +130,5 @@ Custom styles still need locale and accessibility review; a compact English suff
 
 ## References
 
-- Detailed recipes and modifiers: [references/formatstyle-recipes.md](references/formatstyle-recipes.md)
+- [Choose modifiers for numbers, dates, durations, measurements, names, lists and URLs](references/formatstyle-recipes.md)
 - Apple docs: [FormatStyle](https://sosumi.ai/documentation/foundation/formatstyle) · [ParseableFormatStyle](https://sosumi.ai/documentation/foundation/parseableformatstyle) · [Date.FormatStyle](https://sosumi.ai/documentation/foundation/date/formatstyle) · [Duration.TimeFormatStyle](https://sosumi.ai/documentation/swift/duration/timeformatstyle) · [URL.FormatStyle](https://sosumi.ai/documentation/foundation/url/formatstyle)

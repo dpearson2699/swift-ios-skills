@@ -17,12 +17,12 @@
     },
     {
       "id": 1,
-      "prompt": "I'm building an iOS 26 app that reads a contactless PIV smart card over NFC and wants to keep a token-backed keychain reference for later signing. What CryptoTokenKit APIs and availability checks should I use?",
+      "prompt": "I'm building an iOS 26 app that reads a contactless PIV smart card over NFC and wants to keep a token-backed keychain reference for later signing. What Info.plist setup, CryptoTokenKit APIs, availability checks, and token presence or removal handling should I use?",
       "expected_output": "An iOS 26 CryptoTokenKit plan that uses TKSmartCardSlotManager NFC sessions, TKSmartCard APDU communication, TKSmartCardTokenRegistrationManager, kSecAttrTokenID keychain queries, persistent-reference handling, and explicit availability/access guards.",
       "files": [],
       "expectations": [
-        "States that createNFCSlot(message:completion:) and isNFCSupported() are iOS/iPadOS 26+ APIs.",
-        "Guards TKSmartCardSlotManager.default and isNFCSupported() before creating an NFC smart-card slot.",
+        "Identifies isNFCSupported() and createNFCSlot(message:) or its completion-handler overload as iOS/iPadOS 26+ APIs.",
+        "Declares card application identifiers in the com.apple.developer.nfc.readersession.iso7816.select-identifiers Info.plist array and guards TKSmartCardSlotManager.default and isNFCSupported() before creating a slot.",
         "Uses the TKSmartCardSlotNFCSession slotName to obtain a TKSmartCardSlot and TKSmartCard for APDU communication.",
         "Ends the NFC session with TKSmartCardSlotNFCSession.end().",
         "Uses TKSmartCardTokenRegistrationManager for iOS 26+ smart-card registration instead of inventing custom persistence.",

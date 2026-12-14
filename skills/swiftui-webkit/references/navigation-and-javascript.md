@@ -38,6 +38,10 @@ final class ArticleNavigationDecider: WebPage.NavigationDeciding {
 
 This keeps app-owned pages embedded while still letting the app hand off external destinations.
 
+On iOS 27+, [`willSubmit(formInfo:)`](https://sosumi.ai/documentation/webkit/webpage/navigationdeciding/willsubmit(forminfo:)) lets you inspect form values. It cannot change them or cancel submission. Return promptly because WebKit waits for the callback to finish. Keep form values out of logs.
+
+On iOS 27+, `WebPage.NavigationPreferences` adds `alternateRequest`, `overrideReferrer`, `isGlobalPrivacyControlEnabled`, and `allowsJSHandleCreationInPageWorld`.
+
 ## Opening external links outside the embedded web view
 
 Bridge the decider back into SwiftUI with `openURL`.

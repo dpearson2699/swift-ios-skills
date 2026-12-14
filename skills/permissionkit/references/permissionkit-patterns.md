@@ -1,7 +1,6 @@
 # PermissionKit Extended Patterns
 
-Overflow reference for the `permissionkit` skill. Contains advanced patterns
-that exceed the main skill file's scope.
+Use these examples to coordinate pending requests and delayed iMessage decisions on iOS 26.2+. Keep one response observer per topic for the signed-in account.
 
 ## Contents
 
@@ -15,262 +14,119 @@ that exceed the main skill file's scope.
 
 ## Full UIKit Integration
 
-Complete UIKit view controller with permission request and response handling.
-Keep the pending state explicit: if the child cancels the iMessage send flow,
-PermissionKit does not deliver a `PermissionResponse` for that question.
+Start the observer below from the app’s long-lived task before asking. Inject that same manager into the controller. Keep requests tied to their question IDs. For a contact with a known display name or avatar, include those values in `PersonInformation`.
 
 ```swift
 import UIKit
 import PermissionKit
 
-class ContactViewController: UIViewController {
-    private var responseTask: Task<Void, Never>?
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        startObservingResponses()
-    }
-
-    deinit {
-        responseTask?.cancel()
-    }
-
-    func requestPermissionToMessage(_ contact: Contact) {
-        let personInfo = CommunicationTopic.PersonInformation(
-            handle: CommunicationHandle(
-                value: contact.phoneNumber,
-                kind: .phoneNumber
-            ),
-            nameComponents: contact.nameComponents,
-            avatarImage: contact.avatarCGImage
-        )
-
+@available(iOS 26.2, *)
+final class ContactViewController: UIViewController {
+    func requestPermissionToMessage(
+        _ handle: CommunicationHandle,
+        manager: PermissionManager
+    ) async throws -> UUID? {
         let topic = CommunicationTopic(
-            personInformation: [personInfo],
+            personInformation: [.init(handle: handle)],
             actions: [.message]
         )
-
-        let question = PermissionQuestion<CommunicationTopic>(
-            communicationTopic: topic
-        )
-
-        Task {
-            do {
-                try await AskCenter.shared.ask(question, in: self)
-                showPendingState(for: contact)
-                schedulePendingExpiration(for: question.id)
-            } catch AskError.communicationLimitsNotEnabled {
-                enableMessaging(for: contact)
-            } catch AskError.notAvailable {
-                showFeatureUnavailable()
-            } catch {
-                showError(error)
-            }
+        let question = PermissionQuestion(communicationTopic: topic)
+        let id = question.id
+        manager.begin(id)
+        do {
+            try await AskCenter.shared.ask(question, in: self)
+            return id
+        } catch AskError.communicationLimitsNotEnabled {
+            manager.discard(id)
+            return nil
+        } catch {
+            manager.discard(id)
+            throw error
         }
     }
-
-    private func startObservingResponses() {
-        responseTask = Task { [weak self] in
-            let responses = AskCenter.shared.responses(
-                for: CommunicationTopic.self
-            )
-            for await response in responses {
-                await MainActor.run {
-                    self?.handleResponse(response)
-                }
-            }
-        }
-    }
-
-    @MainActor
-    private func handleResponse(_ response: PermissionResponse<CommunicationTopic>) {
-        switch response.choice.answer {
-        case .approval:
-            let handles = response.question.topic.personInformation
-                .map(\.handle)
-            for handle in handles {
-                enableCommunication(for: handle)
-            }
-        case .denial:
-            let handles = response.question.topic.personInformation
-                .map(\.handle)
-            for handle in handles {
-                showDeniedState(for: handle)
-            }
-        @unknown default:
-            break
-        }
-    }
-
-    private func showPendingState(for contact: Contact) { }
-    private func schedulePendingExpiration(for id: UUID) { }
-    private func enableMessaging(for contact: Contact) { }
-    private func enableCommunication(for handle: CommunicationHandle) { }
-    private func showDeniedState(for handle: CommunicationHandle) { }
-    private func showFeatureUnavailable() { }
-    private func showError(_ error: Error) { }
 }
 ```
+
+Here `nil` means the app should use its ordinary messaging rules. An ID allows the UI to track the request even when no response arrives.
 
 ## Response Observer Manager
 
-Centralize response observation for apps with multiple permission flows.
+Use one instance per account. Restore any outstanding IDs and their recipients and actions before observation starts. The state below is a UI projection for the current session. Authorize only the scope of the matching request. Discard a pending ID when it expires or the person starts a replacement request.
 
 ```swift
+import Observation
 import PermissionKit
 
+@available(iOS 26.2, *)
 @Observable
 @MainActor
 final class PermissionManager {
-    static let shared = PermissionManager()
-
-    var approvedHandles: Set<String> = []
-    var deniedHandles: Set<String> = []
-    var pendingHandleValues: Set<String> = []
-    var pendingQuestionIDs: Set<UUID> = []
-
-    private var observerTask: Task<Void, Never>?
-
-    private init() {
-        startObserving()
+    enum State {
+        case pending, approved, denied
     }
 
-    deinit {
-        observerTask?.cancel()
+    private(set) var requests: [UUID: State] = [:]
+
+    func begin(_ id: UUID) {
+        requests[id] = .pending
     }
 
-    func askPermission(
-        for handles: [CommunicationHandle],
-        actions: Set<CommunicationTopic.Action>,
-        in viewController: UIViewController
-    ) async throws {
-        let personInfo = handles.map { handle in
-            CommunicationTopic.PersonInformation(
-                handle: handle,
-                nameComponents: nil,
-                avatarImage: nil
-            )
-        }
-
-        let topic = CommunicationTopic(
-            personInformation: personInfo,
-            actions: actions
-        )
-
-        let question = PermissionQuestion<CommunicationTopic>(
-            communicationTopic: topic
-        )
-
-        try await AskCenter.shared.ask(question, in: viewController)
-        let handleValues = handles.map(\.value)
-        pendingQuestionIDs.insert(question.id)
-        pendingHandleValues.formUnion(handleValues)
-        schedulePendingExpiration(
-            for: question.id,
-            handleValues: handleValues
-        )
+    func discard(_ id: UUID) {
+        requests.removeValue(forKey: id)
     }
 
-    func isApproved(_ handleValue: String) -> Bool {
-        approvedHandles.contains(handleValue)
-    }
-
-    func isDenied(_ handleValue: String) -> Bool {
-        deniedHandles.contains(handleValue)
-    }
-
-    func isPending(_ handleValue: String) -> Bool {
-        pendingHandleValues.contains(handleValue)
-    }
-
-    private func startObserving() {
-        observerTask = Task { [weak self] in
-            let responses = AskCenter.shared.responses(
-                for: CommunicationTopic.self
-            )
-            for await response in responses {
-                await MainActor.run {
-                    self?.processResponse(response)
-                }
+    func observe() async {
+        let responses = AskCenter.shared.responses(for: CommunicationTopic.self)
+        for await response in responses {
+            guard !Task.isCancelled else { return }
+            let id = response.question.id
+            guard requests[id] == .pending else { continue }
+            switch response.choice.answer {
+            case .approval:
+                requests[id] = .approved
+            case .denial:
+                requests[id] = .denied
+            @unknown default:
+                discard(id)
             }
         }
-    }
-
-    private func processResponse(
-        _ response: PermissionResponse<CommunicationTopic>
-    ) {
-        pendingQuestionIDs.remove(response.question.id)
-
-        let handleValues = response.question.topic.personInformation
-            .map(\.handle.value)
-        for value in handleValues {
-            pendingHandleValues.remove(value)
-        }
-
-        switch response.choice.answer {
-        case .approval:
-            for value in handleValues {
-                approvedHandles.insert(value)
-                deniedHandles.remove(value)
-            }
-        case .denial:
-            for value in handleValues {
-                deniedHandles.insert(value)
-            }
-        @unknown default:
-            break
-        }
-    }
-
-    private func schedulePendingExpiration(
-        for id: UUID,
-        handleValues: [String]
-    ) {
-        // Expire or offer retry if no response arrives after your product's
-        // chosen pending window. Child cancellation produces no response.
     }
 }
 ```
 
+Start `await manager.observe()` in a task scoped to the active account. Cancel it at sign-out and discard that account’s in-memory state. For questions with multiple approval durations, also honor `response.choice.id` and the associated expiration policy.
+
 ## Multi-Contact Permission Flow
 
-Request permission for multiple contacts in a single question.
+Validate a nonempty list of distinct handles. Derive the allowed contacts and actions from the related question, and handle ask errors as in the UIKit example.
 
 ```swift
+@available(iOS 26.2, *)
+@MainActor
 func requestGroupPermission(
-    contacts: [Contact],
+    handles: Set<CommunicationHandle>,
+    manager: PermissionManager,
     in viewController: UIViewController
-) async throws {
-    let personInfoList = contacts.map { contact in
-        CommunicationTopic.PersonInformation(
-            handle: CommunicationHandle(
-                value: contact.identifier,
-                kind: .custom
-            ),
-            nameComponents: contact.nameComponents,
-            avatarImage: contact.avatarCGImage
-        )
+) async throws -> UUID {
+    guard !handles.isEmpty else { throw AskError.invalidQuestion }
+    var people: [CommunicationTopic.PersonInformation] = []
+    for handle in handles {
+        people.append(.init(handle: handle))
     }
-
     let topic = CommunicationTopic(
-        personInformation: personInfoList,
+        personInformation: people,
         actions: [.message, .audioCall, .videoCall]
     )
-
-    let question = PermissionQuestion<CommunicationTopic>(
-        communicationTopic: topic
-    )
-
-    // Check question properties
-    print("Question ID: \(question.id)")
-    print("Choices: \(question.choices.map(\.title))")
-    print("Default choice: \(question.defaultChoice.title)")
-
-    if let expiration = question.expirationDate {
-        print("Expires: \(expiration)")
+    let question = PermissionQuestion(communicationTopic: topic)
+    let id = question.id
+    manager.begin(id)
+    do {
+        try await AskCenter.shared.ask(question, in: viewController)
+        return id
+    } catch {
+        manager.discard(id)
+        throw error
     }
-
-    try await AskCenter.shared.ask(question, in: viewController)
 }
 ```
 
@@ -314,90 +170,32 @@ final class ContactListViewModel {
 
 ## SwiftUI Full-Screen Permission Flow
 
-Build a complete permission flow in SwiftUI.
+Use the same `PermissionManager` to show progress after a UIKit request. A communication `PermissionButton` can present the system flow directly. Keep its question stable, register the matching ID for observation, and avoid treating a tap as proof of delivery. Retry with a new ID if the child cancels.
 
 ```swift
 import SwiftUI
 import PermissionKit
 
-struct ContactDetailView: View {
-    let contact: Contact
-    @State private var permissionState: PermissionState = .unknown
-    @Environment(PermissionManager.self) private var permissionManager
-
-    enum PermissionState {
-        case unknown, checking, needsPermission, approved, denied
-        case pending, error(String)
-    }
+@available(iOS 26.2, *)
+struct PermissionStatusView: View {
+    let questionID: UUID
+    let retry: () -> Void
+    @Environment(PermissionManager.self) private var manager
 
     var body: some View {
-        VStack {
-            Text(contact.name)
-                .font(.title)
-
-            switch permissionState {
-            case .unknown, .checking:
-                ProgressView("Checking permissions...")
-
-            case .needsPermission:
-                let handle = CommunicationHandle(
-                    value: contact.phoneNumber,
-                    kind: .phoneNumber
-                )
-                let question = PermissionQuestion<CommunicationTopic>(
-                    handle: handle
-                )
-
-                VStack {
-                    Text("Permission needed to message this contact.")
-                        .foregroundStyle(.secondary)
-                    PermissionButton(question: question) {
-                        Label("Ask to Message", systemImage: "message.badge.clock")
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-
-            case .pending:
-                Label("Waiting for parent response", systemImage: "clock")
-                    .foregroundStyle(.secondary)
-
-            case .approved:
-                Label("Messaging enabled", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-
-            case .denied:
-                Label("Permission denied", systemImage: "xmark.circle.fill")
-                    .foregroundStyle(.red)
-
-            case .error(let message):
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+        switch manager.requests[questionID] {
+        case .approved:
+            Label("Request approved", systemImage: "checkmark.circle")
+        case .denied:
+            Label("Request declined", systemImage: "xmark.circle")
+        case .pending:
+            Text("No response yet")
+            Button("Ask Again") {
+                manager.discard(questionID)
+                retry()
             }
-        }
-        .task {
-            await checkPermission()
-        }
-    }
-
-    private func checkPermission() async {
-        permissionState = .checking
-        let handle = CommunicationHandle(
-            value: contact.phoneNumber,
-            kind: .phoneNumber
-        )
-        let limits = CommunicationLimits.current
-        let isKnown = await limits.isKnownHandle(handle)
-
-        if isKnown {
-            permissionState = .approved
-        } else if permissionManager.isApproved(contact.phoneNumber) {
-            permissionState = .approved
-        } else if permissionManager.isDenied(contact.phoneNumber) {
-            permissionState = .denied
-        } else if permissionManager.isPending(contact.phoneNumber) {
-            permissionState = .pending
-        } else {
-            permissionState = .needsPermission
+        case nil:
+            Button("Ask for Permission", action: retry)
         }
     }
 }
@@ -412,64 +210,27 @@ On macOS 26.2+, pass an `NSWindow` instead of `UIViewController`.
 import AppKit
 import PermissionKit
 
+@available(macOS 26.2, *)
+@MainActor
 func requestPermission(
-    for question: PermissionQuestion<CommunicationTopic>,
+    for handle: CommunicationHandle,
     in window: NSWindow
-) async throws {
+) async throws -> UUID {
+    let question = PermissionQuestion<CommunicationTopic>(handle: handle)
+    let id = question.id
     try await AskCenter.shared.ask(question, in: window)
+    return id
 }
 #endif
 ```
 
 ## Error Recovery Patterns
 
-Provide actionable recovery for each error type.
-
-```swift
-func handleAskError(_ error: AskError) -> (title: String, message: String, action: (() -> Void)?) {
-    switch error {
-    case .communicationLimitsNotEnabled:
-        return (
-            "No Restrictions",
-            "Communication limits are not enabled. You can communicate freely.",
-            nil
-        )
-    case .contactSyncNotSetup:
-        return (
-            "Contact Sync Required",
-            "Please enable contact sync in Settings to use this feature.",
-            { openContactSyncSettings() }
-        )
-    case .invalidQuestion:
-        return (
-            "Invalid Request",
-            "The permission request could not be created. Please try again.",
-            nil
-        )
-    case .notAvailable:
-        return (
-            "Not Available",
-            "This feature is not available on this device.",
-            nil
-        )
-    case .systemError(let underlying):
-        return (
-            "System Error",
-            underlying.localizedDescription,
-            nil
-        )
-    case .unknown:
-        return (
-            "Unknown Error",
-            "An unexpected error occurred. Please try again later.",
-            nil
-        )
-    @unknown default:
-        return (
-            "Error",
-            "An error occurred.",
-            nil
-        )
-    }
-}
-```
+| Result | Response |
+| --- | --- |
+| `AskError.communicationLimitsNotEnabled` | Clear pending UI and apply the app’s ordinary communication rules. |
+| `AskError.contactSyncNotSetup` | Explain that contact sync is required and allow retry after setup. |
+| `AskError.invalidQuestion` | Check the handles, topic and requested actions before retrying. |
+| `AskError.notAvailable` | Keep the action restricted and explain that permission requests are unavailable. |
+| `AskError.unknown` or an unrecognized case | Clear the pending state and offer recovery without granting permission. |
+| Other thrown error | Handle the underlying error directly. The `systemError` wrapper is deprecated. |

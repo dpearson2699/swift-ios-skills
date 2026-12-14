@@ -93,144 +93,181 @@ Navigation apps can display turn-by-turn guidance in the vehicle's
 instrument cluster using `CPTemplateApplicationInstrumentClusterScene`.
 
 ```swift
+import CarPlay
+
 final class InstrumentClusterDelegate: UIResponder,
     CPTemplateApplicationInstrumentClusterSceneDelegate {
 
     var instrumentClusterController: CPInstrumentClusterController?
+    var instrumentClusterWindow: UIWindow?
+    private(set) var compassSetting: CPInstrumentClusterSetting = .unspecified
+    private(set) var speedLimitSetting: CPInstrumentClusterSetting = .unspecified
 
     func templateApplicationInstrumentClusterScene(
-        _ scene: CPTemplateApplicationInstrumentClusterScene,
+        _ templateApplicationInstrumentClusterScene: CPTemplateApplicationInstrumentClusterScene,
         didConnect instrumentClusterController: CPInstrumentClusterController
     ) {
+        self.instrumentClusterController?.delegate = nil
+        if let window = instrumentClusterWindow { detachClusterWindow(window) }
         self.instrumentClusterController = instrumentClusterController
         instrumentClusterController.delegate = self
+        compassSetting = instrumentClusterController.compassSetting
+        speedLimitSetting = instrumentClusterController.speedLimitSetting
+        if let window = instrumentClusterController.instrumentClusterWindow {
+            attachClusterWindow(window)
+        }
+    }
+
+    func templateApplicationInstrumentClusterScene(
+        _ templateApplicationInstrumentClusterScene: CPTemplateApplicationInstrumentClusterScene,
+        didDisconnectInstrumentClusterController instrumentClusterController: CPInstrumentClusterController
+    ) {
+        guard self.instrumentClusterController === instrumentClusterController else { return }
+        instrumentClusterController.delegate = nil
+        self.instrumentClusterController = nil
+        if let window = instrumentClusterWindow { detachClusterWindow(window) }
+    }
+
+    private func attachClusterWindow(_ window: UIWindow) {
+        instrumentClusterWindow = window
+        if window.rootViewController == nil {
+            window.rootViewController = UIViewController()
+        }
+    }
+
+    private func detachClusterWindow(_ window: UIWindow) {
+        guard instrumentClusterWindow === window else { return }
+        window.rootViewController = nil
+        instrumentClusterWindow = nil
     }
 }
 
-extension InstrumentClusterDelegate: CPInstrumentClusterControllerDelegate {
-    func instrumentClusterControllerDidConnect(
-        _ controller: CPInstrumentClusterController) { }
+extension InstrumentClusterDelegate: @MainActor CPInstrumentClusterControllerDelegate {
+    func instrumentClusterControllerDidConnect(_ instrumentClusterWindow: UIWindow) {
+        attachClusterWindow(instrumentClusterWindow)
+    }
+
+    func instrumentClusterControllerDidDisconnectWindow(_ instrumentClusterWindow: UIWindow) {
+        detachClusterWindow(instrumentClusterWindow)
+    }
 
     func instrumentClusterController(
-        _ controller: CPInstrumentClusterController,
-        didChangeCompassSetting setting: CPInstrumentClusterSetting) { }
+        _ instrumentClusterController: CPInstrumentClusterController,
+        didChangeCompassSetting compassSetting: CPInstrumentClusterSetting
+    ) {
+        self.compassSetting = compassSetting
+    }
 
     func instrumentClusterController(
-        _ controller: CPInstrumentClusterController,
-        didChangeSpeedLimitSetting setting: CPInstrumentClusterSetting) { }
+        _ instrumentClusterController: CPInstrumentClusterController,
+        didChangeSpeedLimitSetting speedLimitSetting: CPInstrumentClusterSetting
+    ) {
+        self.speedLimitSetting = speedLimitSetting
+    }
 }
 ```
 
+The scene delegate receives the controller. The controller delegate
+receives a `UIWindow` when the instrument display connects or disconnects.
+Install the app's map controller in place of the empty root controller.
+Remove it and clear the delegate when the scene disconnects.
+
 ## Full Navigation Session Lifecycle
 
-A complete navigation session flow from trip creation through completion.
+Build each route choice from a route calculated by the app. Supply localized
+variants in preference order. Retain the manager for the CarPlay scene.
 
 ```swift
 import CarPlay
 import MapKit
 
-final class NavigationManager: @unchecked Sendable {
-    var navigationSession: CPNavigationSession?
-    var mapTemplate: CPMapTemplate?
+@MainActor
+final class NavigationManager {
+    private let map: CPMapTemplate
+    private var session: CPNavigationSession?
 
-    func createTrip(to destination: CLLocationCoordinate2D,
-                    name: String) -> CPTrip {
-        let origin = MKMapItem.forCurrentLocation()
-        let destItem = MKMapItem(placemark: MKPlacemark(coordinate: destination))
-        destItem.name = name
-
-        return CPTrip(origin: origin, destination: destItem, routeChoices: [
-            CPRouteChoice(summaryVariants: ["Fastest"],
-                          additionalInformationVariants: ["Via Highway"],
-                          selectionSummaryVariants: ["25 min"]),
-            CPRouteChoice(summaryVariants: ["Shortest"],
-                          additionalInformationVariants: ["Local Roads"],
-                          selectionSummaryVariants: ["30 min"])
-        ])
+    init(map: CPMapTemplate) {
+        self.map = map
     }
 
-    func startNavigation(for trip: CPTrip, routeChoice: CPRouteChoice) {
-        guard let mapTemplate else { return }
-        let session = mapTemplate.startNavigationSession(for: trip)
-        navigationSession = session
-        session.pauseTrip(for: .loading, description: "Calculating route...")
-
-        Task {
-            let maneuvers = await calculateManeuvers()
-            session.upcomingManeuvers = maneuvers
-            if let first = maneuvers.first {
-                session.updateEstimates(
-                    CPTravelEstimates(
-                        distanceRemaining: Measurement(value: 12.5, unit: .miles),
-                        timeRemaining: 1500),
-                    for: first)
-            }
+    func choice(summary: String, details: String, selection: String,
+                estimates: CPTravelEstimates) -> CPRouteChoice {
+        if #available(iOS 27, *) {
+            return CPRouteChoice(
+                summaryVariants: [summary],
+                additionalInformationVariants: [details],
+                selectionSummaryVariants: [selection],
+                travelEstimates: estimates)
         }
+        return CPRouteChoice(
+            summaryVariants: [summary],
+            additionalInformationVariants: [details],
+            selectionSummaryVariants: [selection])
     }
 
-    func updateManeuver(instruction: String, symbolName: String,
-                        distanceMiles: Double, timeSeconds: TimeInterval) {
-        guard let session = navigationSession else { return }
-        let maneuver = CPManeuver()
-        maneuver.instructionVariants = [instruction]
-        maneuver.symbolImage = UIImage(systemName: symbolName)
-        session.upcomingManeuvers = [maneuver]
-        session.updateEstimates(
-            CPTravelEstimates(
-                distanceRemaining: Measurement(value: distanceMiles, unit: .miles),
-                timeRemaining: timeSeconds),
-            for: maneuver)
-    }
-
-    func updateCurrentRoad(_ roadName: String) {
-        navigationSession?.currentRoadNameVariants = [roadName]
-    }
-
-    func reroute() {
-        navigationSession?.pauseTrip(for: .rerouting, description: "Rerouting...")
-        Task {
-            let maneuvers = await calculateManeuvers()
-            navigationSession?.upcomingManeuvers = maneuvers
+    func preview(origin: MKMapItem, destination: MKMapItem, choices: [CPRouteChoice]) {
+        guard !choices.isEmpty else { return }
+        let trip: CPTrip
+        if #available(iOS 26.4, *) {
+            let start = CPNavigationWaypoint(mapItem: origin, locationThreshold: nil, entryPoints: [])
+            let end = CPNavigationWaypoint(mapItem: destination, locationThreshold: nil, entryPoints: [])
+            trip = CPTrip(originWaypoint: start, destinationWaypoint: end, routeChoices: choices)
+        } else {
+            trip = CPTrip(origin: origin, destination: destination, routeChoices: choices)
         }
+        map.showTripPreviews([trip], textConfiguration: nil)
     }
 
-    func finishNavigation() {
-        navigationSession?.finishTrip()
-        navigationSession = nil
-        mapTemplate?.hideTripPreviews()
+    func start(trip: CPTrip, maneuvers: [CPManeuver], firstEstimate: CPTravelEstimates) {
+        guard session == nil, let first = maneuvers.first else { return }
+        map.hideTripPreviews()
+        let active = map.startNavigationSession(for: trip)
+        session = active
+        active.add(maneuvers)
+        active.upcomingManeuvers = maneuvers
+        active.updateEstimates(firstEstimate, for: first)
     }
 
-    func cancelNavigation() {
-        navigationSession?.cancelTrip()
-        navigationSession = nil
+    func update(_ estimates: CPTravelEstimates, for maneuver: CPManeuver) {
+        session?.updateEstimates(estimates, for: maneuver)
     }
 
-    private func calculateManeuvers() async -> [CPManeuver] {
-        let turn = CPManeuver()
-        turn.instructionVariants = ["Turn right onto Main St", "Right on Main"]
-        turn.symbolImage = UIImage(systemName: "arrow.turn.up.right")
-
-        let arrive = CPManeuver()
-        arrive.instructionVariants = ["Arrive at destination", "Arrive"]
-        arrive.symbolImage = UIImage(systemName: "mappin.circle.fill")
-
-        return [turn, arrive]
+    func stop(arrived: Bool) {
+        if arrived {
+            session?.finishTrip()
+        } else {
+            session?.cancelTrip()
+        }
+        session = nil
     }
 }
 ```
 
+Call `start` from `mapTemplate(_:startedTrip:using:)`. Pass the selected
+route’s maneuvers to `add(_:)` in travel order before assigning
+`upcomingManeuvers`. Keep those instances for `updateEstimates(_:for:)`.
+If a reroute pauses guidance, resume the same session with
+`resumeTrip(updatedRouteSegments:currentSegment:rerouteReason:)` on iOS 26.4+
+or `resumeTrip(updatedRouteInformation:)` on earlier iOS 26 releases.
+Discard a late route calculation if the user cancelled or changed trips.
+
 ## Lane Guidance
 
-Provide lane guidance during active navigation to display lane arrows.
+Provide lane guidance during active navigation to display lane arrows. On iOS 18+, create lanes that do not serve the maneuver with `CPLane(angles:)` and recommended lanes with `CPLane(angles:highlightedAngle:isPreferred:)`, keeping `highlightedAngle` out of `angles`.
 
 ```swift
+@MainActor
 func provideLaneGuidance(for session: CPNavigationSession) {
     let guidance = CPLaneGuidance()
-    guidance.instructionVariants = ["Use left two lanes"]
+    guidance.instructionVariants = ["Use the two left lanes"]
 
-    let left = CPLane(); left.status = .preferred
-    let middle = CPLane(); middle.status = .good
-    let right = CPLane(); right.status = .notGood
+    let straight = Measurement<UnitAngle>(value: 0, unit: .degrees)
+    let leftTurn = Measurement<UnitAngle>(value: -45, unit: .degrees)
+    let rightTurn = Measurement<UnitAngle>(value: 45, unit: .degrees)
+
+    let left = CPLane(angles: [straight], highlightedAngle: leftTurn, isPreferred: true)
+    let middle = CPLane(angles: [straight], highlightedAngle: leftTurn, isPreferred: false)
+    let right = CPLane(angles: [straight, rightTurn])
     guidance.lanes = [left, middle, right]
 
     session.add([guidance])
@@ -243,16 +280,17 @@ func provideLaneGuidance(for session: CPNavigationSession) {
 Display time-sensitive alerts on the map template for incidents or closures.
 
 ```swift
+@MainActor
 func showNavigationAlert(on mapTemplate: CPMapTemplate) {
     let alert = CPNavigationAlert(
         titleVariants: ["Road Closure Ahead", "Road Closed"],
         subtitleVariants: ["Main St closed at 5th Ave"],
         image: UIImage(systemName: "exclamationmark.triangle.fill"),
         primaryAction: CPAlertAction(title: "Reroute", style: .default) { _ in
-            mapTemplate.dismissNavigationAlert(animated: true, completion: nil)
+            mapTemplate.dismissNavigationAlert(animated: true) { _ in }
         },
         secondaryAction: CPAlertAction(title: "Dismiss", style: .cancel) { _ in
-            mapTemplate.dismissNavigationAlert(animated: true, completion: nil)
+            mapTemplate.dismissNavigationAlert(animated: true) { _ in }
         },
         duration: 10.0)
 
@@ -341,7 +379,7 @@ import CarPlay
 import MediaPlayer
 
 final class AudioCarPlaySceneDelegate: UIResponder,
-    CPTemplateApplicationSceneDelegate, CPNowPlayingTemplateObserver {
+    CPTemplateApplicationSceneDelegate {
 
     var interfaceController: CPInterfaceController?
 
@@ -357,8 +395,12 @@ final class AudioCarPlaySceneDelegate: UIResponder,
 
     func templateApplicationScene(
         _ scene: CPTemplateApplicationScene,
-        didDisconnectInterfaceController ic: CPInterfaceController
-    ) { self.interfaceController = nil }
+        didDisconnectInterfaceController interfaceController: CPInterfaceController
+    ) {
+        guard self.interfaceController === interfaceController else { return }
+        CPNowPlayingTemplate.shared.remove(self)
+        self.interfaceController = nil
+    }
 
     private func buildRootTemplate() -> CPTabBarTemplate {
         let items = MusicLibrary.shared.playlists.map { playlist in
@@ -381,17 +423,19 @@ final class AudioCarPlaySceneDelegate: UIResponder,
     }
 
     private func configureNowPlaying() {
-        let np = CPNowPlayingTemplate.shared
-        np.isAlbumArtistButtonEnabled = true
-        np.isUpNextButtonEnabled = true
-        np.updateNowPlayingButtons([
+        let nowPlaying = CPNowPlayingTemplate.shared
+        nowPlaying.isAlbumArtistButtonEnabled = false
+        nowPlaying.isUpNextButtonEnabled = true
+        nowPlaying.updateNowPlayingButtons([
             CPNowPlayingShuffleButton { _ in MusicLibrary.shared.toggleShuffle() },
             CPNowPlayingRepeatButton { _ in MusicLibrary.shared.toggleRepeat() }
         ])
-        np.add(self)
+        nowPlaying.add(self)
     }
+}
 
-    func nowPlayingTemplateUpNextButtonTapped(_ t: CPNowPlayingTemplate) {
+extension AudioCarPlaySceneDelegate: @MainActor CPNowPlayingTemplateObserver {
+    func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
         let items = MusicLibrary.shared.upNext.map {
             CPListItem(text: $0.title, detailText: $0.artist)
         }
@@ -400,28 +444,39 @@ final class AudioCarPlaySceneDelegate: UIResponder,
                            sections: [CPListSection(items: items)]),
             animated: true, completion: nil)
     }
-
-    func nowPlayingTemplateAlbumArtistButtonTapped(_ t: CPNowPlayingTemplate) { }
 }
 ```
+
+Isolate `CPNowPlayingTemplateObserver` to `MainActor`, and remove the scene delegate from `CPNowPlayingTemplate.shared` when the scene disconnects.
 
 ## Communication App Patterns
 
 ### Contact Template
 
+`CPContact(name:image:)` expects a `String`, so format `PersonNameComponents` with `formatted(_:)` before constructing the contact.
+
 ```swift
-let contact = CPContact(
-    name: PersonNameComponents(givenName: "Jane", familyName: "Doe"),
-    image: UIImage(systemName: "person.circle.fill")!)
+@MainActor
+func showContact(
+    nameComponents: PersonNameComponents,
+    on interfaceController: CPInterfaceController
+) {
+    guard let contactImage = UIImage(systemName: "person.circle.fill"),
+          let phoneImage = UIImage(systemName: "phone.fill"),
+          let messageImage = UIImage(systemName: "message.fill") else {
+        return
+    }
 
-contact.actions = [
-    CPButton(image: UIImage(systemName: "phone.fill")!) { _ in },
-    CPButton(image: UIImage(systemName: "message.fill")!) { _ in }
-]
+    let formattedName = nameComponents.formatted(.name(style: .medium))
+    let contact = CPContact(name: formattedName, image: contactImage)
+    contact.actions = [
+        CPButton(image: phoneImage) { _ in },
+        CPButton(image: messageImage) { _ in }
+    ]
 
-let contactTemplate = CPContactTemplate(contact: contact)
-interfaceController?.pushTemplate(contactTemplate, animated: true,
-                                  completion: nil)
+    let contactTemplate = CPContactTemplate(contact: contact)
+    interfaceController.pushTemplate(contactTemplate, animated: true, completion: nil)
+}
 ```
 
 ### Assistant Cell for Calls
@@ -499,35 +554,41 @@ func showOrderSummary(interfaceController: CPInterfaceController) {
 
 ## Session Configuration and Vehicle Limits
 
-Query `CPSessionConfiguration` to adapt content to vehicle constraints.
+Query `CPSessionConfiguration` to adapt content to vehicle constraints. Retain the `CPSessionConfiguration` instance and implement `CPSessionConfigurationDelegate` to observe `sessionConfiguration(_:limitedUserInterfacesChanged:)` and `sessionConfiguration(_:contentStyleChanged:)` updates.
 
 ```swift
-func configureForVehicle(sessionConfig: CPSessionConfiguration) {
-    let limits = sessionConfig.limitedUserInterfaces
-    if limits.contains(.keyboard) {
-        // Vehicle is limiting keyboard display -- adapt text entry/search.
-    }
+struct VehicleInterfaceLimits {
+    let limitsKeyboard: Bool
+    let limitsLists: Bool
+    let maxItems: Int
+    let maxSections: Int
+}
 
-    // Always respect template maximums
-    let maxItems = CPListTemplate.maximumItemCount
-    let maxSections = CPListTemplate.maximumSectionCount
+@MainActor
+func configureForVehicle(
+    sessionConfig: CPSessionConfiguration
+) -> VehicleInterfaceLimits {
+    let limits = sessionConfig.limitedUserInterfaces
+    return VehicleInterfaceLimits(
+        limitsKeyboard: limits.contains(.keyboard),
+        limitsLists: limits.contains(.lists),
+        maxItems: CPListTemplate.maximumItemCount,
+        maxSections: CPListTemplate.maximumSectionCount
+    )
 }
 ```
 
 ## Handling Multiple Scenes
 
-An app can have both a phone scene and a CarPlay scene active at the same
-time. Share state via an `@Observable` singleton or similar pattern.
+Share one observable state object between the phone and CarPlay scene
+delegates. Keep template changes and shared UI state on the main actor.
 
 ```swift
+@MainActor
 @Observable
 final class AppState {
     static let shared = AppState()
     var currentPlaylist: Playlist?
     var isPlaying = false
 }
-
-// Both PhoneSceneDelegate and CarPlaySceneDelegate read/write AppState.shared.
-// CPTemplate subclasses are @MainActor -- ensure template mutations happen
-// on the main actor when updating from background threads.
 ```

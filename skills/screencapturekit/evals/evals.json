@@ -1,0 +1,49 @@
+{
+  "skill_name": "screencapturekit",
+  "evals": [
+    {
+      "id": 1,
+      "name": "ios-full-display-and-inapp-recording-setup",
+      "prompt": "Build an iOS 27 screen recording feature in SwiftUI that lets users record either their full device display (even when switching to another app) with optional microphone audio, or just our app with an optional front-camera overlay, and then lets them preview/trim the finished MP4 and save it to Photos. Include the target signing and privacy setup, verification on a real device, and how to diagnose a missing entitlement. Record from the first frame and show how the app can also save the finalized file directly.",
+      "expected_output": "An iOS 27 ScreenCaptureKit design with device provisioning for Screen Recording, usage descriptions, UIBackgroundModes, consent for each capture scope, background audio setup, first-frame recording, in-app camera overlay, editor lifetime and direct add-only Photos export.",
+      "files": [],
+      "assertions": [
+        "Identifies the Screen Recording entitlement (`com.apple.developer.screen-recording`), verifies the signed app and provisioning on device, and checks signing for `SCStreamError.missingEntitlements`.",
+        "Checks SCContentSharingPicker.shared.isAvailable, registers an SCContentSharingPickerObserver, and sets picker.isActive = true before presenting.",
+        "Uses present() for full-display capture and presentForCurrentApplication() for in-app capture, configuring showsCameraControl only for in-app capture.",
+        "Declares UIBackgroundModes screen-capture for background full-display capture and audio plus an active .playAndRecord AVAudioSession for background microphone capture.",
+        "Honors filter.isMicrophoneEnabled when attaching microphone output and attaches SCVideoEffectOutput only for in-app capture when filter.isCameraEnabled is true.",
+        "Attaches SCRecordingOutput before calling startCapture() and waits for recordingOutputDidFinishRecording(_:) before presenting .recordingEditor(_:) or saving to Photos with .addOnly.",
+        "Includes usage descriptions for screen capture, the microphone, the in-app camera and direct add-only Photos writes. Keeps the temporary file until the editor dismisses."
+      ]
+    },
+    {
+      "id": 2,
+      "name": "macos-port-availability-review",
+      "prompt": "A teammate copied our macOS ScreenCaptureKit helper into an iOS 27 target. It calls SCShareableContent.current to pick the main display, builds SCContentFilter(display:excludingWindows:), sets config.captureMicrophone = true and config.minimumFrameInterval = CMTime(value: 1, timescale: 30), calls stream.updateConfiguration(config) mid-stream, takes a single frame with SCScreenshotManager.captureImage, and has no UIBackgroundModes configured. Review what fails on iOS 27 and how to fix each issue.",
+      "expected_output": "A targeted iOS 27 availability review identifying every macOS-only API in the snippet and providing the exact iOS 27 ScreenCaptureKit replacements plus required background mode and stream-recreation pattern.",
+      "files": [],
+      "assertions": [
+        "Flags SCShareableContent and SCContentFilter(display:excludingWindows:) as unavailable on iOS and replaces them with SCContentSharingPicker.shared plus SCContentSharingPickerObserver.",
+        "Flags SCStreamConfiguration.captureMicrophone and minimumFrameInterval as unavailable on iOS, noting microphone capture is user-controlled via showsMicrophoneControl and filter.isMicrophoneEnabled.",
+        "Flags SCStream.updateConfiguration(_:) as unavailable on iOS and states that the stream must be stopped and recreated to change configuration.",
+        "Flags SCScreenshotManager as unavailable on iOS and notes that single-frame capture on iOS must come from an active SCStream screen output checking SCFrameStatus.complete.",
+        "Flags missing UIBackgroundModes screen-capture (and audio if capturing mic in background) and notes missing it causes SCStreamError.missingBackgroundMode when backgrounded."
+      ]
+    },
+    {
+      "id": 3,
+      "name": "replaykit-migration-and-sibling-boundaries",
+      "prompt": "We are raising our iOS app's minimum deployment target to iOS 27. Right now it has a ReplayKit Broadcast Upload Extension for live full-screen streaming, RPScreenRecorder clip buffering for 10-second replays, RPPreviewViewController, plus a separate user photo-gallery browser and a custom video player with Picture-in-Picture. Outline what moves to ScreenCaptureKit and what belongs to adjacent frameworks.",
+      "expected_output": "A boundary-aware migration plan replacing ReplayKit broadcast extensions, clip buffering, and preview UI with iOS 27 ScreenCaptureKit APIs while routing photo-library browsing to PhotoKit and PiP video playback to AVKit.",
+      "files": [],
+      "assertions": [
+        "States that ReplayKit is deprecated in iOS 27 and that ScreenCaptureKit removes the need for a Broadcast Upload Extension by streaming full-display content from the main app with UIBackgroundModes screen-capture.",
+        "Maps RPScreenRecorder clip buffering to SCClipBufferingOutput attached after startCapture(), noting the 15-second maximum rolling buffer and non-interrupting exportClip(to:duration:completionHandler:).",
+        "Maps RPPreviewViewController to SCRecordingEditor or SwiftUI .recordingEditor(_:), without using tvOS-only SCRecordingEditor.Mode.",
+        "Keeps standalone photo-library browsing out of ScreenCaptureKit and routes it to PhotoKit (PhotosPicker / PHPhotoLibrary), using only .addOnly when saving captured media.",
+        "Routes custom video playback and Picture-in-Picture to AVKit rather than expanding playback architecture inside ScreenCaptureKit."
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 ---
 name: speech-recognition
-description: "Transcribe speech to text using Apple's Speech framework. Use when implementing live microphone transcription with AVAudioEngine, recognizing recorded audio files, handling speech and microphone authorization, choosing on-device vs server-backed SFSpeechRecognizer behavior, or adopting SpeechAnalyzer, SpeechTranscriber, DictationTranscriber, AssetInventory, and async result streams on iOS 26+."
+description: "Transcribe live and recorded speech to text with Apple's Speech framework. Use when adopting iOS 26+ SpeechAnalyzer, SpeechTranscriber, DictationTranscriber, and AssetInventory, using iOS 27+ AssetInputSequenceProvider, CaptureInputSequenceProvider, or AnalyzerInputConverter, managing speech and microphone authorization, or supporting SFSpeechRecognizer fallbacks."
 ---
 
 # Speech Recognition
@@ -49,7 +49,7 @@ results, or file/buffer examples.
      activity detection is worth the accuracy/power tradeoff.
 2. Check support before creating the session:
    - `SpeechTranscriber.isAvailable`
-   - `SpeechTranscriber.supportedLocale(equivalentTo:)`
+   - `await SpeechTranscriber.supportedLocale(equivalentTo: locale)`
    - `SpeechTranscriber.installedLocales` / `supportedLocales` when showing
      language choices.
 3. Pick a documented preset:
@@ -58,9 +58,11 @@ results, or file/buffer examples.
    - `.timeIndexedProgressiveTranscription` when playback highlighting needs
      `audioTimeRange`.
 4. Install required assets with `AssetInventory.assetInstallationRequest`.
-5. Convert live audio buffers to
-   `SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith:)` before yielding
-   `AnalyzerInput`.
+5. Select the input path. On iOS 27+ use `AssetInputSequenceProvider` for
+   files, `CaptureInputSequenceProvider` for a microphone, or
+   `AnalyzerInputConverter` for an existing pipeline. On iOS 26, convert
+   live buffers to `SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith:)`
+   before yielding `AnalyzerInput`.
 6. Consume module results from their `AsyncSequence` in a separate task.
 7. Finish explicitly with `finalizeAndFinish(through:)`,
    `finalizeAndFinishThroughEndOfInput()`, or `cancelAndFinishNow()`.
@@ -110,11 +112,10 @@ final class SpeechManager: NSObject, SFSpeechRecognizerDelegate {
 
 ## Authorization
 
-Request **both** speech recognition and microphone permissions before starting
-live transcription. Add these keys to `Info.plist`:
-
-- `NSSpeechRecognitionUsageDescription`
-- `NSMicrophoneUsageDescription`
+For live microphone input, add `NSMicrophoneUsageDescription` and request
+record permission. For `SFSpeechRecognizer` also declare
+`NSSpeechRecognitionUsageDescription` and request speech authorization.
+The following check is for live `SFSpeechRecognizer` sessions.
 
 ```swift
 import Speech
@@ -144,72 +145,55 @@ func requestPermissions() async -> Bool {
 
 ## Live Microphone Transcription
 
-The standard pattern: `AVAudioEngine` captures microphone audio → buffers are
-appended to `SFSpeechAudioBufferRecognitionRequest` → results stream in.
+For a new transcription feature, use [the analyzer input recipes](references/speechanalyzer-patterns.md#live-audio).
+Keep `SFSpeechAudioBufferRecognitionRequest` for a recognizer-backed path.
+Configure the audio session after authorization, start the recognition task,
+and retain it and the request through final delivery.
+
+The iOS 27 tap is throwing and supplies a Sendable, read-only buffer.
+Keep the non-Sendable recognition request on one owner. This adapter moves
+buffers to that owner in order without capturing the request in the tap.
 
 ```swift
-import Speech
 import AVFoundation
+import Speech
 
-final class LiveTranscriber {
-    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))!
-    private let audioEngine = AVAudioEngine()
-    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var recognitionTask: SFSpeechRecognitionTask?
+enum CaptureFailure: Error { case inputOverrun }
 
-    func startTranscribing() throws {
-        // Cancel any in-progress task
-        recognitionTask?.cancel()
-        recognitionTask = nil
-
-        // Configure audio session
-        let audioSession = AVAudioSession.sharedInstance()
-        try audioSession.setCategory(.record, mode: .measurement, options: .duckOthers)
-        try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
-
-        // Create request
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        self.recognitionRequest = request
-
-        // Start recognition task
-        recognitionTask = recognizer.recognitionTask(with: request) { result, error in
-            if let result {
-                let text = result.bestTranscription.formattedString
-                print("Transcription: \(text)")
-
-                if result.isFinal {
-                    self.stopTranscribing()
-                }
-            }
-            if let error {
-                print("Recognition error: \(error)")
-                self.stopTranscribing()
-            }
+@available(iOS 27, *)
+nonisolated func installRecognitionTap(
+    on node: AVAudioInputNode,
+    into sink: AsyncThrowingStream<AVReadOnlyAudioPCMBuffer, any Error>.Continuation
+) throws {
+    try node.installAudioTap(
+        onBus: 0, bufferSize: 1024, format: node.outputFormat(forBus: 0)
+    ) { buffer, _ in
+        if case .dropped = sink.yield(buffer) {
+            sink.finish(throwing: CaptureFailure.inputOverrun)
         }
-
-        // Install audio tap
-        let inputNode = audioEngine.inputNode
-        let recordingFormat = inputNode.outputFormat(forBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) {
-            buffer, _ in
-            request.append(buffer)
-        }
-
-        audioEngine.prepare()
-        try audioEngine.start()
     }
+}
 
-    func stopTranscribing() {
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
-        recognitionRequest?.endAudio()
-        recognitionRequest = nil
-        recognitionTask?.cancel()
-        recognitionTask = nil
+@available(iOS 27, *)
+func feedRecognizer(
+    _ request: SFSpeechAudioBufferRecognitionRequest,
+    from stream: AsyncThrowingStream<AVReadOnlyAudioPCMBuffer, any Error>
+) async throws {
+    defer { request.endAudio() }
+    for try await buffer in stream {
+        try Task.checkCancellation()
+        request.append(AVAudioPCMBuffer(copying: buffer))
     }
 }
 ```
+
+Create a bounded stream with `.makeStream(bufferingPolicy: .bufferingOldest(32))`.
+Start the consumer before the engine. Treat dropped audio as a failed segment.
+On iOS 26 keep `installTap(onBus:bufferSize:format:block:)` in the fallback.
+Use one shutdown path for stop, failed start, interruption, rollover and error.
+Stop the engine, remove the installed tap, finish the stream and drain the
+consumer. Let `endAudio()` request final recognition. Cancel the recognition
+task only when abandoning it, then release the task and deactivate the session.
 
 ## Pre-Recorded Audio File Recognition
 
@@ -268,7 +252,7 @@ state across tasks.
 
 ### Partial vs final results
 
-With `shouldReportPartialResults`, replace the displayed partial transcript until `SFSpeechRecognitionResult.isFinal` commits it. This is separate from `SpeechTranscriber.Result.isFinal`, whose volatile attributed range must be replaced by the final result for that range. The live example and [references/speechanalyzer-patterns.md](references/speechanalyzer-patterns.md) contain the canonical loops.
+With `shouldReportPartialResults`, replace the displayed partial transcript until `SFSpeechRecognitionResult.isFinal` commits it. This is separate from `SpeechTranscriber.Result.isFinal`, whose volatile attributed range must be replaced by the final result for that range. See [handling results](references/speechanalyzer-patterns.md#handling-results) for the replacement loop.
 
 ### Accessing alternative transcriptions and confidence
 
@@ -308,9 +292,9 @@ request.contextualStrings = ["SwiftUI", "Xcode", "CloudKit"]
 
 | Mistake | Fix |
 |---|---|
-| Live audio requests only speech authorization | Require both speech and microphone permission. |
+| Live `SFSpeechRecognizer` requests only speech authorization | Request both speech and microphone permission. |
 | Recognizer availability is checked once | Observe delegate availability changes and model loss of service. |
-| Final/error/rollover paths perform different cleanup | Use one `stopTranscribing()` owner for engine stop, tap removal, `endAudio`, and task cancellation. |
+| Final/error/rollover paths perform different cleanup | Use one owner for engine stop, tap removal, `endAudio`, and task cancellation. |
 | On-device mode is forced for every locale | Check `supportsOnDeviceRecognition` and provide a fallback. |
 | One `SFSpeechRecognizer` task is used for long-form capture | Prefer SpeechAnalyzer on iOS 26+ or roll bounded segments while preserving committed transcript. |
 | Finishing analyzer input is treated as session completion | Explicitly finalize through the last sample or cancel-and-finish. |
@@ -321,7 +305,7 @@ Load [references/speechanalyzer-patterns.md](references/speechanalyzer-patterns.
 
 ## Review Checklist
 
-- [ ] `NSSpeechRecognitionUsageDescription` is in Info.plist
+- [ ] `NSSpeechRecognitionUsageDescription` is in Info.plist for `SFSpeechRecognizer`
 - [ ] `NSMicrophoneUsageDescription` is in Info.plist (if using live audio)
 - [ ] Authorization is requested before starting recognition
 - [ ] `SFSpeechRecognizerDelegate` is set to handle `availabilityDidChange`
@@ -339,6 +323,10 @@ Load [references/speechanalyzer-patterns.md](references/speechanalyzer-patterns.
 
 ## References
 
+- [Speech updates](https://sosumi.ai/documentation/updates/speech)
+- [CaptureInputSequenceProvider](https://sosumi.ai/documentation/speech/captureinputsequenceprovider)
+- [AssetInputSequenceProvider](https://sosumi.ai/documentation/speech/assetinputsequenceprovider)
+- [AnalyzerInputConverter](https://sosumi.ai/documentation/speech/analyzerinputconverter)
 - [Speech framework](https://sosumi.ai/documentation/speech)
 - [SpeechAnalyzer](https://sosumi.ai/documentation/speech/speechanalyzer)
 - [SpeechTranscriber](https://sosumi.ai/documentation/speech/speechtranscriber)

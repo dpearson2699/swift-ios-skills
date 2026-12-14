@@ -105,5 +105,5 @@ time. For a release audit, quote the current guidelines directly.
 ## References
 
 - [App Store Review Guidelines](https://developer.apple.com/app-store/review/guidelines/) -- use the original Apple URL because this guidelines page is not reliably available through Sosumi.
-- [StoreKit External Purchase Link Entitlement](https://sosumi.ai/documentation/bundleresources/entitlements/com_apple_developer_storekit_external-purchase-link)
+- [StoreKit External Purchase Link Entitlement](https://sosumi.ai/documentation/bundleresources/entitlements/com.apple.developer.storekit.external-purchase-link)
 - [StoreKit External Purchase](https://sosumi.ai/documentation/storekit/external-purchase)

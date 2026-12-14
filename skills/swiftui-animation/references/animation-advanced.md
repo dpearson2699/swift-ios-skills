@@ -6,7 +6,7 @@ Covers material beyond the SKILL.md summary.
 ## Contents
 
 - [CustomAnimation Protocol (iOS 17+)](#customanimation-protocol-ios-17)
-- [Spring Type -- All Initializer Variants](#spring-type-all-initializer-variants)
+- [Spring Type -- All Initializer Variants](#spring-type----all-initializer-variants)
 - [UnitCurve Types (iOS 17+)](#unitcurve-types-ios-17)
 - [PhaseAnimator Deep Patterns](#phaseanimator-deep-patterns)
 - [KeyframeAnimator Multi-Track Examples](#keyframeanimator-multi-track-examples)
@@ -491,6 +491,8 @@ Use `.animation(_:body:)` when only selected modifiers should animate.
 Use `.animation(_:value:)` when a single value change should drive the view's
 animatable modifiers together. Use `.transaction(_:body:)` when you need to
 scope transaction overrides rather than attach one animation.
+
+When explicit `withAnimation` inside a `List` or heavily updating container gets interrupted by unrelated parent rebuilds, move the animation closer to the affected leaf view with `.animation(_:body:)` or `.animation(_:value:)` to isolate the animated property from container churn ([debugging case study](https://fatbobman.com/en/posts/debugging-notes-on-two-swiftui-animation-bugs/)).
 
 ```swift
 CardView(isExpanded: isExpanded)

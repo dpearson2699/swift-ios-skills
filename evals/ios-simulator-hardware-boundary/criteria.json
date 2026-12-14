@@ -19,7 +19,7 @@
     },
     {
       "name": "APNs boundary",
-      "description": "States that real APNs delivery must be verified on a device and that `simctl push` is only local payload/display handling.",
+      "description": "Separates local `simctl push` testing from sandbox APNs on supported simulators and verifies release delivery on a device.",
       "max_score": 20
     },
     {

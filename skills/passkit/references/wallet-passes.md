@@ -224,20 +224,39 @@ contents except the authentication token and serial number.
 
 ### Checking for Updates In-App
 
+[`PKPassLibrary`](https://sosumi.ai/documentation/passkit/pkpasslibrary)
+requires single-threaded access. Create and use this instance on the
+main actor. A missing pass and a rejected update need different handling.
+
 ```swift
 import PassKit
 
-let library = PKPassLibrary()
+enum PassUpdateError: Error {
+    case libraryUnavailable
+}
 
-// Replace an existing pass with updated data
-func updatePass(newPassData: Data) {
-    guard let updatedPass = try? PKPass(data: newPassData) else { return }
-    if library.containsPass(updatedPass) {
-        let replaced = library.replacePass(with: updatedPass)
-        if !replaced {
-            // Fall back to add-pass UI or report a recoverable update failure.
-        }
+enum PassUpdateOutcome {
+    case replaced
+    case notInLibrary(PKPass)
+    case updateRejected(PKPass)
+}
+
+@MainActor
+func updatePass(
+    newPassData: Data,
+    in library: PKPassLibrary
+) throws -> PassUpdateOutcome {
+    guard PKPassLibrary.isPassLibraryAvailable() else {
+        throw PassUpdateError.libraryUnavailable
     }
+    let updatedPass = try PKPass(data: newPassData)
+    guard library.containsPass(updatedPass) else {
+        return .notInLibrary(updatedPass)
+    }
+    guard library.replacePass(with: updatedPass) else {
+        return .updateRejected(updatedPass)
+    }
+    return .replaced
 }
 ```
 

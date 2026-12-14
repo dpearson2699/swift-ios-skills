@@ -7,7 +7,7 @@ covered in the main SKILL.md.
 
 - [tvOS Focus](#tvos-focus)
 - [watchOS Focus](#watchos-focus)
-- [visionOS Focus](#visionos-focus)
+- [visionOS Focus and Hover](#visionos-focus-and-hover)
 - [macOS Focus](#macos-focus)
 
 ## tvOS Focus
@@ -84,7 +84,7 @@ item at the wrong vertical position.
 watchOS uses the **Digital Crown** as its primary navigation input alongside
 touch. SwiftUI provides `digitalCrownRotation(_:)` to track crown input.
 
-Docs: [digitalCrownRotation](https://sosumi.ai/documentation/swiftui/view/digitalcrownrotation(_:from:through:sensitivity:iscontinuous:ishapticfeedbackenabled:))
+See [digitalCrownRotation](https://sosumi.ai/documentation/swiftui/view/digitalcrownrotation(_:from:through:by:sensitivity:iscontinuous:ishapticfeedbackenabled:)) for the full modifier signature.
 
 ```swift
 struct CrownScrollView: View {

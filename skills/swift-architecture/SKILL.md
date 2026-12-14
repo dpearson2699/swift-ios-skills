@@ -129,6 +129,6 @@ For `ObservableObject` to Observation, preserve the same owner and mutation isol
 
 ## References
 
-- Detailed pattern structures: [references/architecture-patterns.md](references/architecture-patterns.md)
+- [Choose a module structure or plan an MVVM, MVI, TCA, Clean Architecture, Coordinator or VIPER migration](references/architecture-patterns.md)
 - Apple: [Observation](https://sosumi.ai/documentation/observation) · [Migrating from ObservableObject to Observable](https://sosumi.ai/documentation/swiftui/migrating-from-the-observable-object-protocol-to-the-observable-macro)
 - TCA: [ComposableArchitecture](https://sosumi.ai/external/https://swiftpackageindex.com/pointfreeco/swift-composable-architecture/main/documentation/composablearchitecture)

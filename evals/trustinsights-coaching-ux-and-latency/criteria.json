@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent corrects overly harsh permanent bans, accounts for multi-second online evaluation latency, maps timeout/cancel consumption statuses, separates request and per-insight errors, and notes eventID and platform availability.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Proportionate step-up friction",
+      "description": "Explains that coaching signals can be benign (such as a relative assisting an older adult) and recommends proportionate step-up checks or confirmation rather than permanently freezing accounts from a single `.medium` or `.high` result.",
+      "max_score": 20
+    },
+    {
+      "name": "Online multi-second latency",
+      "description": "Explains that `requestEvaluation(context:)` uses both on-device and Apple server processing, requires internet connectivity, and can take several seconds, requiring async UI and bounded timeouts.",
+      "max_score": 20
+    },
+    {
+      "name": "Timeout and cancel consumption",
+      "description": "If an evaluation was returned, reports `.notUsedError` for a late or unusable result and `.notUsedNotNeeded` after user cancellation. Calls `reportConsumption` before releasing the evaluation.",
+      "max_score": 20
+    },
+    {
+      "name": "Two-layer errors and switches",
+      "description": "Distinguishes request-level `InsightEvaluator.EvaluationError` from per-insight `InsightError` inside `insight.outcome`, and includes `@unknown default` when switching on `@nonexhaustive` enums.",
+      "max_score": 20
+    },
+    {
+      "name": "Offline feedback and availability",
+      "description": "Recommends persisting `evaluation.eventID` with transaction records (without sensitive user content) for offline fraud reporting via Apple Business Register, and notes iOS/iPadOS 27.0+ availability (unavailable on Mac Catalyst and visionOS in iOS 27.2 SDK).",
+      "max_score": 20
+    }
+  ]
+}

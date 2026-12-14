@@ -1,6 +1,6 @@
 ---
 name: relevancekit
-description: "Increase widget visibility on Apple Watch using RelevanceKit. Use when providing contextual relevance signals for watchOS widgets, declaring time-based or location-based relevance, combining multiple relevance providers, helping the system surface the right widget at the right time on watchOS 26, or routing mixed RelevanceKit/WidgetKit/HealthKit/MapKit Smart Stack scope."
+description: "Increase Apple Watch Smart Stack widget visibility using RelevanceKit on watchOS 26+. Use when supplying time, location, fitness, sleep, or hardware relevance signals for watchOS widgets, combining multiple relevance providers, or coordinating Smart Stack relevance alongside WidgetKit timelines."
 ---
 
 # RelevanceKit
@@ -8,9 +8,7 @@ description: "Increase widget visibility on Apple Watch using RelevanceKit. Use 
 Provide on-device contextual clues that increase a widget's visibility in the
 Apple Watch Smart Stack. RelevanceKit tells the system *when* a widget is
 relevant by time, location, fitness state, sleep schedule, or connected hardware.
-Targets Swift 6.3 / watchOS 26+.
-
-> **Beta-sensitive.** Re-check Apple documentation before making strong RelevanceKit availability or behavior claims.
+Targets Swift 6.4 / watchOS 26+.
 
 See [references/relevancekit-patterns.md](references/relevancekit-patterns.md) for complete relevant-widget, timeline provider, grouping, preview, and permission patterns.
 
@@ -107,18 +105,16 @@ provides relevance.
 ### Option 1: Timeline Provider with Relevance
 
 Add a `relevance()` method to an existing `AppIntentTimelineProvider`. This
-approach shares code across iOS and watchOS while adding watchOS Smart Stack
-intelligence.
+approach shares code across iOS and watchOS. Keep the existing timeline, snapshot,
+placeholder and watchOS `recommendations()` implementations.
 
 ```swift
 struct MyProvider: AppIntentTimelineProvider {
-    // ... snapshot, timeline, placeholder ...
-
     func relevance() async -> WidgetRelevance<MyWidgetIntent> {
-        let attributes = events.map { event in
+        let attributes = events.filter { $0.startDate <= $0.endDate }.map { event in
             let context = RelevantContext.date(
-                from: event.startDate,
-                to: event.endDate
+                range: event.startDate...event.endDate,
+                kind: .scheduled
             )
             return WidgetRelevanceAttribute(
                 configuration: MyWidgetIntent(event: event),
@@ -132,7 +128,7 @@ struct MyProvider: AppIntentTimelineProvider {
 
 ### Option 2: RelevanceEntriesProvider (watchOS 26+)
 
-Build a widget that only appears when conditions match. The system calls
+Suggest a widget when conditions match. The system decides whether to show it and calls
 `relevance()` to learn *when* the widget matters, then calls `entry()` with
 the matching configuration to get render data.
 
@@ -194,8 +190,8 @@ RelevantContext.date(eventDate)
 | Kind | Use |
 |---|---|
 | `.default` | General time relevance |
-| `.scheduled` | A scheduled event (meeting, flight) |
-| `.informational` | Information relevant around a time (weather forecast) |
+| `.scheduled` | Give an important or actionable event higher priority, such as a meeting |
+| `.informational` | Give passive content such as a weather forecast slightly lower priority |
 
 ```swift
 RelevantContext.date(meetingStart, kind: .scheduled)
@@ -203,15 +199,10 @@ RelevantContext.date(meetingStart, kind: .scheduled)
 
 ### Date Range
 
+Use [`date(range:kind:)`](https://sosumi.ai/documentation/relevancekit/relevantcontext/date(range:kind:)) when the start and end are known. Validate their order before building a closed range. If you already have a `DateInterval`, pass it to `date(interval:kind:)`.
+
 ```swift
-// Using from/to
-RelevantContext.date(from: startDate, to: endDate)
-
-// Using DateInterval
-RelevantContext.date(interval: dateInterval, kind: .scheduled)
-
-// Using ClosedRange
-RelevantContext.date(range: startDate...endDate, kind: .default)
+let context = RelevantContext.date(range: startDate...endDate, kind: .scheduled)
 ```
 
 ## Location-Based Relevance
@@ -403,19 +394,21 @@ system has relevance data between timeline refreshes.
 ```swift
 import AppIntents
 
-func updateRelevantIntents() async {
-    let intents = events.map { event in
+nonisolated func updateRelevantIntents(for events: [Event]) async {
+    let intents = events.filter { $0.start <= $0.end }.map { event in
         RelevantIntent(
             MyWidgetIntent(event: event),
             widgetKind: "com.example.events",
-            relevance: RelevantContext.date(from: event.start, to: event.end)
+            relevance: RelevantContext.date(range: event.start...event.end, kind: .scheduled)
         )
     }
     try? await RelevantIntentManager.shared.updateRelevantIntents(intents)
 }
 ```
 
-Call this whenever relevance data changes -- not only during timeline refreshes.
+Call this whenever relevance data changes. Pass event values that conform to
+`Sendable` and build the intents in the `nonisolated` helper so a main-actor
+app can send them to the manager.
 
 ### Previewing Relevant Widgets
 

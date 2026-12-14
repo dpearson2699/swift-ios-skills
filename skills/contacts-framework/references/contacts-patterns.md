@@ -185,14 +185,17 @@ struct MultiContactPicker: UIViewControllerRepresentable {
         return picker
     }
 
-    func updateUIViewController(_ uiViewController: CNContactPickerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: CNContactPickerViewController, context: Context) {
+        context.coordinator.parent = self
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
-    final class Coordinator: NSObject, CNContactPickerDelegate {
-        let parent: MultiContactPicker
+    @MainActor
+    final class Coordinator: NSObject, @MainActor CNContactPickerDelegate {
+        var parent: MultiContactPicker
 
         init(_ parent: MultiContactPicker) {
             self.parent = parent
@@ -212,6 +215,9 @@ struct MultiContactPicker: UIViewControllerRepresentable {
 Configure the picker to only return email addresses.
 
 ```swift
+import SwiftUI
+import ContactsUI
+
 struct EmailPicker: UIViewControllerRepresentable {
     @Binding var selectedEmail: String?
 
@@ -228,14 +234,17 @@ struct EmailPicker: UIViewControllerRepresentable {
         return picker
     }
 
-    func updateUIViewController(_ uiViewController: CNContactPickerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: CNContactPickerViewController, context: Context) {
+        context.coordinator.parent = self
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
-    final class Coordinator: NSObject, CNContactPickerDelegate {
-        let parent: EmailPicker
+    @MainActor
+    final class Coordinator: NSObject, @MainActor CNContactPickerDelegate {
+        var parent: EmailPicker
 
         init(_ parent: EmailPicker) {
             self.parent = parent
@@ -396,14 +405,22 @@ small Swift wrapper; otherwise, refetch on change notifications.
 
 ### Watching for Real-Time Changes
 
+Run `observeChanges` inside a view `.task` or a stored cancellable `Task` so
+cancelling the task ends observation automatically.
+
 ```swift
-func observeChanges(handler: @escaping () -> Void) -> NSObjectProtocol {
-    NotificationCenter.default.addObserver(
-        forName: .CNContactStoreDidChange,
-        object: nil,
-        queue: .main
-    ) { _ in
-        handler()
+import Contacts
+import Foundation
+
+@MainActor
+func observeChanges(
+    center: NotificationCenter = .default,
+    handler: @escaping @MainActor () async -> Void
+) async {
+    let changes = center.notifications(named: .CNContactStoreDidChange)
+        .map { _ in () }
+    for await _ in changes {
+        await handler()
     }
 }
 ```

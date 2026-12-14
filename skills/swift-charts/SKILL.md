@@ -1,6 +1,6 @@
 ---
 name: swift-charts
-description: "Implement, review, or improve data visualizations using Swift Charts. Use when building bar, line, area, point, pie, donut, or iOS 26 3D charts; when adding chart selection, scrolling, annotations, axes, scales, legends, or foregroundStyle grouping; when plotting functions with BarPlot, LinePlot, AreaPlot, PointPlot, Chart3D, or SurfacePlot; or when creating heat maps, Gantt charts, grouped bars, sparklines, threshold lines, or spatial visualizations."
+description: "Build and review data visualizations in Apple apps with Swift Charts. Use when creating bar, line, area, point, pie, donut, heat map, or iOS 26+ 3D charts, plotting functions with LinePlot, AreaPlot, Chart3D, or SurfacePlot, or configuring interactive selection, scrollable axes, custom scales, annotations, legends, and foregroundStyle grouping."
 ---
 
 # Swift Charts
@@ -185,7 +185,7 @@ Chart(data, id: \.name) { item in
 // Multiple AxisMarks compositions (different intervals for grid vs. labels)
 .chartXAxis {
     AxisMarks(values: .stride(by: .day)) { _ in AxisGridLine() }
-    AxisMarks(values: .stride(by: .week)) { _ in
+    AxisMarks(values: .stride(by: .weekOfYear)) { _ in
         AxisTick()
         AxisValueLabel(format: .dateTime.week())
     }
@@ -479,7 +479,7 @@ before comparing it to a category label.
 
 ## References
 
-- Extended patterns: [references/charts-patterns.md](references/charts-patterns.md)
+- [Implement interactive selection, scrolling, multi-series charts and accessible 3D plots](references/charts-patterns.md)
 - Apple docs: [Swift Charts](https://sosumi.ai/documentation/charts)
 - Apple docs: [Creating a chart using Swift Charts](https://sosumi.ai/documentation/charts/Creating-a-chart-using-Swift-Charts)
 - Apple docs: [Swift Charts updates](https://sosumi.ai/documentation/updates/swiftcharts)

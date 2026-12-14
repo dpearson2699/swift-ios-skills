@@ -17,8 +17,8 @@
     },
     {
       "id": 2,
-      "prompt": "Review an AVCaptureSession controller that calls beginConfiguration() on the main actor, can return before commitConfiguration(), starts the session in Task.detached, and stops it from another queue when the SwiftUI view disappears. Provide a corrected lifecycle design.",
-      "expected_output": "A camera-session correction that serializes configuration and start/stop operations on one non-main executor, balances configuration transactions, checks addability, and keeps the representable limited to preview display.",
+      "prompt": "Review an AVCaptureSession controller that calls beginConfiguration() on the main actor, can return before commitConfiguration(), starts the session in Task.detached, and stops it from another queue when the SwiftUI view disappears. Provide a corrected lifecycle design covering when to request camera permission, how to handle failed input or output setup, and what the SwiftUI preview should own.",
+      "expected_output": "A camera-session correction that serializes configuration and start/stop operations on one non-main executor, gates camera permission before configuration, balances configuration transactions, checks addability, and keeps the representable limited to preview display.",
       "files": [],
       "expectations": [
         "Requires one dedicated serial executor or queue to own configuration, startRunning(), and stopRunning().",

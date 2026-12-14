@@ -16,16 +16,18 @@ Overflow reference for the `core-nfc` skill. Contains advanced patterns that exc
 
 ## ISO 7816 APDU Commands
 
-Send APDU commands to ISO 7816-compliant smart cards and tags:
+Send APDU commands to ISO 7816-compliant smart cards and tags. Annotate each
+response as `NFCISO7816ResponseAPDU` to select the async overload, verify both
+status words on every command, and invalidate `NFCTagReaderSession` once after
+reading finishes or fails.
 
 ```swift
 import CoreNFC
 
 func readISO7816(
-    tag: NFCISO7816Tag,
+    tag: sending any NFCISO7816Tag,
     session: NFCTagReaderSession
-) {
-    // Select application by AID
+) async -> Data? {
     let selectAID = NFCISO7816APDU(
         instructionClass: 0x00,
         instructionCode: 0xA4,
@@ -35,13 +37,16 @@ func readISO7816(
         expectedResponseLength: -1
     )
 
-    tag.sendCommand(apdu: selectAID) { data, sw1, sw2, error in
-        guard error == nil, sw1 == 0x90, sw2 == 0x00 else {
+    do {
+        let selectResponse: NFCISO7816ResponseAPDU = try await tag.sendCommand(
+            apdu: selectAID
+        )
+        guard selectResponse.statusWord1 == 0x90,
+              selectResponse.statusWord2 == 0x00 else {
             session.invalidate(errorMessage: "Select failed.")
-            return
+            return nil
         }
 
-        // Read binary
         let readBinary = NFCISO7816APDU(
             instructionClass: 0x00,
             instructionCode: 0xB0,
@@ -51,15 +56,22 @@ func readISO7816(
             expectedResponseLength: 256
         )
 
-        tag.sendCommand(apdu: readBinary) { data, sw1, sw2, error in
-            guard error == nil else {
-                session.invalidate(errorMessage: "Read failed.")
-                return
-            }
-            print("Read \(data.count) bytes, SW: \(sw1) \(sw2)")
-            session.alertMessage = "Tag read successfully."
-            session.invalidate()
+        let readResponse: NFCISO7816ResponseAPDU = try await tag.sendCommand(
+            apdu: readBinary
+        )
+        guard readResponse.statusWord1 == 0x90,
+              readResponse.statusWord2 == 0x00 else {
+            session.invalidate(errorMessage: "Read failed.")
+            return nil
         }
+
+        let payload = readResponse.payload ?? Data()
+        session.alertMessage = "Read \(payload.count) bytes."
+        session.invalidate()
+        return payload
+    } catch {
+        session.invalidate(errorMessage: "Read failed.")
+        return nil
     }
 }
 ```
@@ -76,34 +88,41 @@ func readISO7816(
 
 ## ISO 15693 Tag Reading
 
-```swift
-func readISO15693(
-    tag: NFCISO15693Tag,
-    session: NFCTagReaderSession
-) {
-    // Read a single block
-    tag.readSingleBlock(
-        requestFlags: [.highDataRate, .address],
-        blockNumber: 0
-    ) { data, error in
-        guard let data, error == nil else {
-            session.invalidate(errorMessage: "Read failed.")
-            return
-        }
-        print("Block 0: \(data.map { String(format: "%02x", $0) }.joined())")
-    }
+Await single-block and multi-block reads sequentially and return the data so
+the caller updates and invalidates `NFCTagReaderSession` once after reading
+finishes or fails.
 
-    // Read multiple blocks
-    tag.readMultipleBlocks(
-        requestFlags: [.highDataRate, .address],
+```swift
+struct ISO15693ReadResult: Sendable {
+    let firstBlock: Data
+    let blocks: [Data]
+}
+
+func readISO15693(
+    tag: sending any NFCISO15693Tag
+) async throws -> ISO15693ReadResult {
+    let flags: NFCISO15693RequestFlag = [.highDataRate, .address]
+    let firstBlock = try await tag.readSingleBlock(
+        requestFlags: flags,
+        blockNumber: 0
+    )
+    let blocks = try await tag.readMultipleBlocks(
+        requestFlags: flags,
         blockRange: NSRange(location: 0, length: 4)
-    ) { blocks, error in
-        guard let blocks, error == nil else { return }
-        for (index, block) in blocks.enumerated() {
-            print("Block \(index): \(block.count) bytes")
-        }
-        session.alertMessage = "Read \(blocks.count) blocks."
+    )
+    return ISO15693ReadResult(firstBlock: firstBlock, blocks: blocks)
+}
+
+func finishISO15693Read(
+    tag: sending any NFCISO15693Tag,
+    session: NFCTagReaderSession
+) async {
+    do {
+        let result = try await readISO15693(tag: tag)
+        session.alertMessage = "Read \(result.firstBlock.count) bytes and \(result.blocks.count) blocks."
         session.invalidate()
+    } catch {
+        session.invalidate(errorMessage: "Read failed.")
     }
 }
 ```
@@ -123,43 +142,44 @@ tag.getSystemInfo(requestFlags: [.highDataRate, .address]) {
 
 ```swift
 func readMiFare(
-    tag: NFCMiFareTag,
+    tag: sending any NFCMiFareTag,
     session: NFCTagReaderSession
-) {
-    // Identify MIFARE family
+) async -> Data? {
     switch tag.mifareFamily {
     case .ultralight:
-        readMiFareUltralight(tag: tag, session: session)
+        return await readMiFareUltralight(tag: tag, session: session)
     case .desfire:
         session.invalidate(
             errorMessage: "Use app-specific DESFire commands for this card."
         )
+        return nil
     case .plus:
-        print("MIFARE Plus tag detected")
+        session.alertMessage = "MIFARE Plus tag detected."
         session.invalidate()
+        return nil
     case .unknown:
-        print("Unknown MIFARE tag")
-        session.invalidate()
+        session.invalidate(errorMessage: "Unsupported MIFARE tag.")
+        return nil
     @unknown default:
-        session.invalidate()
+        session.invalidate(errorMessage: "Unsupported MIFARE tag.")
+        return nil
     }
 }
 
 func readMiFareUltralight(
-    tag: NFCMiFareTag,
+    tag: sending any NFCMiFareTag,
     session: NFCTagReaderSession
-) {
-    // READ command: reads 4 pages starting at page 4
+) async -> Data? {
     let readCommand = Data([0x30, 0x04])
 
-    tag.sendMiFareCommand(commandPacket: readCommand) { data, error in
-        guard error == nil else {
-            session.invalidate(errorMessage: "Read failed.")
-            return
-        }
-        print("Read \(data.count) bytes from MIFARE Ultralight")
-        session.alertMessage = "Tag read successfully."
+    do {
+        let data = try await tag.sendMiFareCommand(commandPacket: readCommand)
+        session.alertMessage = "Read \(data.count) bytes."
         session.invalidate()
+        return data
+    } catch {
+        session.invalidate(errorMessage: "Read failed.")
+        return nil
     }
 }
 ```
@@ -172,21 +192,17 @@ Info.plist. Each system code must be explicit; wildcard values are not allowed.
 
 ```swift
 func readFeliCa(
-    tag: NFCFeliCaTag,
+    tag: sending any NFCFeliCaTag,
     session: NFCTagReaderSession
-) {
-    tag.requestSystemCode { systemCodes, error in
-        guard error == nil else {
-            session.invalidate(errorMessage: "System code request failed.")
-            return
-        }
-
-        let codes = systemCodes.map {
-            $0.map { String(format: "%02x", $0) }.joined()
-        }
-        print("FeliCa system codes: \(codes.joined(separator: ", "))")
+) async -> [Data]? {
+    do {
+        let systemCodes = try await tag.requestSystemCode()
         session.alertMessage = "FeliCa tag read successfully."
         session.invalidate()
+        return systemCodes
+    } catch {
+        session.invalidate(errorMessage: "System code request failed.")
+        return nil
     }
 }
 ```
@@ -237,8 +253,12 @@ func processRecord(_ record: NFCNDEFPayload) {
     case .nfcWellKnown:
         if let url = record.wellKnownTypeURIPayload() {
             print("URL: \(url)")
-        } else if let (text, locale) = record.wellKnownTypeTextPayload() {
-            print("Text (\(locale)): \(text)")
+        } else {
+            let (text, locale) = record.wellKnownTypeTextPayload()
+            if let text {
+                let localeID = locale?.identifier ?? "unknown"
+                print("Text (\(localeID)): \(text)")
+            }
         }
     case .absoluteURI:
         print(String(decoding: record.payload, as: UTF8.self))
@@ -259,11 +279,12 @@ the only application payload.
 
 ```swift
 func writeIfFits(
-    message: NFCNDEFMessage,
-    to tag: any NFCNDEFTag,
+    message: sending NFCNDEFMessage,
+    to tag: sending any NFCNDEFTag,
     session: NFCNDEFReaderSession
-) {
-    tag.queryNDEFStatus { status, capacity, error in
+) async {
+    do {
+        let (status, capacity) = try await tag.queryNDEFStatus()
         guard status == .readWrite else {
             session.invalidate(errorMessage: "Tag is not writable.")
             return
@@ -278,16 +299,11 @@ func writeIfFits(
             return
         }
 
-        tag.writeNDEF(message) { error in
-            if let error {
-                session.invalidate(
-                    errorMessage: "Write failed: \(error.localizedDescription)"
-                )
-            } else {
-                session.alertMessage = "Written \(messageLength) bytes."
-                session.invalidate()
-            }
-        }
+        try await tag.writeNDEF(message)
+        session.alertMessage = "Written \(messageLength) bytes."
+        session.invalidate()
+    } catch {
+        session.invalidate(errorMessage: "Write failed.")
     }
 }
 ```
@@ -298,25 +314,25 @@ Lock a tag to make it permanently read-only. This is irreversible.
 
 ```swift
 func lockTag(
-    _ tag: any NFCNDEFTag,
+    _ tag: sending any NFCNDEFTag,
     session: NFCNDEFReaderSession
-) {
-    tag.queryNDEFStatus { status, _, error in
-        guard status == .readWrite else {
+) async {
+    do {
+        let (status, _) = try await tag.queryNDEFStatus()
+        switch status {
+        case .readWrite:
+            try await tag.writeLock()
+            session.alertMessage = "Tag locked permanently."
+            session.invalidate()
+        case .readOnly:
             session.invalidate(errorMessage: "Tag is already read-only.")
-            return
+        case .notSupported:
+            session.invalidate(errorMessage: "Tag is not NDEF compliant.")
+        @unknown default:
+            session.invalidate(errorMessage: "Tag cannot be locked.")
         }
-
-        tag.writeLock { error in
-            if let error {
-                session.invalidate(
-                    errorMessage: "Lock failed: \(error.localizedDescription)"
-                )
-            } else {
-                session.alertMessage = "Tag locked permanently."
-                session.invalidate()
-            }
-        }
+    } catch {
+        session.invalidate(errorMessage: "Lock failed.")
     }
 }
 ```
@@ -370,16 +386,26 @@ extension NFCScannerModel: NFCNDEFReaderSessionDelegate {
         _ session: NFCNDEFReaderSession,
         didDetectNDEFs messages: [NFCNDEFMessage]
     ) {
-        Task { @MainActor in
-            for message in messages {
-                for record in message.records {
-                    if let url = record.wellKnownTypeURIPayload() {
-                        scannedURL = url
-                    }
-                    if let (text, _) = record.wellKnownTypeTextPayload() {
-                        scannedText = text
+        var detectedURL: URL?
+        var detectedText: String?
+        for message in messages {
+            for record in message.records {
+                if let url = record.wellKnownTypeURIPayload() {
+                    detectedURL = url
+                } else {
+                    let (text, _) = record.wellKnownTypeTextPayload()
+                    if let text {
+                        detectedText = text
                     }
                 }
+            }
+        }
+        Task { @MainActor [detectedURL, detectedText] in
+            if let detectedURL {
+                scannedURL = detectedURL
+            }
+            if let detectedText {
+                scannedText = detectedText
             }
             isScanning = false
         }

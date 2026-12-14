@@ -29,90 +29,272 @@ surface.
 
 ### Full Workout Manager
 
+Keep one manager alive for the workout. It queues delegate callbacks in delivery order, ignores stale callbacks and defers early stop requests. This example discards an unfinished workout on failure and exposes the error to the UI. Choose a recovery policy before adopting it for user data.
+
 ```swift
+import Dispatch
 import HealthKit
+import Observation
+
+enum WorkoutManagerError: Error {
+    case sessionAlreadyActive
+}
 
 @Observable
 @MainActor
 final class WorkoutManager: NSObject {
-    let healthStore = HKHealthStore()
+    private enum Phase {
+        case idle
+        case starting(pendingStop: Date?, stoppedAt: Date?)
+        case active(pendingStop: Date?)
+        case stopping
+        case finalizing
+    }
+
+    let healthStore: HKHealthStore
 
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
+    private var sessionStartDate: Date?
+    private var phase: Phase = .idle
 
-    var heartRate: Double = 0
-    var activeCalories: Double = 0
-    var distance: Double = 0
+    var heartRate: Double?
+    var activeCalories: Double?
+    var distance: Double?
     var elapsedTime: TimeInterval = 0
     var isActive = false
-    var finalizationError: Error?
+    var workoutError: (any Error)?
 
-    func startWorkout(activityType: HKWorkoutActivityType) async throws {
+    init(healthStore: HKHealthStore) {
+        self.healthStore = healthStore
+        super.init()
+    }
+
+    func startWorkout(activityType: HKWorkoutActivityType, at startDate: Date) async throws {
+        guard case .idle = phase, session == nil else {
+            throw WorkoutManagerError.sessionAlreadyActive
+        }
+
         let configuration = HKWorkoutConfiguration()
         configuration.activityType = activityType
         configuration.locationType = .outdoor
 
-        let session = try HKWorkoutSession(
-            healthStore: healthStore,
-            configuration: configuration
-        )
+        let session = try HKWorkoutSession(healthStore: healthStore, configuration: configuration)
         let builder = session.associatedWorkoutBuilder()
-
-        builder.dataSource = HKLiveWorkoutDataSource(
-            healthStore: healthStore,
-            workoutConfiguration: configuration
-        )
-
+        builder.dataSource = HKLiveWorkoutDataSource(healthStore: healthStore, workoutConfiguration: configuration)
         session.delegate = self
         builder.delegate = self
 
         self.session = session
         self.builder = builder
+        sessionStartDate = startDate
+        phase = .starting(pendingStop: nil, stoppedAt: nil)
+        heartRate = nil
+        activeCalories = nil
+        distance = nil
+        elapsedTime = 0
+        isActive = false
+        workoutError = nil
 
-        session.startActivity(with: Date())
-        try await builder.beginCollection(at: Date())
-        isActive = true
+        session.startActivity(with: startDate)
+
+        do {
+            try await builder.beginCollection(at: startDate)
+        } catch {
+            if self.session === session {
+                workoutError = workoutError ?? error
+                discardAndEnd(session: session, builder: builder)
+            }
+            throw error
+        }
+
+        guard self.session === session else { throw CancellationError() }
+
+        guard case .starting(let pendingStop, let stoppedAt) = phase else { return }
+
+        if let stoppedAt {
+            await finalizeStoppedWorkout(for: session, builder: builder, at: stoppedAt)
+        } else if let pendingStop {
+            if session.state == .running || session.state == .paused {
+                stopSession(session, at: pendingStop)
+            } else {
+                phase = .active(pendingStop: pendingStop)
+            }
+        } else {
+            phase = .active(pendingStop: nil)
+            isActive = session.state == .running
+        }
     }
 
     func pause() {
-        session?.pause()
+        guard let session, case .active(nil) = phase else { return }
+        session.pause()
     }
 
     func resume() {
-        session?.resume()
+        guard let session, case .active(nil) = phase else { return }
+        session.resume()
     }
 
-    func end() {
+    func end(at endDate: Date) {
         guard let session else { return }
-        session.stopActivity(with: Date())
+        switch phase {
+        case .starting(let pendingStop, nil):
+            phase = .starting(pendingStop: pendingStop ?? endDate, stoppedAt: nil)
+        case .active(nil):
+            if session.state == .running || session.state == .paused {
+                stopSession(session, at: endDate)
+            } else if session.state == .notStarted || session.state == .prepared {
+                phase = .active(pendingStop: endDate)
+            }
+        default:
+            break
+        }
     }
 
-    private func finalizeStoppedWorkout(at date: Date) async {
-        guard let builder else { return }
+    private func stopSession(_ session: HKWorkoutSession, at endDate: Date) {
+        phase = .stopping
+        let clampedEnd = sessionStartDate.map { max(endDate, $0) } ?? endDate
+        session.stopActivity(with: clampedEnd)
+    }
 
-        do {
-            try await builder.endCollection(at: date)
-        } catch {
-            finalizationError = error
-            return
-        }
-
-        do {
-            _ = try await builder.finishWorkout()
-        } catch {
-            finalizationError = error
-            return
-        }
-
-        // A nil workout while locked is not a failed finish; the awaited return
-        // is the success boundary.
-        isActive = false
+    private func clearSession(_ session: HKWorkoutSession, builder: HKLiveWorkoutBuilder) {
+        session.delegate = nil
+        builder.delegate = nil
         self.session = nil
         self.builder = nil
+        sessionStartDate = nil
+        phase = .idle
+        isActive = false
+    }
+
+    private func discardAndEnd(session: HKWorkoutSession, builder: HKLiveWorkoutBuilder) {
+        guard self.session === session else { return }
+        clearSession(session, builder: builder)
+        builder.discardWorkout()
+        if session.state != .ended {
+            session.end()
+        }
+    }
+
+    private func finalizeStoppedWorkout(
+        for session: HKWorkoutSession,
+        builder: HKLiveWorkoutBuilder,
+        at date: Date
+    ) async {
+        guard self.session === session, self.builder === builder else { return }
+        phase = .finalizing
+        isActive = false
+        let endDate = sessionStartDate.map { max(date, $0) } ?? date
+
+        defer {
+            clearSession(session, builder: builder)
+            if session.state != .ended {
+                session.end()
+            }
+        }
+
+        do {
+            try await builder.endCollection(at: endDate)
+            _ = try await builder.finishWorkout()
+        } catch {
+            workoutError = error
+            builder.discardWorkout()
+        }
+    }
+
+    private func handleStateChange(
+        to toState: HKWorkoutSessionState,
+        for workoutSession: HKWorkoutSession,
+        at date: Date
+    ) {
+        guard session === workoutSession, let builder else { return }
+
+        switch toState {
+        case .running:
+            if case .active(let pendingStop) = phase {
+                if let pendingStop {
+                    stopSession(workoutSession, at: pendingStop)
+                } else {
+                    isActive = true
+                }
+            }
+        case .paused:
+            isActive = false
+            if case .active(let pendingStop?) = phase {
+                stopSession(workoutSession, at: pendingStop)
+            }
+        case .stopped:
+            isActive = false
+            switch phase {
+            case .starting(let pendingStop, _):
+                phase = .starting(pendingStop: pendingStop, stoppedAt: date)
+            case .active, .stopping:
+                phase = .finalizing
+                Task {
+                    await finalizeStoppedWorkout(for: workoutSession, builder: builder, at: date)
+                }
+            case .idle, .finalizing:
+                break
+            }
+        case .ended:
+            if case .finalizing = phase { return }
+            discardAndEnd(session: workoutSession, builder: builder)
+        default:
+            break
+        }
+    }
+
+    private func handleSessionFailure(_ error: any Error, for workoutSession: HKWorkoutSession) {
+        guard session === workoutSession else { return }
+        workoutError = error
+        isActive = false
+        if case .finalizing = phase { return }
+        if let builder {
+            discardAndEnd(session: workoutSession, builder: builder)
+        }
+    }
+
+    private func handleCollectedData(
+        _ collectedTypes: Set<HKSampleType>,
+        from workoutBuilder: HKLiveWorkoutBuilder
+    ) {
+        guard builder === workoutBuilder else { return }
+
+        for type in collectedTypes {
+            guard let quantityType = type as? HKQuantityType else { continue }
+            let statistics = workoutBuilder.statistics(for: quantityType)
+
+            switch quantityType {
+            case HKQuantityType(.heartRate):
+                heartRate = statistics?.mostRecentQuantity()?
+                    .doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
+            case HKQuantityType(.activeEnergyBurned):
+                activeCalories = statistics?.sumQuantity()?
+                    .doubleValue(for: .kilocalorie())
+            case HKQuantityType(.distanceWalkingRunning):
+                distance = statistics?.sumQuantity()?
+                    .doubleValue(for: .meter())
+            default:
+                break
+            }
+        }
+
+        elapsedTime = workoutBuilder.elapsedTime
+    }
+
+    private func handleCollectedEvent(from workoutBuilder: HKLiveWorkoutBuilder) {
+        guard builder === workoutBuilder else { return }
+        elapsedTime = workoutBuilder.elapsedTime
+    }
+
+    private nonisolated func onMain(_ work: @escaping @MainActor @Sendable (WorkoutManager) -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            work(self)
+        }
     }
 }
-
-// MARK: - HKWorkoutSessionDelegate
 
 extension WorkoutManager: HKWorkoutSessionDelegate {
     nonisolated func workoutSession(
@@ -121,73 +303,27 @@ extension WorkoutManager: HKWorkoutSessionDelegate {
         from fromState: HKWorkoutSessionState,
         date: Date
     ) {
-        Task { @MainActor in
-            switch toState {
-            case .running:
-                isActive = true
-            case .paused:
-                isActive = false
-            case .stopped:
-                isActive = false
-                await finalizeStoppedWorkout(at: date)
-            case .ended:
-                isActive = false
-            default:
-                break
-            }
-        }
+        onMain { $0.handleStateChange(to: toState, for: workoutSession, at: date) }
     }
 
     nonisolated func workoutSession(
         _ workoutSession: HKWorkoutSession,
-        didFailWithError error: Error
+        didFailWithError error: any Error
     ) {
-        Task { @MainActor in
-            print("Workout session failed: \(error)")
-            isActive = false
-        }
+        onMain { $0.handleSessionFailure(error, for: workoutSession) }
     }
 }
 
-// MARK: - HKLiveWorkoutBuilderDelegate
-
 extension WorkoutManager: HKLiveWorkoutBuilderDelegate {
-    nonisolated func workoutBuilderDidCollectEvent(
-        _ workoutBuilder: HKLiveWorkoutBuilder
-    ) {
-        // Handle workout events (pause, resume, lap, etc.)
+    nonisolated func workoutBuilderDidCollectEvent(_ workoutBuilder: HKLiveWorkoutBuilder) {
+        onMain { $0.handleCollectedEvent(from: workoutBuilder) }
     }
 
     nonisolated func workoutBuilder(
         _ workoutBuilder: HKLiveWorkoutBuilder,
         didCollectDataOf collectedTypes: Set<HKSampleType>
     ) {
-        Task { @MainActor in
-            for type in collectedTypes {
-                guard let quantityType = type as? HKQuantityType else { continue }
-
-                let statistics = workoutBuilder.statistics(for: quantityType)
-
-                switch quantityType {
-                case HKQuantityType(.heartRate):
-                    heartRate = statistics?.mostRecentQuantity()?
-                        .doubleValue(for: HKUnit.count().unitDivided(by: .minute())) ?? 0
-
-                case HKQuantityType(.activeEnergyBurned):
-                    activeCalories = statistics?.sumQuantity()?
-                        .doubleValue(for: .kilocalorie()) ?? 0
-
-                case HKQuantityType(.distanceWalkingRunning):
-                    distance = statistics?.sumQuantity()?
-                        .doubleValue(for: .meter()) ?? 0
-
-                default:
-                    break
-                }
-            }
-
-            elapsedTime = workoutBuilder.elapsedTime
-        }
+        onMain { $0.handleCollectedData(collectedTypes, from: workoutBuilder) }
     }
 }
 ```
@@ -285,72 +421,49 @@ sending background updates after repeated failures.
 
 ## Anchored Object Queries
 
-Use `HKAnchoredObjectQuery` for incremental updates -- only fetches samples added or deleted since the last anchor.
+Use `HKAnchoredObjectQueryDescriptor` to receive samples added or deleted since a saved `HKQueryAnchor`. Calling `results(for:)` yields the initial changes since the anchor and continues streaming updates until the caller cancels the enclosing task, such as when a SwiftUI `.task` ends. Use `result(for:)` on its own for one-shot syncs such as background observer wakes.
 
-```swift
-@Observable
-final class StepTracker {
-    private let healthStore = HKHealthStore()
-    private var anchor: HKQueryAnchor?
-    private var observerQuery: HKObserverQuery?
-
-    var totalSteps: Double = 0
-
-    func startMonitoring() {
-        let stepType = HKQuantityType(.stepCount)
-
-        // Initial fetch + ongoing updates
-        let anchoredQuery = HKAnchoredObjectQuery(
-            type: stepType,
-            predicate: nil,
-            anchor: anchor,
-            limit: HKObjectQueryNoLimit
-        ) { [weak self] query, added, deleted, newAnchor, error in
-            guard let self else { return }
-            self.anchor = newAnchor
-            self.processNewSamples(added ?? [])
-        }
-
-        // Enable updates handler for real-time monitoring
-        anchoredQuery.updateHandler = { [weak self] query, added, deleted, newAnchor, error in
-            guard let self else { return }
-            self.anchor = newAnchor
-            self.processNewSamples(added ?? [])
-        }
-
-        healthStore.execute(anchoredQuery)
-    }
-
-    private func processNewSamples(_ samples: [HKSample]) {
-        for sample in samples {
-            guard let quantitySample = sample as? HKQuantitySample else { continue }
-            let steps = quantitySample.quantity.doubleValue(for: .count())
-            totalSteps += steps
-        }
-    }
-}
-```
-
-### Anchored Query with Async Descriptor
+Apply additions and deletions by UUID and save the new anchor in the same transaction. Keep one anchor per query and allow a cancelled or failed batch to replay. Use `HKStatisticsQueryDescriptor` or `HKStatisticsCollectionQueryDescriptor` for deduplicated totals like daily steps.
 
 ```swift
 import HealthKit
 
-let stepType = HKQuantityType(.stepCount)
-let descriptor = HKAnchoredObjectQueryDescriptor(
-    predicates: [.quantitySample(type: stepType)],
-    anchor: savedAnchor
-)
+struct SyncedHeartRate: Sendable {
+    let id: UUID
+    let bpm: Double
+    let endDate: Date
+}
 
-// One-shot
-let result = try await descriptor.result(for: healthStore)
-let newSamples = result.addedSamples
-let deletedObjects = result.deletedObjects
-let newAnchor = result.newAnchor
+protocol HeartRateSyncStore: Sendable {
+    nonisolated func loadAnchor() async throws -> HKQueryAnchor?
+    nonisolated func commit(
+        added: [SyncedHeartRate], deletedIDs: [UUID], anchor: HKQueryAnchor
+    ) async throws
+}
 
-// Long-running with updates
-for try await result in descriptor.results(for: healthStore) {
-    // Process result.addedSamples and result.deletedObjects
+func streamHeartRateChanges(
+    in healthStore: HKHealthStore,
+    syncStore: some HeartRateSyncStore
+) async throws {
+    let savedAnchor = try await syncStore.loadAnchor()
+    let descriptor = HKAnchoredObjectQueryDescriptor(
+        predicates: [.quantitySample(type: HKQuantityType(.heartRate))],
+        anchor: savedAnchor
+    )
+    let bpmUnit = HKUnit.count().unitDivided(by: .minute())
+
+    for try await update in descriptor.results(for: healthStore) {
+        try Task.checkCancellation()
+        let added = update.addedSamples.map { sample in
+            SyncedHeartRate(
+                id: sample.uuid,
+                bpm: sample.quantity.doubleValue(for: bpmUnit),
+                endDate: sample.endDate
+            )
+        }
+        let deletedIDs = update.deletedObjects.map(\.uuid)
+        try await syncStore.commit(added: added, deletedIDs: deletedIDs, anchor: update.newAnchor)
+    }
 }
 ```
 
@@ -358,25 +471,28 @@ for try await result in descriptor.results(for: healthStore) {
 
 ### Time-Based Predicates
 
+Use the device’s current calendar. This week covers today and the preceding six calendar days. The strict start option checks when a sample begins.
+
 ```swift
-// Samples from today
-let today = Calendar.current.startOfDay(for: Date())
-let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today)!
-let todayPredicate = HKQuery.predicateForSamples(
-    withStart: today, end: tomorrow
-)
+func sampleDatePredicates(
+    for referenceDate: Date,
+    calendar: Calendar
+) -> (today: NSPredicate, lastSevenDays: NSPredicate, strictStartToday: NSPredicate)? {
+    guard
+        let today = calendar.dateInterval(of: .day, for: referenceDate),
+        let shiftedStart = calendar.date(byAdding: .day, value: -6, to: today.start),
+        let firstDay = calendar.dateInterval(of: .day, for: shiftedStart)
+    else { return nil }
 
-// Samples from the last 7 days
-let oneWeekAgo = Calendar.current.date(byAdding: .day, value: -7, to: Date())!
-let weekPredicate = HKQuery.predicateForSamples(
-    withStart: oneWeekAgo, end: Date()
-)
-
-// Strict: sample must be entirely within the range
-let strictPredicate = HKQuery.predicateForSamples(
-    withStart: today, end: tomorrow,
-    options: .strictStartDate
-)
+    let todayPredicate = HKQuery.predicateForSamples(withStart: today.start, end: today.end)
+    let weekPredicate = HKQuery.predicateForSamples(withStart: firstDay.start, end: today.end)
+    let strictPredicate = HKQuery.predicateForSamples(
+        withStart: today.start,
+        end: today.end,
+        options: .strictStartDate
+    )
+    return (todayPredicate, weekPredicate, strictPredicate)
+}
 ```
 
 ### Source-Based Predicates
@@ -397,96 +513,83 @@ let devicePredicate = HKQuery.predicateForObjects(
 ### Compound Predicates
 
 ```swift
-let todayFromWatch = NSCompoundPredicate(
-    andPredicateWithSubpredicates: [todayPredicate, devicePredicate]
-)
+func todayWatchStepsDescriptor(
+    for referenceDate: Date,
+    calendar: Calendar
+) -> HKSampleQueryDescriptor<HKQuantitySample>? {
+    guard let todayPredicate = sampleDatePredicates(for: referenceDate, calendar: calendar)?.today else {
+        return nil
+    }
 
-let descriptor = HKSampleQueryDescriptor(
-    predicates: [.quantitySample(type: stepType, predicate: todayFromWatch)],
-    sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)]
-)
+    let stepType = HKQuantityType(.stepCount)
+    let devicePredicate = HKQuery.predicateForObjects(
+        withDeviceProperty: HKDevicePropertyKeyModel,
+        allowedValues: ["Watch"]
+    )
+    let todayFromWatch = NSCompoundPredicate(
+        andPredicateWithSubpredicates: [todayPredicate, devicePredicate]
+    )
+
+    return HKSampleQueryDescriptor(
+        predicates: [.quantitySample(type: stepType, predicate: todayFromWatch)],
+        sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)]
+    )
+}
 ```
 
 ## Statistics Collection for Charts
 
 ### Weekly Step Count Chart Data
 
+Use the [daily step query](../SKILL.md#reading-data-statistics-collection-queries) and its [history cutoff helper](../SKILL.md#limited-history-on-ios-27). Preserve the optional value and partial-history flag when plotting each day.
+
 ```swift
-struct DailyStepData: Identifiable {
-    let id = UUID()
-    let date: Date
-    let steps: Double
-}
-
-func fetchWeeklyStepData() async throws -> [DailyStepData] {
-    let calendar = Calendar.current
-    let today = calendar.startOfDay(for: Date())
-    let endDate = calendar.date(byAdding: .day, value: 1, to: today)!
-    let startDate = calendar.date(byAdding: .day, value: -7, to: endDate)!
-
-    let stepType = HKQuantityType(.stepCount)
-    let predicate = HKQuery.predicateForSamples(
-        withStart: startDate, end: endDate
-    )
-    let samplePredicate = HKSamplePredicate.quantitySample(
-        type: stepType, predicate: predicate
-    )
-
-    let query = HKStatisticsCollectionQueryDescriptor(
-        predicate: samplePredicate,
-        options: .cumulativeSum,
-        anchorDate: endDate,
-        intervalComponents: DateComponents(day: 1)
-    )
-
-    let collection = try await query.result(for: healthStore)
-
-    var data: [DailyStepData] = []
-    collection.statisticsCollection.enumerateStatistics(
-        from: startDate, to: endDate
-    ) { statistics, _ in
-        let steps = statistics.sumQuantity()?
-            .doubleValue(for: .count()) ?? 0
-        data.append(DailyStepData(date: statistics.startDate, steps: steps))
-    }
-
-    return data
+func fetchWeeklyStepData(
+    endingOn referenceDate: Date,
+    calendar: Calendar,
+    in healthStore: HKHealthStore
+) async throws -> [DailyStepBucket] {
+    try await fetchDailySteps(forLast: 7, endingOn: referenceDate, calendar: calendar, in: healthStore)
 }
 ```
 
 ### Hourly Heart Rate Averages
 
+Include the [history cutoff helper](../SKILL.md#limited-history-on-ios-27). Anchor the hours to the start of the day. Stop just before the next day to avoid a trailing bucket and preserve gaps in the chart.
+
 ```swift
-func fetchHourlyHeartRate(for date: Date) async throws -> [(hour: Date, bpm: Double)] {
-    let calendar = Calendar.current
-    let startOfDay = calendar.startOfDay(for: date)
-    let endOfDay = calendar.date(byAdding: .day, value: 1, to: startOfDay)!
+struct HourlyHeartRateBucket: Identifiable, Sendable {
+    var id: Date { hour }
+    let hour: Date
+    let averageBPM: Double?
+    let isPartialBeforeCutoff: Bool
+}
+
+func fetchHourlyHeartRate(
+    for date: Date,
+    calendar: Calendar,
+    in healthStore: HKHealthStore
+) async throws -> [HourlyHeartRateBucket] {
+    guard let day = calendar.dateInterval(of: .day, for: date) else { return [] }
 
     let heartRateType = HKQuantityType(.heartRate)
-    let predicate = HKQuery.predicateForSamples(
-        withStart: startOfDay, end: endOfDay
-    )
-    let samplePredicate = HKSamplePredicate.quantitySample(
-        type: heartRateType, predicate: predicate
-    )
-
+    let cutoff = try await historyBoundary(for: heartRateType, in: healthStore)
+    let predicate = HKQuery.predicateForSamples(withStart: day.start, end: day.end)
     let query = HKStatisticsCollectionQueryDescriptor(
-        predicate: samplePredicate,
+        predicate: .quantitySample(type: heartRateType, predicate: predicate),
         options: .discreteAverage,
-        anchorDate: endOfDay,
+        anchorDate: day.start,
         intervalComponents: DateComponents(hour: 1)
     )
 
     let collection = try await query.result(for: healthStore)
     let unit = HKUnit.count().unitDivided(by: .minute())
+    var hourlyData: [HourlyHeartRateBucket] = []
 
-    var hourlyData: [(hour: Date, bpm: Double)] = []
-    collection.statisticsCollection.enumerateStatistics(
-        from: startOfDay, to: endOfDay
-    ) { statistics, _ in
-        if let avg = statistics.averageQuantity()?.doubleValue(for: unit) {
-            hourlyData.append((hour: statistics.startDate, bpm: avg))
-        }
+    collection.enumerateStatistics(from: day.start, to: day.end.addingTimeInterval(-1)) { stats, _ in
+        let bpm = stats.averageQuantity()?.doubleValue(for: unit)
+        let isPartial = cutoff.map { stats.startDate < $0 } ?? false
+        hourlyData.append(HourlyHeartRateBucket(hour: stats.startDate, averageBPM: bpm, isPartialBeforeCutoff: isPartial))
     }
 
     return hourlyData
@@ -497,80 +600,152 @@ func fetchHourlyHeartRate(for date: Date) async throws -> [(hour: Date, bpm: Dou
 
 ### HealthKit Manager with `@Observable`
 
+Use `statusForAuthorizationRequest(toShare:read:)` to decide whether to offer a request. Neither `.unnecessary` nor completion of the request reveals read permission. Include the [history cutoff](../SKILL.md#limited-history-on-ios-27) and [single-day step query](../SKILL.md#reading-data-statistics-queries) helpers.
+
 ```swift
 import HealthKit
 import SwiftUI
 
+enum MetricLoadState<Value: Sendable>: Sendable {
+    case loading
+    case loaded(Value)
+    case failed(String)
+}
+
+struct HealthMetric<Value: Sendable>: Sendable {
+    let value: Value?
+    let isPartialHistory: Bool
+}
+
+struct HeartRateReading: Sendable {
+    let bpm: Double
+    let measuredAt: Date
+}
+
 @Observable
 @MainActor
 final class HealthManager {
-    let healthStore = HKHealthStore()
+    let healthStore: HKHealthStore?
 
-    var isAuthorized = false
-    var todaySteps: Double = 0
-    var recentHeartRate: Double = 0
+    var requestStatus: HKAuthorizationRequestStatus?
+    var authorizationError: String?
+    var todaySteps: MetricLoadState<HealthMetric<Double>> = .loading
+    var latestHeartRate: MetricLoadState<HealthMetric<HeartRateReading>> = .loading
 
-    var isAvailable: Bool {
-        HKHealthStore.isHealthDataAvailable()
+    private let readTypes: Set<HKObjectType> = [
+        HKQuantityType(.stepCount),
+        HKQuantityType(.heartRate)
+    ]
+
+    init(healthStore: HKHealthStore?) { self.healthStore = healthStore }
+
+    var isAvailable: Bool { healthStore != nil }
+
+    func checkAuthorizationRequestStatus() async {
+        guard let healthStore else { return }
+        do {
+            requestStatus = try await healthStore.statusForAuthorizationRequest(toShare: [], read: readTypes)
+            authorizationError = nil
+        } catch {
+            requestStatus = nil
+            authorizationError = error.localizedDescription
+        }
     }
 
-    func requestAuthorization() async throws {
-        let typesToRead: Set<HKObjectType> = [
-            HKQuantityType(.stepCount),
-            HKQuantityType(.heartRate)
-        ]
-
-        try await healthStore.requestAuthorization(
-            toShare: [],
-            read: typesToRead
-        )
-        isAuthorized = true
+    func requestAuthorization() async {
+        guard let healthStore else { return }
+        do {
+            try await healthStore.requestAuthorization(toShare: [], read: readTypes)
+            authorizationError = nil
+            requestStatus = .unnecessary
+        } catch {
+            authorizationError = error.localizedDescription
+        }
     }
 
-    func refreshData() async {
-        async let steps = fetchTodaySteps()
-        async let heartRate = fetchLatestHeartRate()
+    func refreshData(asOf now: Date, calendar: Calendar) async {
+        guard let healthStore else { return }
+        todaySteps = .loading
+        latestHeartRate = .loading
 
-        todaySteps = (try? await steps) ?? 0
-        recentHeartRate = (try? await heartRate) ?? 0
+        async let steps = load { try await self.fetchTodaySteps(for: now, calendar: calendar, in: healthStore) }
+        async let heartRate = load { try await self.fetchLatestHeartRate(in: healthStore) }
+
+        let results = await (steps, heartRate)
+        guard !Task.isCancelled else { return }
+        (todaySteps, latestHeartRate) = results
     }
 
-    private func fetchTodaySteps() async throws -> Double {
-        let calendar = Calendar.current
-        let startOfDay = calendar.startOfDay(for: Date())
-        let predicate = HKQuery.predicateForSamples(
-            withStart: startOfDay, end: Date()
-        )
-        let stepType = HKQuantityType(.stepCount)
-        let samplePredicate = HKSamplePredicate.quantitySample(
-            type: stepType, predicate: predicate
-        )
-        let query = HKStatisticsQueryDescriptor(
-            predicate: samplePredicate, options: .cumulativeSum
-        )
-        return try await query.result(for: healthStore)?
-            .sumQuantity()?.doubleValue(for: .count()) ?? 0
+    private func load<Value: Sendable>(_ operation: () async throws -> Value) async -> MetricLoadState<Value> {
+        do {
+            return .loaded(try await operation())
+        } catch {
+            return .failed(error.localizedDescription)
+        }
     }
 
-    private func fetchLatestHeartRate() async throws -> Double {
+    private nonisolated func fetchTodaySteps(
+        for date: Date,
+        calendar: Calendar,
+        in healthStore: HKHealthStore
+    ) async throws -> HealthMetric<Double> {
+        let cutoff = try await historyBoundary(for: HKQuantityType(.stepCount), in: healthStore)
+        let steps = try await fetchTodayStepCount(for: date, calendar: calendar, in: healthStore)
+        let dayStart = calendar.dateInterval(of: .day, for: date)?.start
+        let isPartial = if let dayStart, let cutoff { dayStart < cutoff } else { false }
+        return HealthMetric(value: steps, isPartialHistory: isPartial)
+    }
+
+    private nonisolated func fetchLatestHeartRate(
+        in healthStore: HKHealthStore
+    ) async throws -> HealthMetric<HeartRateReading> {
         let heartRateType = HKQuantityType(.heartRate)
+        let cutoff = try await historyBoundary(for: heartRateType, in: healthStore)
         let descriptor = HKSampleQueryDescriptor(
             predicates: [.quantitySample(type: heartRateType)],
             sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)],
             limit: 1
         )
-        let results = try await descriptor.result(for: healthStore)
         let unit = HKUnit.count().unitDivided(by: .minute())
-        return results.first?.quantity.doubleValue(for: unit) ?? 0
+        let reading = try await descriptor.result(for: healthStore).first.map {
+            HeartRateReading(bpm: $0.quantity.doubleValue(for: unit), measuredAt: $0.endDate)
+        }
+        return HealthMetric(value: reading, isPartialHistory: cutoff != nil)
     }
 }
 ```
 
 ### SwiftUI View with HealthKit
 
+Show when the latest heart rate was measured. It may be older than today.
+
 ```swift
+private struct MetricStateView<Value: Sendable, Content: View>: View {
+    let state: MetricLoadState<HealthMetric<Value>>
+    let emptyLimitedMessage: String
+    @ViewBuilder let content: (Value, Bool) -> Content
+
+    var body: some View {
+        switch state {
+        case .loading:
+            ProgressView()
+        case .failed(let message):
+            Text(message).foregroundStyle(.red)
+        case .loaded(let metric):
+            if let value = metric.value {
+                content(value, metric.isPartialHistory)
+            } else {
+                Text(metric.isPartialHistory ? emptyLimitedMessage : "No accessible data")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 struct HealthDashboardView: View {
+    let now: @MainActor () -> Date
     @Environment(HealthManager.self) private var healthManager
+    @Environment(\.calendar) private var calendar
 
     var body: some View {
         NavigationStack {
@@ -581,10 +756,12 @@ struct HealthDashboardView: View {
                         systemImage: "heart.slash",
                         description: Text("This device does not support HealthKit.")
                     )
-                } else if !healthManager.isAuthorized {
-                    authorizationPrompt
-                } else {
+                } else if healthManager.requestStatus == nil && healthManager.authorizationError == nil {
+                    ProgressView().task { await healthManager.checkAuthorizationRequestStatus() }
+                } else if healthManager.requestStatus == .unnecessary {
                     healthDataView
+                } else {
+                    authorizationPrompt
                 }
             }
             .navigationTitle("Health")
@@ -595,12 +772,10 @@ struct HealthDashboardView: View {
         ContentUnavailableView {
             Label("Health Access", systemImage: "heart.text.square")
         } description: {
-            Text("Grant access to view your health data.")
+            Text(healthManager.authorizationError ?? "Request access to check your health data.")
         } actions: {
-            Button("Authorize") {
-                Task {
-                    try? await healthManager.requestAuthorization()
-                }
+            Button("Request Access") {
+                Task { await healthManager.requestAuthorization() }
             }
             .buttonStyle(.borderedProminent)
         }
@@ -610,19 +785,37 @@ struct HealthDashboardView: View {
         List {
             Section("Today") {
                 LabeledContent("Steps") {
-                    Text(healthManager.todaySteps, format: .number.precision(.fractionLength(0)))
+                    MetricStateView(
+                        state: healthManager.todaySteps,
+                        emptyLimitedMessage: "No samples in partial window"
+                    ) { steps, isPartial in
+                        VStack(alignment: .trailing) {
+                            Text(steps, format: .number.precision(.fractionLength(0)))
+                            if isPartial {
+                                Text("Partial history").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
+            }
+            Section("Latest Heart Rate") {
                 LabeledContent("Heart Rate") {
-                    Text("\(Int(healthManager.recentHeartRate)) bpm")
+                    MetricStateView(
+                        state: healthManager.latestHeartRate,
+                        emptyLimitedMessage: "No samples since cutoff"
+                    ) { reading, _ in
+                        VStack(alignment: .trailing) {
+                            Text("\(reading.bpm.formatted(.number.precision(.fractionLength(0)))) bpm")
+                            Text(reading.measuredAt, format: .dateTime.year().month().day().hour().minute())
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
         }
-        .task {
-            await healthManager.refreshData()
-        }
-        .refreshable {
-            await healthManager.refreshData()
-        }
+        .task { await healthManager.refreshData(asOf: now(), calendar: calendar) }
+        .refreshable { await healthManager.refreshData(asOf: now(), calendar: calendar) }
     }
 }
 ```
@@ -632,11 +825,13 @@ struct HealthDashboardView: View {
 ```swift
 @main
 struct MyHealthApp: App {
-    @State private var healthManager = HealthManager()
+    @State private var healthManager = HealthManager(
+        healthStore: HKHealthStore.isHealthDataAvailable() ? HKHealthStore() : nil
+    )
 
     var body: some Scene {
         WindowGroup {
-            HealthDashboardView()
+            HealthDashboardView(now: Date.init)
                 .environment(healthManager)
         }
     }

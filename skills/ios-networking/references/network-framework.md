@@ -3,7 +3,7 @@
 Low-level networking with the Network framework. Use when you need TCP/UDP
 connections, WebSockets, Bonjour service discovery, local servers, or network
 path monitoring beyond what URLSession provides. All examples target
-Swift 6.3 / iOS 26+.
+Swift 6.4 / iOS 26+.
 
 ## Contents
 
@@ -508,48 +508,41 @@ with async/await via closure-based state handlers.
 
 ### Basic Usage Shape
 
+For one-to-one connections, install the handler before the first send or
+receive. That first operation initiates connection establishment. The
+[handler](https://sosumi.ai/documentation/network/networkconnection/onstateupdate(_:))
+receives both the connection and its new state.
+
 ```swift
+import Foundation
 import Network
 
-let endpoint = NWEndpoint.hostPort(host: "api.example.com", port: 443)
-```
-
-Use the initializer variant that matches your protocol stack. The documented
-forms are:
-
-```swift
-// Protocol-stack builder form.
-NetworkConnection(to: endpoint) {
-    // ProtocolStackBuilder<ApplicationProtocol>
-}
-
-// Parameters-builder form.
-NetworkConnection(to: endpoint, using: builder)
-```
-
-After constructing a concrete connection for your app's protocol stack, install
-state handlers and start it:
-
-```swift
-func startConnection<ApplicationProtocol>(
-    _ connection: NetworkConnection<ApplicationProtocol>
-) where ApplicationProtocol: NetworkProtocolOptions {
-    connection.onStateUpdate { state in
+func observeConnection(
+    _ connection: NetworkConnection<TLS>
+) {
+    connection.onStateUpdate { _, state in
         switch state {
-        case .ready:
-            print("Connected")
-        case .failed(let error):
-            print("Failed: \(error)")
-        case .cancelled:
-            print("Cancelled")
-        default:
-            break
+        case .ready: print("Connected")
+        case .failed(let error): print("Failed: \(error)")
+        case .cancelled: print("Cancelled")
+        default: break
         }
     }
+}
 
-    connection.start()
+func sendMessage(_ data: Data, to endpoint: NWEndpoint) async throws {
+    let connection = NetworkConnection(to: endpoint) {
+        TLS { TCP() }
+    }
+    observeConnection(connection)
+    try await connection.send(data)
 }
 ```
+
+The explicit [`start()`](https://sosumi.ai/documentation/network/networkconnection/start())
+method is for stacks conforming to `MultiplexProtocol`, such as QUIC. Retain
+a connection for the lifetime of any ongoing exchange. A successful send
+alone gives no application-level acknowledgment.
 
 `NetworkConnection` is for lower-level protocol stacks and QUIC-style transport
 work. Keep ordinary HTTP APIs on `URLSession` unless you need capabilities that

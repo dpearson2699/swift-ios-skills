@@ -1,14 +1,8 @@
 # Testing Keychain, CryptoKit, and Biometric Code
 
-> Scope: Unit, integration, and CI patterns for validating keychain, CryptoKit, and biometric security code across simulator, CI runners, and physical devices.
-
-**Protocol-based abstraction is the single most important pattern for testable security code.** Wrapping Security framework calls behind a Swift protocol lets you inject an in-memory mock for unit tests while reserving real keychain integration tests for physical devices. The core challenge is that keychain behavior differs dramatically across three environments — Xcode simulator, CI runner, and physical device — and tests that ignore these differences produce flaky failures, crashes, or false confidence.
-
-This reference covers mock design, CryptoKit round-trip tests, Secure Enclave guards, biometric mocking, CI/CD keychain creation, simulator limitations, Swift Testing framework patterns, mutation testing, and OWASP MASTG validation. Examples target Swift 6-era code, iOS 17+ baselines, and iOS 26 post-quantum notes where applicable.
-
-Key sources: Apple TN3137 "On Mac keychain APIs and implementations," WWDC19-413 "Testing in Xcode," WWDC24-10179/10195 "Meet/Go further with Swift Testing," Apple Platform Security Guide, OWASP MASTG.
-
----
+Use a fresh in-memory store for each test of session logic. Check real
+access control, entitlements, enrollment changes and lock state in a
+signed test host on a physical device. Use only synthetic credentials.
 
 ## Contents
 
@@ -19,20 +13,20 @@ Key sources: Apple TN3137 "On Mac keychain APIs and implementations," WWDC19-413
   - [Conditional Compilation and Runtime Guards](#conditional-compilation-and-runtime-guards)
 - [Essential Testing Patterns](#essential-testing-patterns)
   - [setUp/tearDown Cleanup for Real Keychain Tests](#setupteardown-cleanup-for-real-keychain-tests)
-  - [No Cleanup — Flaky Across Runs](#no-cleanup-flaky-across-runs)
+  - [No Cleanup — Flaky Across Runs](#no-cleanup--flaky-across-runs)
   - [Testing Error Paths with Injected Failures](#testing-error-paths-with-injected-failures)
   - [CryptoKit Round-Trip Tests (Simulator-Safe)](#cryptokit-round-trip-tests-simulator-safe)
-- [Secure Enclave Test Strategy — Protocol Fallback](#secure-enclave-test-strategy-protocol-fallback)
+- [Secure Enclave Test Strategy — Protocol Fallback](#secure-enclave-test-strategy--protocol-fallback)
   - [SigningKeyProvider Protocol with SE/Software Implementations](#signingkeyprovider-protocol-with-sesoftware-implementations)
   - [Testing Secure Enclave Code](#testing-secure-enclave-code)
-- [Biometric Flow Testing — LAContext Mocking](#biometric-flow-testing-lacontext-mocking)
+- [Biometric Flow Testing — LAContext Mocking](#biometric-flow-testing--lacontext-mocking)
   - [Protocol-Based Approach (Preferred)](#protocol-based-approach-preferred)
   - [Biometric Scenarios to Cover](#biometric-scenarios-to-cover)
 - [CI/CD Pipeline Configuration](#cicd-pipeline-configuration)
   - [GitHub Actions](#github-actions)
   - [Common CI Error Reference](#common-ci-error-reference)
   - [Test Host App Requirement](#test-host-app-requirement)
-- [Xcode Test Plans — Separating Simulator from Device](#xcode-test-plans-separating-simulator-from-device)
+- [Xcode Test Plans — Separating Simulator from Device](#xcode-test-plans--separating-simulator-from-device)
 - [Swift Testing Framework Patterns](#swift-testing-framework-patterns)
 - [Advanced Patterns](#advanced-patterns)
   - [Migration Testing: UserDefaults to Keychain](#migration-testing-userdefaults-to-keychain)
@@ -44,7 +38,9 @@ Key sources: Apple TN3137 "On Mac keychain APIs and implementations," WWDC19-413
 
 ## Protocol-Based Keychain Abstraction
 
-The foundation of testable keychain code is a protocol abstracting the four Security framework operations. Every view model, service, or manager that touches the keychain depends on this protocol, never on the Security framework directly.
+Keep Security calls behind a narrow interface. This synchronous mock
+and its consumer stay on one executor. An actor-backed store needs an
+async interface when shared across isolation domains.
 
 ### KeychainServiceProtocol with Real and Mock Implementations
 
@@ -71,21 +67,19 @@ enum KeychainError: Error, Equatable {
     }
 }
 
-protocol KeychainServiceProtocol: Sendable {
+protocol KeychainServiceProtocol {
     func save(_ data: Data, forKey key: String) throws
     func read(forKey key: String) throws -> Data?
     func update(_ data: Data, forKey key: String) throws
     func delete(forKey key: String) throws
-    func deleteAll() throws
 }
 ```
 
-The real `KeychainService` implementation wraps `SecItem*` calls with the add-or-update pattern and proper `OSStatus` mapping (see `keychain-fundamentals.md` for the full implementation). Key points: `save` attempts update first to avoid `errSecDuplicateItem`; `delete` treats `errSecItemNotFound` as success; the class conforms to `@unchecked Sendable` with immutable stored properties.
-
-The mock replaces Security framework with a dictionary. Runs everywhere — simulator, CI, even Linux — with zero entitlement requirements. Supports injectable errors and call counting:
+The mock can inject a specific error before any state change. For a
+real actor-backed store, see [credential storage](credential-storage-patterns.md).
 
 ```swift
-final class MockKeychainService: KeychainServiceProtocol, @unchecked Sendable {
+final class MockKeychainService: KeychainServiceProtocol {
     var storage: [String: Data] = [:]
     var saveCallCount = 0
     var readCallCount = 0
@@ -114,11 +108,6 @@ final class MockKeychainService: KeychainServiceProtocol, @unchecked Sendable {
         if let error = errorToThrow { throw error }
         storage.removeValue(forKey: key)
         deleteCallCount += 1
-    }
-
-    func deleteAll() throws {
-        if let error = errorToThrow { throw error }
-        storage.removeAll()
     }
 }
 ```
@@ -151,9 +140,8 @@ final class AuthenticationManager {
 
 ## Seven Mistakes AI Generators Make in Keychain Tests
 
-Both research providers independently identified overlapping anti-patterns. This merged list covers the full set:
-
-**1. Tests that use the real keychain without cleanup.** Tests calling `SecItemAdd` directly leave state across runs. Second run fails with `errSecDuplicateItem` (-25299). AI generators rarely include `setUp`/`tearDown` cleanup.
+**1. Leaving test data behind.** A previous run can cause a duplicate or
+a false positive. Use a test-only service and one account per test.
 
 **2. Assuming Secure Enclave exists on simulator.** `SecureEnclave.isAvailable` returns `false` on every simulator. Tests calling `SecureEnclave.P256.Signing.PrivateKey()` directly throw `CryptoKitError` on simulator and crash CI.
 
@@ -224,27 +212,24 @@ struct EnvironmentDetector {
 
 ### setUp/tearDown Cleanup for Real Keychain Tests
 
+Use [`KeychainManager`](credential-storage-patterns.md#actor-based-keychainmanager--thread-safe-credential-storage)
+in a dedicated test host with one access group. Supply the host's exact
+private group if it has multiple groups. Register throwing cleanup before
+the write. Isolate parallel runners with different accounts.
+
 ```swift
-final class KeychainIntegrationTests: XCTestCase {
-    private let testService = "com.tests.keychain-integration"
-    private var keychain: KeychainService!
+import XCTest
 
-    override func setUp() {
-        super.setUp()
-        keychain = KeychainService(service: testService)
-        try? keychain.deleteAll()  // Clean slate
-    }
-
-    override func tearDown() {
-        try? keychain.deleteAll()  // Leave no trace
-        super.tearDown()
-    }
-
-    func testSaveAndRetrieveToken() throws {
-        let token = "test-jwt-token-12345"
-        try keychain.save(token.data(using: .utf8)!, forKey: "access_token")
-        let retrieved = try keychain.read(forKey: "access_token")
-        XCTAssertEqual(String(data: retrieved!, encoding: .utf8), token)
+nonisolated final class KeychainIntegrationTests: XCTestCase {
+    func testSaveAndRetrieveToken() async throws {
+        let store = KeychainManager(service: "com.example.tests.round-trip")
+        let account = "testSaveAndRetrieveToken"
+        try await store.delete(account: account)
+        addTeardownBlock { try await store.delete(account: account) }
+        let token = Data("synthetic-token".utf8)
+        try await store.save(account: account, data: token)
+        let value = try await store.load(account: account)
+        XCTAssertEqual(value, token)
     }
 }
 ```
@@ -271,35 +256,18 @@ final class BadKeychainTests: XCTestCase {
 ### Testing Error Paths with Injected Failures
 
 ```swift
-final class KeychainErrorPathTests: XCTestCase {
-    var mockKeychain: MockKeychainService!
-    var authManager: AuthenticationManager!
-
-    override func setUp() {
-        mockKeychain = MockKeychainService()
-        authManager = AuthenticationManager(keychain: mockKeychain)
-    }
-
-    func testStoreToken_whenDuplicateItem_throwsExpectedError() {
-        mockKeychain.errorToThrow = .duplicateItem
-        XCTAssertThrowsError(try authManager.storeToken("token")) { error in
-            XCTAssertEqual(error as? KeychainError, .duplicateItem)
-        }
-    }
-
-    func testRetrieveToken_whenAuthFailed_throwsError() {
-        mockKeychain.errorToThrow = .authFailed
-        XCTAssertThrowsError(try authManager.retrieveToken()) { error in
-            XCTAssertEqual(error as? KeychainError, .authFailed)
-        }
-    }
-
-    func testRetrieveToken_whenInteractionNotAllowed_throwsError() {
-        // Simulates the most common CI failure scenario
-        mockKeychain.errorToThrow = .interactionNotAllowed
-        XCTAssertThrowsError(try authManager.retrieveToken()) { error in
+nonisolated final class KeychainErrorPathTests: XCTestCase {
+    @MainActor func testLockedReadPreservesToken() throws {
+        let mock = MockKeychainService()
+        let manager = AuthenticationManager(keychain: mock)
+        try manager.storeToken("synthetic-token")
+        mock.errorToThrow = .interactionNotAllowed
+        XCTAssertThrowsError(try manager.retrieveToken()) { error in
             XCTAssertEqual(error as? KeychainError, .interactionNotAllowed)
         }
+        mock.errorToThrow = nil
+        XCTAssertEqual(try manager.retrieveToken(), "synthetic-token")
+        XCTAssertEqual(mock.deleteCallCount, 0)
     }
 }
 ```
@@ -464,7 +432,7 @@ import LocalAuthentication
 protocol BiometricAuthContext {
     func canEvaluatePolicy(_ policy: LAPolicy, error: NSErrorPointer) -> Bool
     func evaluatePolicy(_ policy: LAPolicy, localizedReason: String,
-                        reply: @escaping (Bool, Error?) -> Void)
+                        reply: @escaping @Sendable (Bool, Error?) -> Void)
 }
 
 extension LAContext: BiometricAuthContext {}
@@ -481,7 +449,7 @@ final class BiometricAuthManager {
     }
 
     func authenticate(reason: String,
-                      completion: @escaping (Result<Void, Error>) -> Void) {
+                      completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         guard isBiometricsAvailable else {
             completion(.failure(LAError(.biometryNotAvailable)))
             return
@@ -504,7 +472,7 @@ final class MockBiometricContext: BiometricAuthContext {
     }
 
     func evaluatePolicy(_ policy: LAPolicy, localizedReason: String,
-                        reply: @escaping (Bool, Error?) -> Void) {
+                        reply: @escaping @Sendable (Bool, Error?) -> Void) {
         evaluateCalled = true
         reply(evaluateResult, evaluateError)
     }
@@ -585,7 +553,7 @@ jobs:
       - name: Run simulator-safe tests
         run: |
           xcodebuild test -scheme MyApp \
-            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
             -testPlan CITests
       - name: Cleanup
         if: always()
@@ -632,7 +600,7 @@ Create two test plans for CI/device split:
 ```bash
 # CI: simulator-safe tests on every push
 xcodebuild test -scheme MyApp \
-  -destination 'platform=iOS Simulator,name=iPhone 16' \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
   -testPlan CITests
 
 # Nightly: device farm runs everything
@@ -645,128 +613,82 @@ xcodebuild test -scheme MyApp \
 
 ## Swift Testing Framework Patterns
 
-Swift Testing (WWDC24) introduces tags, traits, and parameterized tests that map well to security test organization:
+Use tags to separate device integration from parameterized unit tests.
+Check that the consumer preserves the specific failure and stored value.
 
 ```swift
 import Testing
-@testable import MyApp
 
 extension Tag {
-    @Tag static var keychain: Self
-    @Tag static var deviceOnly: Self
     @Tag static var ciSafe: Self
 }
 
-@Suite(.serialized, .tags(.keychain))
+@Suite(.tags(.ciSafe))
 struct KeychainTests {
-
-    @Test("Save and retrieve round-trip", .tags(.ciSafe))
-    func saveAndRetrieve() throws {
-        let mock = MockKeychainService()
-        let manager = AuthenticationManager(keychain: mock)
-        try manager.storeToken("test-token")
-        let result = try #require(try manager.retrieveToken())
-        #expect(result == "test-token")
-    }
-
-    @Test("Device-only: real keychain integration",
-          .enabled(if: ProcessInfo.processInfo.environment["CI"] == nil),
-          .tags(.deviceOnly))
-    func realKeychainIntegration() throws {
-        let keychain = KeychainService(service: "com.test.swift-testing")
-        try keychain.deleteAll()
-        defer { try? keychain.deleteAll() }
-        try keychain.save("token".data(using: .utf8)!, forKey: "key")
-        let data = try #require(try keychain.read(forKey: "key"))
-        #expect(String(data: data, encoding: .utf8) == "token")
-    }
-
-    @Test("Parameterized error paths",
-          arguments: [
-              KeychainError.duplicateItem,
-              KeychainError.itemNotFound,
-              KeychainError.authFailed,
-              KeychainError.interactionNotAllowed
-          ])
-    func errorPathHandling(expectedError: KeychainError) {
-        let mock = MockKeychainService()
-        mock.errorToThrow = expectedError
-        #expect(throws: KeychainError.self) {
-            try mock.read(forKey: "any-key")
-        }
+    @Test(arguments: [
+        KeychainError.authFailed,
+        KeychainError.interactionNotAllowed,
+        KeychainError.unhandledError(status: errSecMissingEntitlement)
+    ])
+    func failedRead(_ failure: KeychainError) throws {
+        let store = MockKeychainService()
+        let session = AuthenticationManager(keychain: store)
+        try session.storeToken("synthetic-token")
+        store.errorToThrow = failure
+        #expect(throws: failure) { try session.retrieveToken() }
+        store.errorToThrow = nil
+        #expect(try session.retrieveToken() == "synthetic-token")
     }
 }
 ```
-
-The `.serialized` trait ensures keychain tests modifying shared state run sequentially. Tags integrate with test plans for filtering — `.ciSafe` tests run in CI, `.deviceOnly` tests run on device farms.
-
----
 
 ## Advanced Patterns
 
 ### Migration Testing: UserDefaults to Keychain
 
-Migration code is security-critical — silent failure leaves credentials in UserDefaults (see `migration-legacy-stores.md`). The class under test accepts injected dependencies for both stores:
+Use the [migration helper](migration-legacy-stores.md#retryable-migration)
+in the app target. Exercise its decisions with in-memory data. A duplicate
+with different bytes must preserve the original. Retrying a verified copy
+can finish the interrupted cleanup.
 
 ```swift
-final class StorageMigrationManager {
-    private let defaults: UserDefaults
-    private let keychain: KeychainServiceProtocol
+import Foundation
+import Security
+import Testing
 
-    init(defaults: UserDefaults = .standard,
-         keychain: KeychainServiceProtocol) {
-        self.defaults = defaults
-        self.keychain = keychain
+@Test func migrationPreservesConflictingData() throws {
+    let original = Data("old".utf8)
+    var legacy: Data? = original
+    let destination = Data("new".utf8)
+    #expect(throws: CredentialError.conflictingValue) {
+        try migrateToken(
+            readLegacy: { legacy },
+            addDestination: { _ in errSecDuplicateItem },
+            readDestination: { destination },
+            removeLegacy: { legacy = nil }
+        )
     }
-
-    func migrateIfNeeded() throws {
-        let version = defaults.integer(forKey: "migration_version")
-        if version < 1 {
-            if let token = defaults.string(forKey: "auth_token"),
-               let data = token.data(using: .utf8) {
-                try keychain.save(data, forKey: "auth_token")
-                defaults.removeObject(forKey: "auth_token")
-            }
-        }
-        defaults.set(1, forKey: "migration_version")
-    }
+    #expect(legacy == original)
 }
-```
 
-Test with isolated `UserDefaults(suiteName:)` and mock keychain:
-
-```swift
-func testMigrationMovesTokenToKeychain() throws {
-    let defaults = UserDefaults(suiteName: "migration-test")!
-    defaults.removePersistentDomain(forName: "migration-test")
-    defaults.set("my-secret", forKey: "auth_token")
-    defaults.set(0, forKey: "migration_version")
-
-    let mock = MockKeychainService()
-    let migrator = StorageMigrationManager(defaults: defaults, keychain: mock)
-    try migrator.migrateIfNeeded()
-
-    // Token moved to keychain, removed from UserDefaults
-    XCTAssertEqual(String(data: mock.storage["auth_token"]!, encoding: .utf8), "my-secret")
-    XCTAssertNil(defaults.string(forKey: "auth_token"))
+@Test func migrationRetriesCleanup() throws {
+    let original = Data("old".utf8)
+    var legacy: Data? = original
+    try migrateToken(
+        readLegacy: { legacy },
+        addDestination: { _ in errSecDuplicateItem },
+        readDestination: { original },
+        removeLegacy: { legacy = nil }
+    )
+    #expect(legacy == nil)
 }
 ```
 
 ### Performance Testing
 
-```swift
-func testKeychainWritePerformance() {
-    let keychain = KeychainService(service: "com.test.perf")
-    let options = XCTMeasureOptions()
-    options.iterationCount = 20
-
-    measure(metrics: [XCTClockMetric(), XCTCPUMetric()], options: options) {
-        let data = UUID().uuidString.data(using: .utf8)!
-        try? keychain.save(data, forKey: "perf-key")
-        try? keychain.delete(forKey: "perf-key")
-    }
-}
-```
+Use a fixed synthetic payload on the test device. Measure adds and
+updates separately, check every status, and verify the result outside
+the timed interval. Remove only the test account during teardown.
 
 ### Mutation Testing
 
@@ -776,38 +698,62 @@ Mutation testing introduces deliberate bugs (flipping `==` to `!=`, removing `Se
 
 ### OWASP MASTG Keychain Validation
 
-MASTG-TEST-0052 requires that sensitive data use the Keychain, not `NSUserDefaults` or `.plist` files. OWASP also documents that keychain data persists after app uninstallation — the app sandbox is wiped but keychain items remain. Standard mitigation is a fresh-install detector (see `common-anti-patterns.md`):
+Test the [startup decision](migration-legacy-stores.md#startup-and-reinstall)
+before any SDK restores a session. The tests below make no Keychain calls.
 
 ```swift
-static func handleFreshInstall(keychain: KeychainServiceProtocol) {
-    let hasLaunched = UserDefaults.standard.bool(forKey: "has_launched")
-    if !hasLaunched {
-        try? keychain.deleteAll()
-        UserDefaults.standard.set(true, forKey: "has_launched")
-    }
+@Test func startupRequiresIdentityAndAccessibleData() throws {
+    let first = try startupDecision(
+        protectedDataAvailable: true,
+        hasMarker: { false },
+        readToken: { throw CredentialError.malformedValue }
+    )
+    #expect(first == .signIn)
+    let locked = try startupDecision(
+        protectedDataAvailable: true,
+        hasMarker: { true },
+        readToken: { throw CredentialError.status(errSecInteractionNotAllowed) }
+    )
+    #expect(locked == .deferred)
+}
+
+@Test func localDeletionTargetsOneItem() {
+    let query = OwnedKeychainItem(
+        service: "com.example.session",
+        account: "test-user",
+        accessGroup: "TEAMID1234.com.example.app"
+    ).identityQuery
+    #expect(query[kSecClass] as? String == kSecClassGenericPassword as String)
+    #expect(query[kSecAttrService] as? String == "com.example.session")
+    #expect(query[kSecAttrAccount] as? String == "test-user")
+    #expect(query[kSecAttrAccessGroup] as? String == "TEAMID1234.com.example.app")
+    #expect(query[kSecAttrSynchronizable] as? Bool == false)
 }
 ```
+
+On a signed device, use test identities for two accounts and two groups.
+Confirm that local sign-out leaves the other account and group unchanged.
+Keep teardown scoped to the items the test created.
 
 ---
 
 ## Conclusion
 
-Protocol-abstraction is non-negotiable for testable keychain code. Every `SecItem` call should be behind `KeychainServiceProtocol` so that 95%+ of your test suite runs against `MockKeychainService` with zero entitlement requirements and zero CI flakiness. Reserve real-keychain integration tests for a dedicated test plan on physical devices.
-
-Three insights most guides miss: (1) the simulator silently returns biometric-protected items without prompting — tests appear to validate biometric gates but test nothing; (2) TN3137's distinction between file-based and data protection keychains means `security create-keychain` in CI creates the wrong keychain type; (3) mutation testing reveals that even high-coverage suites fail to catch inverted conditionals and removed side effects — the exact mutations that create real vulnerabilities.
-
----
+Keep unit tests deterministic. Verify protected reads on hardware with
+a signed host. A successful mock or simulator test alone cannot establish
+that a biometric prompt protects a real item.
 
 ## Summary Checklist
 
 1. **Protocol abstraction** — All keychain access goes through `KeychainServiceProtocol`; no direct `SecItem*` calls in business logic
 2. **Mock with injectable errors** — `MockKeychainService` supports `errorToThrow` for testing `errSecDuplicateItem`, `errSecAuthFailed`, `errSecInteractionNotAllowed`, and `errSecItemNotFound` paths
-3. **setUp/tearDown cleanup** — Every integration test using real keychain has both pre-test and post-test cleanup with a test-specific `kSecAttrService`
+3. **Cleanup** — restrict setup and teardown to one test account, test service and authorized group. Surface cleanup failures.
 4. **Secure Enclave guard** — All SE tests use `try XCTSkipUnless(SecureEnclave.isAvailable, ...)` or protocol-based fallback; never call `SecureEnclave.P256.*` unconditionally
 5. **Biometric mock** — `LAContext` wrapped behind protocol or subclass mock; tests cover success, user cancel, lockout, and not-enrolled scenarios
 6. **Simulator/device split** — Two Xcode test plans: `CITests` (mock-based, simulator-safe) and `DeviceTests` (real keychain, SE, biometrics on physical device)
 7. **CI keychain setup** — GitHub Actions calls `security set-key-partition-list` after cert import; test target has host app with Keychain Sharing capability enabled
 8. **CryptoKit round-trips** — Encrypt→decrypt and sign→verify tests for AES-GCM, ChaChaPoly, P256, Curve25519; wrong-key failure tests included
 9. **Error path coverage** — Every `OSStatus` code the app can encounter has a corresponding test with injected mock failure
-10. **Migration testing** — UserDefaults→Keychain migration tested with isolated `UserDefaults(suiteName:)` and mock keychain; verifies source cleared after migration
+10. **Migration** — Preserve conflicting values and retry interrupted cleanup.
 11. **Mutation testing baseline** — Muter mutation score ≥80% for security-critical code paths; `RelationalOperatorReplacement` and `RemoveSideEffects` operators enabled
+12. **Session tests** — Cover missing markers, locked reads and account-specific local sign-out.

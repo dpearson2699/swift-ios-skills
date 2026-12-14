@@ -1,0 +1,21 @@
+{
+  "context": "Evaluates whether the agent routes inline in-thread quick actions to SuggestedActions and Siri messaging plus Spotlight search to AppIntents without conflating the two APIs.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "SuggestedActions for inline chips",
+      "description": "Assigns inline Calendar, Reminders, and Maps quick-action chips below chat bubbles to `SuggestedActions` (`SuggestedActionsView` with `com.apple.developer.suggested-actions`).",
+      "max_score": 35
+    },
+    {
+      "name": "AppIntents for Siri and Spotlight",
+      "description": "Routes Siri message sending (`.messages` schema domain) and Spotlight message search (`IndexedEntity`) to App Intents with Core Spotlight indexing.",
+      "max_score": 35
+    },
+    {
+      "name": "Clean API separation",
+      "description": "Keeps `SuggestedActionsView` distinct from App Intents view or snippet APIs (such as `.appEntityIdentifier` or `SnippetIntent`) and avoids fabricating Siri or custom-action APIs on `SuggestedActions`.",
+      "max_score": 30
+    }
+  ]
+}

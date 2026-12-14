@@ -20,12 +20,17 @@ record the checked date beside each blocker.
 | Requirement | Current release evidence |
 |---|---|
 | Upload toolchain | Uploads after April 28, 2026 require Xcode 26+ and the relevant platform SDK 26+. |
+| Minimum deployment target | Since September 9, 2026, iOS and iPadOS uploads to App Store Connect require a deployment target of at least 13.0. This is separate from the SDK used to build the archive. |
+| Launch screen | For SDK 27+ builds, verify the processed Info.plist declares `UILaunchStoryboardName`, `UILaunchStoryboards`, `UILaunchScreen` or `UILaunchScreens`. Missing launch screens block submission. |
+| Scene life cycle | Apps linked with SDK 27+ must use UIKit scenes or SwiftUI `App` and `Scene` to launch on iOS 27. Verify a cold launch. |
 | iPhone screenshots | As of May 2026, 6.9-inch screenshots are the primary accepted set; provide 6.5-inch only when the 6.9-inch set is absent or intentionally optimized as a fallback. |
 | iPad screenshots | Provide 13-inch screenshots when the app runs on iPad. |
 | Metadata limits | App name: 30 characters; subtitle: 30 characters; keyword field: up to 100 UTF-8 bytes, with comma-separated terms longer than two characters and no spaces after commas. |
 
 Sources: [Upcoming requirements](https://developer.apple.com/news/upcoming-requirements/)
 and [Screenshot specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/).
+
+See the [iOS 27 release notes](https://sosumi.ai/documentation/ios-ipados-release-notes/ios-ipados-27-release-notes) for launch requirements and [scene migration](https://sosumi.ai/documentation/uikit/transitioning-to-the-uikit-scene-based-life-cycle) for UIKit adoption.
 
 ## Entitlements and Usage Descriptions
 

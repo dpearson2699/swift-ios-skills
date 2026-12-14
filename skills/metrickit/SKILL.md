@@ -1,15 +1,13 @@
 ---
 name: metrickit
-description: Use when collecting or analyzing production iOS or iPadOS performance telemetry with MetricKit, including iOS 27 MetricManager async metric or diagnostic reports, hang or crash triage, custom signposts, extended launch measurement, durable export, or iOS 26 MXMetricManager compatibility.
+description: Use when collecting or analyzing production iOS or iPadOS performance telemetry with MetricKit, including iOS 27 MetricManager async metric or diagnostic reports, StateReporting state-segmented metrics, hang or crash triage, custom signposts, extended launch measurement, durable export, or iOS 26 MXMetricManager compatibility.
 ---
 
 # MetricKit
 
 Use MetricKit for low-overhead production telemetry that complements local Instruments and Xcode Organizer analysis. On iOS and iPadOS 27, prefer the Swift-first `MetricManager` report sequences. Keep `MXMetricManager` only in an explicit iOS 26 compatibility branch.
 
-> **Beta-sensitive:** The iOS/iPadOS 27 surface below is based on Apple's current beta documentation. It has not been locally compiler-verified because Xcode 27 is unavailable in this environment. Re-check the linked Apple documentation and compile with the shipping Xcode 27 SDK before release.
-
-Load [MetricKit Extended and Compatibility Patterns](references/metrickit-patterns.md) when implementing durable ingestion, detailed report analysis, or the iOS 26 compatibility path.
+Load [MetricKit Extended and Compatibility Patterns](references/metrickit-patterns.md) when implementing durable ingestion, detailed report analysis, or the iOS 26 compatibility path. Load [StateReporting Integration](references/state-reporting.md) when segmenting MetricKit reports by app state, defining `@ReportableMetadata` types, or configuring `enabledStateReportingDomains` in an app or extension.
 
 ## Contents
 
@@ -75,7 +73,7 @@ final class MetricsService {
 }
 ```
 
-The persistence closures are application-specific. Implement them with the durable-first workflow below rather than dropping, logging only, or directly uploading each report. If state-scoped metrics are needed, construct the manager with the documented `init(enabledStateReportingDomains:)` initializer and the required domains.
+The persistence closures are application-specific. Implement them with the durable-first workflow below instead of dropping, only logging, or directly uploading each report. If state-scoped metrics are needed, construct the manager with `init(enabledStateReportingDomains:)` and load [StateReporting Integration](references/state-reporting.md) for domain, metadata, and extension invariants.
 
 ## Receiving Metric Reports
 
@@ -103,17 +101,17 @@ for result in entry.values {
         analyzeLaunch(metric)
     case .signpostInterval(let metric):
         analyzeSignpost(metric)
-    @unknown default:
+    default:
         preserveUnknownMetric(result)
     }
 }
 ```
 
-Use `@unknown default` so a beta or future result does not make the ingestion pipeline brittle. Preserve the raw encoded report even when the current app does not understand a result.
+Use `default` when selecting only a subset of metrics. Use `@unknown default` when the switch handles every known case and should warn about SDK additions. Preserve the raw encoded report even when the current app does not understand a result. When `StateReporting` domains are enabled, also inspect `report.stateEntries` and check `report.environment?.hasExceededStateLimit` (excess states fold into `fullDayEntry`).
 
 ## Receiving Diagnostic Reports
 
-`DiagnosticReport` is `Codable` and `Sendable`. It contains a `timeRange`, required `environment` metadata, and one `DiagnosticResult`.
+`DiagnosticReport` is `Codable` and `Sendable`. It contains a `timeRange`, required `environment` metadata (including active `states` and `signpostData`), and one `DiagnosticResult`.
 
 Diagnostics are individual, event-based reports intended for prompt delivery when MetricKit produces them. Do not assume every crash, hang, or resource event generates a report; system sampling and eligibility still apply.
 
@@ -171,10 +169,10 @@ Store the complete diagnostic report before flattening or symbolication. Preserv
 
 ## Custom Signpost Metrics
 
-Create an OS log through the manager, then use `mxSignpost` for begin/end measurement:
+Create an OS log through `MetricManager.logHandle(category:)`, then use `mxSignpost` for begin/end measurement.
 
 ```swift
-let log = manager.logHandle(category: "ImagePipeline")
+let log = MetricManager.logHandle(category: "ImagePipeline")
 
 mxSignpost(.begin, log: log, name: "Decode")
 await decodeImage()
@@ -183,7 +181,9 @@ mxSignpost(.end, log: log, name: "Decode")
 
 MetricKit exposes the aggregate as `MetricResult.signpostInterval`. Do not search for a `signpostMetrics` array on `MetricReport`.
 
-Use `mxSignpost` when MetricKit resource measurement is required. Apple documents that intervals created with `OSSignposter` and a MetricKit log handle do not populate the resource-measurement fields that `mxSignpost` provides.
+Use `mxSignpost` when MetricKit resource measurement is required, and `mxSignpostAnimationIntervalBegin` to tag animation intervals so `SignpostIntervalMetric.hitchTimeRatio` (a `Measurement<HitchTimeRatio>`), `totalHitchTime`, and `totalAnimationTime` are populated. Apple documents that intervals created with `OSSignposter` and a MetricKit log handle do not populate the resource-measurement fields that `mxSignpost` provides.
+
+Apple reserves `dso`, `signpostID`, and `format` for internal system use, so keep them at their defaults. Since `signpostID` defaults to `.exclusive`, avoid overlapping intervals that share the same log and name.
 
 Keep high-volume local tracing separate from the small set of stable production intervals used for MetricKit aggregation.
 
@@ -209,7 +209,7 @@ Durable local storage is the recovery mechanism for reports received through the
 
 ## Extended Launch Measurement
 
-Use `trackLaunchTask(id:onTrackingError:_:)` on the manager for work that extends beyond time to first draw:
+Use `trackLaunchTask(id:onTrackingError:_:)` on the manager for launch-critical tasks that users wait for past the standard launch measurement, such as fetching configuration or loading initial content.
 
 ```swift
 await manager.trackLaunchTask(
@@ -233,7 +233,7 @@ For an app that still deploys to iOS 26, use an availability boundary:
 - iOS/iPadOS 27: use `MetricManager` and consume both async report sequences.
 - iOS/iPadOS 26 and earlier supported releases: use `MXMetricManager.shared`, an `MXMetricManagerSubscriber`, and the legacy payload callbacks.
 
-The legacy APIs remain the only documented branch with `pastPayloads` and `pastDiagnosticPayloads`. `MXMetricManager` is deprecated in iOS 27, so isolate it behind availability checks rather than mixing legacy payloads into the modern pipeline.
+The legacy APIs remain the only documented branch with `pastPayloads` and `pastDiagnosticPayloads`. Keep `MXMetricManager` behind the legacy branch so the same report does not enter both pipelines.
 
 Load [iOS 26 Compatibility](references/metrickit-patterns.md#ios-26-compatibility) for the full subscriber, legacy signpost, past-payload, and extended-launch patterns.
 
@@ -247,11 +247,11 @@ Do not expect development-device runs to reproduce the population, cadence, or a
 
 | Task | Use instead |
 |---|---|
-| Reproduce a problem locally or record a detailed trace | `debugging-instruments` |
+| Inspect local StateReporting transitions in Points of Interest, trace a hang or set up logging | `debugging-instruments` |
 | Diagnose retained objects or memory graph paths | `ios-memgraph-analysis` |
 | Tune SwiftUI invalidation, identity, or scrolling code | `swiftui-performance` |
 | Study structured EnergyKit impact data | `energykit` |
-| Design general logging and os_signpost strategy | `swift-logging` |
+| Collect a custom out-of-process report on supported iOS, iPadOS or macOS 27+ targets | `crashreportextension` |
 
 MetricKit identifies production symptoms and trends. Route the actual code fix to the skill that owns the affected subsystem.
 
@@ -262,8 +262,9 @@ MetricKit identifies production symptoms and trends. Route the actual code fix t
 | Uploading directly in the sequence loop | Encode and enqueue locally first; upload asynchronously later. |
 | Assuming every diagnostic event produces a report | Treat diagnostics as sampled, system-produced evidence. |
 | Looking for `pastPayloads` on `MetricManager` | Keep legacy backfill only in the iOS 26 `MXMetricManager` branch. |
-| Parsing only known enum cases | Preserve the raw report and use `@unknown default`. |
-| Using `MXMetricManager.makeLogHandle` in the iOS 27 branch | Use `manager.logHandle(category:)`. |
+| Parsing only known enum cases | Preserve the raw report and handle unrecognized results. |
+| Using `MXMetricManager.makeLogHandle` or an instance `manager.logHandle` in the iOS 27 branch | Use the static `MetricManager.logHandle(category:)`. |
+| Referencing removed `MetricResult.scrollHitchTime` or `ScrollHitchTimeMetric` | Use `MetricResult.hitchTime` and `HitchTimeMetric` (`ratio: Measurement<HitchTimeRatio>`). |
 | Using paired extend/finish launch calls in the iOS 27 branch | Use `trackLaunchTask`. |
 | Treating MetricKit aggregates as local traces | Reproduce with Instruments and signposts. |
 
@@ -271,14 +272,14 @@ MetricKit identifies production symptoms and trends. Route the actual code fix t
 
 - [ ] The iOS 27 branch starts at launch with one retained `MetricManager` and one consumer per report sequence.
 - [ ] Every report is encoded and durably enqueued before analysis or upload.
-- [ ] Diagnostic and metric switches use `@unknown default`.
+- [ ] Switches handle future cases and preserve the raw report.
 - [ ] Unknown raw reports remain recoverable.
 - [ ] Symbolication metadata and matching dSYMs are retained.
-- [ ] Custom intervals use `manager.logHandle(category:)` and `mxSignpost`.
+- [ ] Custom intervals use `MetricManager.logHandle(category:)` and `mxSignpost` (or `mxSignpostAnimationIntervalBegin` for animation hitches).
 - [ ] Extended launch work uses `trackLaunchTask`.
 - [ ] The iOS 26 `MXMetricManager` path is isolated behind availability checks.
+- [ ] StateReporting domains (if used) are registered on `MetricManager(enabledStateReportingDomains:)` with stable, low-cardinality labels and fixed metadata types per domain.
 - [ ] Production aggregates lead to a local Instruments investigation when appropriate.
-- [ ] iOS 27 beta APIs have been rechecked and compiled with the shipping Xcode 27 SDK.
 
 ## References
 
@@ -292,6 +293,8 @@ MetricKit identifies production symptoms and trends. Route the actual code fix t
 - [CallStackTree](https://sosumi.ai/documentation/metrickit/callstacktree)
 - [Monitoring app performance with MetricKit](https://sosumi.ai/documentation/metrickit/monitoring-app-performance-with-metrickit)
 - [Analyzing app performance with MetricKit](https://sosumi.ai/documentation/metrickit/analyzing-app-performance-with-metrickit)
+- [StateReporting](https://sosumi.ai/documentation/statereporting)
 - [iOS & iPadOS 27 release notes](https://sosumi.ai/documentation/ios-ipados-release-notes/ios-ipados-27-release-notes)
 - [What's new in MetricKit (WWDC26)](https://sosumi.ai/videos/play/wwdc2026/222)
-- [MetricKit Extended and Compatibility Patterns](references/metrickit-patterns.md)
+- [Persist reports, parse call stacks and support `MXMetricManager` on iOS 26](references/metrickit-patterns.md)
+- [Define `@ReportableMetadata` and segment production reports with StateReporting](references/state-reporting.md)

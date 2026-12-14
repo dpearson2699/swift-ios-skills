@@ -2,8 +2,6 @@
 
 Use these patterns after choosing the iOS/iPadOS 27 `MetricManager` path or the isolated iOS 26 `MXMetricManager` compatibility path in the main skill.
 
-> **Beta-sensitive:** The iOS/iPadOS 27 examples follow Apple's current beta documentation. They have not been locally compiler-verified because Xcode 27 is unavailable. Re-check availability and signatures with the shipping SDK.
-
 ## Contents
 
 - [Durable Report Outbox](#durable-report-outbox)
@@ -82,8 +80,8 @@ func analyze(_ report: MetricReport) {
         switch result {
         case .hangTime(let value):
             recordHangTime(value, interval: report.timeRange)
-        case .scrollHitchTime(let value):
-            recordScrollHitchTime(value, interval: report.timeRange)
+        case .hitchTime(let value):
+            recordHitchTime(value, interval: report.timeRange)
         case .cpuTime(let value):
             recordCPUTime(value, interval: report.timeRange)
         case .peakMemory(let value):
@@ -94,7 +92,7 @@ func analyze(_ report: MetricReport) {
             recordExtendedLaunch(value, interval: report.timeRange)
         case .signpostInterval(let value):
             recordSignpostInterval(value, interval: report.timeRange)
-        @unknown default:
+        default:
             break // The raw encoded report remains in the outbox.
         }
     }
@@ -144,7 +142,7 @@ Load this catalog when mapping exact `MetricResult` cases into a parser or dashb
 
 | Area | `MetricResult` cases |
 |---|---|
-| Responsiveness | `hangTime`, `hitchTime`, `scrollHitchTime` |
+| Responsiveness | `hangTime`, `hitchTime` |
 | Terminations | `foregroundTermination`, `backgroundTermination` |
 | Runtime | `totalForegroundTime`, `totalBackgroundTime`, `totalBackgroundAudioTime`, `totalBackgroundLocationTime`, `locationActivityTime` |
 | CPU and memory | `cpuTime`, `cpuInstructionsCount`, `peakMemory`, `suspendedMemory` |
@@ -153,6 +151,8 @@ Load this catalog when mapping exact `MetricResult` cases into a parser or dashb
 | Storage | `logicalDiskWrites`, `totalFileCount`, `totalFileSize`, `totalDiskSpaceCapacity` |
 | Display and GPU | `pixelLuminance`, `gpuTime`, `metalFrameRate` |
 | Custom intervals | `signpostInterval` |
+
+Use `MetricResult.hitchTime` (`HitchTimeMetric`) because `MetricResult.scrollHitchTime` and `ScrollHitchTimeMetric` were removed before the iOS 27 release SDK. Both `HitchTimeMetric.ratio` and `SignpostIntervalMetric.hitchTimeRatio` use `Measurement<HitchTimeRatio>` (milliseconds hitching per second of tracked duration), and `LocationActivityTimeMetric` also includes `reducedAccuracy`.
 
 ## Call Stack Trees
 
@@ -170,10 +170,10 @@ Recommended server-side pipeline:
 
 ## Custom Signpost Metrics
 
-Use the retained iOS 27 manager to create a log handle:
+Create a persistent MetricKit log handle with the static `MetricManager.logHandle(category:)` type method.
 
 ```swift
-let log = manager.logHandle(category: "Database")
+let log = MetricManager.logHandle(category: "Database")
 
 mxSignpost(.begin, log: log, name: "Migration")
 await migrateDatabase()
@@ -182,7 +182,7 @@ mxSignpost(.end, log: log, name: "Migration")
 
 The resulting aggregate is a `MetricResult.signpostInterval` value. Keep signpost category and name stable across releases so comparisons remain meaningful.
 
-Prefer `mxSignpost` for MetricKit intervals that need resource measurements. Apple's documentation notes that `OSSignposter` intervals created with the MetricKit handle do not populate the same resource-measurement fields.
+Prefer `mxSignpost` for MetricKit intervals that need resource measurements, and `mxSignpostAnimationIntervalBegin` for animation intervals so `hitchTimeRatio` (`Measurement<HitchTimeRatio>`), `totalHitchTime`, and `totalAnimationTime` are recorded. Apple's documentation notes that `OSSignposter` intervals created with the MetricKit handle do not populate the same resource-measurement fields.
 
 ## Extended Launch
 
@@ -209,60 +209,59 @@ Extended launch results appear under `MetricResult.extendedLaunch`.
 
 ## iOS 26 Compatibility
 
-Use this branch only for deployment targets that include iOS/iPadOS 26 or earlier supported versions. `MXMetricManager` is deprecated in iOS 27.
+Use this branch only for deployment targets that include iOS/iPadOS 26 or earlier supported versions. On iOS 27+, prefer `MetricManager` for new subscriptions.
 
 ### Subscriber and past payloads
 
-Register one retained subscriber as early as possible:
+Retain one subscriber in the app's launch coordinator. Register it once,
+then backfill through the same durable queue as live deliveries.
+[`pastDiagnosticPayloads`](https://sosumi.ai/documentation/metrickit/mxmetricmanager/pastdiagnosticpayloads)
+covers the current manager instance only. Make the queue safe for
+concurrent callbacks and deduplicate overlapping reports.
 
 ```swift
-final class LegacyMetricsSubscriber: NSObject, MXMetricManagerSubscriber {
-    static let shared = LegacyMetricsSubscriber()
+import MetricKit
 
-    private override init() {
-        super.init()
+final class LegacyMetricsSubscriber: NSObject, MXMetricManagerSubscriber {
+    private let enqueue: @Sendable (Data) -> Void
+
+    init(enqueue: @escaping @Sendable (Data) -> Void) {
+        self.enqueue = enqueue
     }
 
     func start() {
         let manager = MXMetricManager.shared
         manager.add(self)
-
-        // Legacy-only backfill APIs.
-        persist(manager.pastPayloads)
-        persist(manager.pastDiagnosticPayloads)
+        didReceive(manager.pastPayloads)
+        didReceive(manager.pastDiagnosticPayloads)
     }
 
     func didReceive(_ payloads: [MXMetricPayload]) {
-        persist(payloads)
+        for payload in payloads {
+            enqueue(payload.jsonRepresentation())
+        }
     }
 
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
-        persist(payloads)
-    }
-
-    private func persist(_ payloads: [MXMetricPayload]) {
         for payload in payloads {
-            durableLegacyOutbox.enqueue(payload.jsonRepresentation())
+            enqueue(payload.jsonRepresentation())
         }
     }
 
-    private func persist(_ payloads: [MXDiagnosticPayload]) {
-        for payload in payloads {
-            durableLegacyOutbox.enqueue(payload.jsonRepresentation())
-        }
+    func stop() {
+        MXMetricManager.shared.remove(self)
     }
 }
 ```
 
-The outbox calls above are application-owned placeholders. Make them durable before parsing or uploading. Prevent duplicate `add(_:)` calls in the app's lifecycle code.
-
-Route at launch:
+Inject a durable enqueue operation that handles write failures. Remove the
+subscriber before releasing it. Select one pipeline at launch.
 
 ```swift
 if #available(iOS 27.0, *) {
     modernMetricsService.start()
 } else {
-    LegacyMetricsSubscriber.shared.start()
+    legacySubscriber.start()
 }
 ```
 
@@ -280,12 +279,18 @@ Legacy signpost aggregates are available through `MXMetricPayload.signpostMetric
 
 ### Legacy extended launch
 
+Construct an `MXLaunchTaskID` value and call both legacy measurement methods on the main thread.
+
 ```swift
-try MXMetricManager.extendLaunchMeasurement(forTaskID: "load-app-data")
-defer {
-    try? MXMetricManager.finishExtendedLaunchMeasurement(forTaskID: "load-app-data")
+@MainActor
+func measureLegacyAppDataLoad(loadAppData: () async -> Void) async throws {
+    let taskID = MXLaunchTaskID(rawValue: "load-app-data")
+    try MXMetricManager.extendLaunchMeasurement(forTaskID: taskID)
+    defer {
+        try? MXMetricManager.finishExtendedLaunchMeasurement(forTaskID: taskID)
+    }
+    await loadAppData()
 }
-await loadAppData()
 ```
 
 Pair the calls on every control-flow path. Use `defer` where it can guarantee completion without changing asynchronous behavior.
@@ -313,8 +318,8 @@ Keep privacy and data-minimization requirements explicit. Avoid attaching user c
 - [DiagnosticResult](https://sosumi.ai/documentation/metrickit/diagnosticresult)
 - [CallStackTree](https://sosumi.ai/documentation/metrickit/callstacktree)
 - [MetricManager.logHandle(category:)](https://sosumi.ai/documentation/metrickit/metricmanager/loghandle(category:))
-- [Synchronous trackLaunchTask](https://sosumi.ai/documentation/metrickit/metricmanager/tracklaunchtask(id:ontrackingerror:_:)-48k2s)
-- [Asynchronous trackLaunchTask](https://sosumi.ai/documentation/metrickit/metricmanager/tracklaunchtask(id:ontrackingerror:_:)-jnu1)
+- [Asynchronous trackLaunchTask](https://sosumi.ai/documentation/metrickit/metricmanager/tracklaunchtask(id:ontrackingerror:_:)-48k2s)
+- [Synchronous trackLaunchTask](https://sosumi.ai/documentation/metrickit/metricmanager/tracklaunchtask(id:ontrackingerror:_:)-jnu1)
 - [MXMetricManager](https://sosumi.ai/documentation/metrickit/mxmetricmanager)
 - [iOS & iPadOS 27 release notes](https://sosumi.ai/documentation/ios-ipados-release-notes/ios-ipados-27-release-notes)
 - [What's new in MetricKit (WWDC26)](https://sosumi.ai/videos/play/wwdc2026/222)

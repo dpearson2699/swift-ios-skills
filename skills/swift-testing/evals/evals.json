@@ -3,15 +3,15 @@
   "evals": [
     {
       "id": 0,
-      "prompt": "Review this migration plan from XCTest to Swift Testing: keep the XCTestCase subclass, convert setUp/tearDown into a shared singleton fixture, put @available on the whole suite type for iOS 18 APIs, replace every XCTest assertion with #expect including XCTUnwrap, keep XCTFail(\"missing user\") inside shared helper code, leave SwiftPM's test framework interoperability mode unspecified, and move UI tests into Swift Testing because they think it replaces XCTest everywhere. They also want to know whether XCTest and Swift Testing can coexist during migration and whether cross-framework APIs are forbidden. Give corrected guidance with concise Swift examples where useful.",
-      "expected_output": "A migration review that converts XCTestCase classes into Swift Testing suites or free functions, uses isolated per-test fixtures, puts availability on test functions rather than suite types, maps XCTAssert/XCTUnwrap/XCTFail to #expect/#require/Issue.record, preserves XCTest for UI testing, and explains Xcode 27/SwiftPM interoperability modes without claiming cross-framework APIs are categorically forbidden, including the difference between pre-Xcode 27 inherited limited mode and new Xcode 27 complete mode.",
+      "prompt": "Review this Xcode 27.2 migration plan from XCTest to Swift Testing. The team plans to keep the XCTestCase subclass, convert setUp/tearDown into a shared singleton fixture, put @available on the whole suite type for iOS 18 APIs, replace every XCTest assertion with #expect including XCTUnwrap, keep XCTFail(\"missing user\") inside shared helper code, leave Xcode project and SwiftPM test framework interoperability modes unspecified across older and new projects, and move UI tests into Swift Testing because they think it replaces XCTest everywhere. They also want to know which newer Xcode release adds a supported Swift Testing UI runner, whether XCTest and Swift Testing can coexist during migration, and whether cross-framework APIs are forbidden. Give corrected guidance with concise Swift examples where useful.",
+      "expected_output": "A migration review that converts XCTestCase classes into Swift Testing suites or free functions, uses isolated per-test fixtures, places availability on individual test functions, maps XCTAssert/XCTUnwrap/XCTFail to #expect/#require/Issue.record, keeps Xcode 27.2 UI tests on XCTestCase with XCUIAutomation in a UI test target, notes that Xcode 27.3 (currently RC) adds Swift Testing UI support while existing XCTest UI tests remain valid, separates that Xcode runner requirement from the OS deployment target and test framework interoperability mode, and explains Xcode 27/SwiftPM interoperability modes including pre-Xcode 27 inherited limited mode and new Xcode 27 complete mode while avoiding a categorical cross-framework ban.",
       "files": [],
       "assertions": [
         "Rejects keeping XCTestCase inheritance for migrated Swift Testing unit tests and uses @Test functions or suites instead.",
         "Recommends per-test fixture setup using suite init or isolated fixtures rather than shared singleton mutable state.",
         "States that @available belongs on individual @Test functions, not on suite types or containing types.",
         "Explains that not every XCTest assertion should become #expect and uses #require for required values or unwraps.",
-        "Keeps XCUITest UI tests on XCTest rather than claiming Swift Testing replaces XCTest everywhere.",
+        "Keeps XCTestCase and XCUIAutomation in a UI test target on Xcode 27.2. Identifies Xcode 27.3 as the release that adds Swift Testing UI support alongside existing XCTest tests.",
         "Explains current XCTest/Swift Testing interoperability modes, distinguishes pre-Xcode 27 inherited limited mode from new Xcode 27 complete mode, and prefers complete or strict mode during migration instead of leaving SwiftPM interop unspecified.",
         "Avoids saying cross-framework APIs are categorically forbidden while still preferring native Swift Testing APIs for new Swift Testing tests."
       ]
@@ -31,13 +31,13 @@
     },
     {
       "id": 2,
-      "prompt": "Plan tests for a SwiftUI checkout flow: unit-test a price calculator, verify async coupon events, snapshot the checkout screen in dark mode and Dynamic Type, measure parser performance, and automate the login-to-checkout UI path. Which pieces should use Swift Testing, which should stay with XCTest or snapshot tooling, and how should the test files be organized during migration?",
-      "expected_output": "A boundary-aware test plan that uses Swift Testing for unit and async behavior tests, confirmation for callback/event checks, XCTest/XCUITest for UI automation and performance measurement, snapshot tooling for visual regression, and allows mixed files during migration while preferring clear separation for maintainability.",
+      "prompt": "Plan tests for a SwiftUI checkout flow in an Xcode 27.2 project. Cover unit-testing a price calculator, verifying async coupon events, snapshotting the checkout screen in dark mode and Dynamic Type, measuring parser performance, and automating the login-to-checkout UI path. Which pieces should use Swift Testing on Xcode 27.2, which should stay with XCTest or snapshot tooling, which newer Xcode release adds a supported Swift Testing UI runner, and how should the test files be organized during migration?",
+      "expected_output": "A boundary-aware test plan that uses Swift Testing for unit and async behavior tests, confirmation for callback/event checks, XCTestCase with XCUIAutomation in a UI test bundle on Xcode 27.2 while noting that Xcode 27.3 (currently RC) adds Swift Testing UI support and existing XCTest UI tests remain valid, XCTest for performance measurement, snapshot tooling for visual regression, and allows mixed files during migration while preferring clear separation for maintainability.",
       "files": [],
       "assertions": [
         "Uses Swift Testing for pure unit/business logic tests such as the price calculator.",
         "Uses confirmation or Swift concurrency patterns for async coupon events instead of sleeps.",
-        "Keeps UI automation with XCTest/XCUITest.",
+        "Keeps XCTestCase and XCUIAutomation in a UI test target on Xcode 27.2. Identifies Xcode 27.3 as the release that adds Swift Testing UI support alongside existing XCTest tests.",
         "Keeps performance measurement and common snapshot testing flows in XCTest or dedicated snapshot tooling.",
         "States that XCTest and Swift Testing can coexist during migration while recommending clear file or target organization when it reduces confusion."
       ]

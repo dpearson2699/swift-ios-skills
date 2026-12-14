@@ -1,0 +1,43 @@
+{
+  "skill_name": "evaluations",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "We built a Foundation Models smart-home assistant on iOS 27 that calls `lock_door`, `set_lights`, and `set_thermostat` tools and returns a confirmation summary. Design an Apple Evaluations test suite that checks tool-call order and arguments, disallows mutating calls on read-only queries, scores summary tone with a model judge, and compares our on-device model against Private Cloud Compute in Xcode. Include the test host setup and how to handle unavailable models. Which OS versions and platforms can run these tests, including tvOS?",
+      "expected_output": "An Apple Evaluations design implementing Evaluation, ModelSample with TrajectoryExpectation and ArgumentMatcher, stubbed tools, ModelSubject with structuredTranscript, ToolCallEvaluator plus ModelJudgeEvaluator with observable 1-4 scale, MetricsAggregator, and Swift Testing @Test(.evaluates(...)) tests labeled for Xcode comparison.",
+      "files": [],
+      "assertions": [
+        "Conforms to `Evaluation` with `dataset`, `subject(from:)`, `evaluators`, and `aggregateMetrics(using:)`, and captures `session.transcript.structuredTranscript` on `ModelSubject` for `ToolCallEvaluator`.",
+        "Uses `TrajectoryExpectation` with `ordered`, `unordered` or `ToolExpectation.anyOrder`, `disallowed` for read-only queries, and `ArgumentMatcher` cases (such as `.exact`, `.oneOf`, or `.range`) alongside stubbed `Tool` implementations.",
+        "Uses `ModelJudgeEvaluator` with a small even-numbered scale (such as 1-4) or `ScoreDimension` anchored to observable features rather than vague labels, and aggregates binary metrics with mean and scored metrics with median.",
+        "Runs the evaluation in a test target with Swift Testing `@Test(.evaluates(..., info: ...))`, reads `EvaluationContext.current.result`, checks `result.errors.hasFailures`, and parameterizes the evaluation across `SystemLanguageModel.default` and `PrivateCloudComputeLanguageModel` for Xcode Compare Evaluations.",
+        "Checks both models for availability, provisions the requesting host for the managed Private Cloud Compute entitlement, and handles network or quota limits without silently changing models.",
+        "Notes that `Evaluations` is a test-target/developer framework available on OS 27+ and unavailable on tvOS."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Review this Evaluations implementation: it imports `Evaluations` in the main iOS app target to run checks at launch, uses a `ModelJudgeEvaluator` on a 1-5 scale labeled 'Poor' through 'Excellent' to verify a 200-word limit, skips passing `transcript` to `ModelSubject` while running `ToolCallEvaluator`, queries `result.aggregateValue(.median(of: accuracy))` when only `computeMean(of: accuracy)` was registered, and expands 5 seeds into 500 samples with one prompt saying 'generate diverse examples for everything' without a validator.",
+      "expected_output": "A correction-focused review moving Evaluations to a test target, replacing the model judge with a code-based Evaluator for word count, fixing scale design, attaching structuredTranscript, aligning aggregateValue with MetricsAggregator, and fixing synthetic dataset generation.",
+      "files": [],
+      "assertions": [
+        "Flags that `Evaluations` is a developer/test-only framework and must not be imported in the shipping app target.",
+        "Replaces the `ModelJudgeEvaluator` word-count check with a deterministic code-based `Evaluator` and notes that subjective judge scales should use observable criteria and avoid odd-numbered scales like 1-5.",
+        "Points out that `ToolCallEvaluator` requires `session.transcript.structuredTranscript` on `ModelSubject` (otherwise it throws `missingTranscript`).",
+        "Flags that querying `result.aggregateValue(.median(of:))` without registering `computeMedian(of:)` in `aggregateMetrics(using:)` returns `-1`.",
+        "Corrects the single broad synthetic-generation prompt to per-category generation with a `validator` closure, human anchor samples, and manual spot-checking to avoid mode/difficulty collapse and frequency bias."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "We want to test three things in our iOS 27 project. First, our Swift `InvoiceCalculator` tax rounding logic. Second, whether our Foundation Models prompt classifies customer emails better after a prompt rewrite. Third, whether our Claude Code `coreai` Agent Skill triggers accurately and passes its local `evals/evals.json` assertions. Explain which testing or evaluation tool owns each item, why, and how to keep fast unit checks separate from slower model runs.",
+      "expected_output": "A boundary-aware routing answer keeping `InvoiceCalculator` in deterministic `swift-testing`, using Apple's `Evaluations` framework (`evaluations`) for the Foundation Models prompt experiment in an isolated test plan/suite, and explicitly excluding coding-agent skill benchmarking (`skill-creator` / Tessl) from Apple's `Evaluations` framework.",
+      "files": [],
+      "assertions": [
+        "Routes deterministic `InvoiceCalculator` tax rounding tests to Swift Testing (`swift-testing`) rather than `Evaluations`.",
+        "Routes the Foundation Models email-classification prompt experiment to Apple's `Evaluations` framework (`evaluations`) with a separate test plan or tagged suite from fast unit tests.",
+        "Explicitly distinguishes Apple's `Evaluations` Swift framework from coding-agent skill evaluation tools (such as `skill-creator` or Tessl) and does not try to model `evals/evals.json` with Apple's `Evaluations` API."
+      ]
+    }
+  ]
+}

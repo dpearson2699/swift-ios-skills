@@ -315,7 +315,7 @@ use `TKTokenDriver` directly instead of `TKSmartCardTokenDriver`.
 ```swift
 import CryptoTokenKit
 
-final class GenericTokenDriver: TKTokenDriver, TKTokenDriverDelegate {
+nonisolated final class GenericTokenDriver: TKTokenDriver, TKTokenDriverDelegate {
     override init() {
         super.init()
         self.delegate = self
@@ -343,14 +343,16 @@ final class GenericTokenDriver: TKTokenDriver, TKTokenDriverDelegate {
 ### Generic Token Implementation
 
 ```swift
-final class GenericToken: TKToken, TKTokenDelegate {
-    init(tokenDriver: TKTokenDriver, instanceID: TKToken.InstanceID) {
+nonisolated final class GenericToken: TKToken, TKTokenDelegate {
+    override init(tokenDriver: TKTokenDriver, instanceID: TKToken.InstanceID) {
         super.init(tokenDriver: tokenDriver, instanceID: instanceID)
         self.delegate = self
     }
 
     func createSession(_ token: TKToken) throws -> TKTokenSession {
-        return GenericTokenSession(token: token)
+        let session = GenericTokenSession(token: token)
+        session.delegate = session
+        return session
     }
 }
 ```
@@ -358,7 +360,7 @@ final class GenericToken: TKToken, TKTokenDelegate {
 ### Generic Token Session
 
 ```swift
-final class GenericTokenSession: TKTokenSession, TKTokenSessionDelegate {
+nonisolated final class GenericTokenSession: TKTokenSession, TKTokenSessionDelegate {
     func tokenSession(
         _ session: TKTokenSession,
         supports operation: TKTokenOperation,
@@ -694,63 +696,26 @@ func addTokenConfiguration(
 
 ## Smart Card Slot Monitoring
 
-Monitor smart card slot state changes for reader-aware applications. Always
-guard `TKSmartCardSlotManager.default`; Apple documents that it returns `nil`
-unless smart-card access is enabled, and available APIs still depend on device
-hardware and runtime support.
+Acquire the slot once with `await manager.getSlot(withName:)` after guarding
+`TKSmartCardSlotManager.default`. Retain the slot and the observation in the
+owner. Invalidate the observation before switching readers or stopping.
+Keep non-Sendable card objects with their owner and send only the state
+to UI code.
 
 ```swift
 import CryptoTokenKit
-import Combine
 
-final class SlotMonitor {
-    private var observation: NSKeyValueObservation?
-
-    func monitorSlot(named slotName: String) {
-        guard let manager = TKSmartCardSlotManager.default else { return }
-
-        manager.getSlot(withName: slotName) { [weak self] slot in
-            guard let slot else {
-                print("Slot not found: \(slotName)")
-                return
-            }
-
-            // Observe slot state changes
-            self?.observation = slot.observe(\.state, options: [.new]) { slot, change in
-                switch slot.state {
-                case .missing:
-                    print("Reader disconnected")
-                case .empty:
-                    print("No card in reader")
-                case .probing:
-                    print("Card detected, probing...")
-                case .muteCard:
-                    print("Unresponsive card")
-                case .validCard:
-                    print("Valid card detected")
-                    if let card = slot.makeSmartCard() {
-                        self?.handleCard(card)
-                    }
-                @unknown default:
-                    break
-                }
-            }
-
-            // Check ATR if card is present
-            if let atr = slot.atr {
-                print("ATR: \(atr.bytes.map { String(format: "%02X", $0) }.joined())")
-                print("Protocols: \(atr.protocols)")
-            }
-        }
-    }
-
-    private func handleCard(_ card: TKSmartCard) {
-        print("Card in slot: \(card.slot.name)")
-        print("Valid: \(card.isValid)")
-        print("Protocol: \(card.currentProtocol)")
+func observeReader(_ slot: TKSmartCardSlot,
+                   report: @escaping @Sendable (TKSmartCardSlot.State) -> Void)
+    -> NSKeyValueObservation {
+    slot.observe(\.state, options: [.initial, .new]) { reader, _ in
+        report(reader.state)
     }
 }
 ```
+
+Only create a card when the state is `.validCard`. Handle a missing
+reader, an empty slot and loss of card validity during an operation.
 
 ## Token Registration
 

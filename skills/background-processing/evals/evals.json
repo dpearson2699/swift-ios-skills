@@ -4,13 +4,13 @@
     {
       "id": 1,
       "name": "bg-task-registration-review",
-      "prompt": "Review this iOS background task setup for a SwiftUI app. It registers a BGAppRefreshTask from a view's .task modifier, submits a BGProcessingTask without adding BGTaskSchedulerPermittedIdentifiers, and does not set an expirationHandler. Give a concise fix plan and corrected Swift/Info.plist snippets.",
+      "prompt": "Review this iOS background task setup for a SwiftUI app. It registers a recurring BGAppRefreshTask from a view's .task modifier, submits a BGProcessingTask without adding BGTaskSchedulerPermittedIdentifiers, and does not set an expirationHandler. Give a concise fix plan and corrected Swift and Info.plist snippets including how to keep the refresh scheduled.",
       "expected_output": "Identifies launch-time registration, Info.plist permitted identifiers, required UIBackgroundModes, expiration handling, setTaskCompleted on all paths, and rescheduling patterns.",
       "files": [],
       "assertions": [
-        "Says BGTaskScheduler handlers must be registered before app launch completes, not from a view task.",
+        "Says refresh and processing handlers must be registered before app launch completes, not from a view task.",
         "Names BGTaskSchedulerPermittedIdentifiers and the fetch/processing UIBackgroundModes requirements.",
-        "Requires expirationHandler cancellation and setTaskCompleted(success:) on every path.",
+        "Cancels work on expiration and uses one owner to report setTaskCompleted(success:) once across success, failure and cancellation.",
         "Shows or describes scheduling the next request from inside the task handler."
       ]
     },
@@ -22,8 +22,8 @@
       "files": [],
       "assertions": [
         "Recommends BGContinuedProcessingTaskRequest and BGContinuedProcessingTask for iOS 26 foreground-started work.",
-        "Explains that submitted identifiers should be unique per job under a bundle-prefixed wildcard permitted identifier.",
-        "Mentions ProgressReporting or task.progress and cancellation/expiration handling.",
+        "Registers a concrete unique identifier once per job before submission under the bundle-prefixed wildcard in Info.plist.",
+        "Reports progress, cancels on expiration and completes only once after cleanup.",
         "Mentions checking BGTaskScheduler.supportedResources before requesting GPU and requiring the Background GPU Access entitlement."
       ]
     },
@@ -38,6 +38,18 @@
         "Requires APNs headers apns-push-type: background and apns-priority: 5.",
         "Warns that background pushes are low priority, throttled, not guaranteed, and should not be sent every few minutes.",
         "Stays focused on background refresh behavior rather than redesigning visible notification UI."
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "We deploy to iOS 26 and are adding Neural Engine inference during background photo exports on 27. Our UI submits the request on the main actor, always asks for .gpu and calls setTaskCompleted in both expirationHandler and the worker. Fix the plan.",
+      "expected_output": "A version-aware submission and cancellation design separating GPU task resources from Neural Engine authorization.",
+      "files": [],
+      "assertions": [
+        "Uses off-main async submitTaskRequest(_:) on iOS 27+ with the older submit(_:) branch for iOS 26.",
+        "Requires com.apple.developer.background-tasks.continued-processing.inference for background Neural Engine use without inventing an inference resource flag.",
+        "Requests .gpu only for GPU work with the GPU entitlement and supportedResources check.",
+        "Cancels work on expiration and reports completion once after cleanup."
       ]
     }
   ]

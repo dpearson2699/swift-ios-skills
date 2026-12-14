@@ -8,6 +8,7 @@ core APIs and common mistakes.
 - [Pinch-to-Zoom with MagnifyGesture](#pinch-to-zoom-with-magnifygesture)
 - [Combined Rotate + Scale](#combined-rotate--scale)
 - [Drag-to-Reorder](#drag-to-reorder)
+- [Filtering Input Sources with GestureInputKinds (iOS 27+)](#filtering-input-sources-with-gestureinputkinds-ios-27)
 - [Gesture Velocity Calculations](#gesture-velocity-calculations)
 - [Long-Press then Drag](#long-press-then-drag-sequenced-gesture-with-state-enum)
 - [SwiftUI + UIKit Gesture Interop](#swiftui--uikit-gesture-interop)
@@ -117,6 +118,8 @@ struct RotateScaleView: View {
 
 ## Drag-to-Reorder
 
+On iOS 27.0+, prefer SwiftUI's native `.reorderable()` and `.reorderContainer(for:isEnabled:move:)` modifiers for lists, stacks, grids, and custom layouts (see `swiftui-layout-components`) instead of hand-rolling gesture-based reordering. Use custom drag-gesture reordering only when targeting iOS 26 and earlier or when custom physics require it.
+
 Drag gesture with haptic feedback for list reordering:
 
 ```swift
@@ -189,6 +192,33 @@ struct ItemRow: View {
     }
 }
 ```
+
+## Filtering Input Sources with GestureInputKinds (iOS 27+)
+
+On iOS 27.0+, separate stylus drawing from finger/pointer panning with `inputKinds:` instead of writing a `UIKit` gesture bridge.
+
+```swift
+@available(iOS 27.0, *)
+struct PencilCanvasView: View {
+    @State private var strokes: [[CGPoint]] = []
+    @State private var offset = CGSize.zero
+
+    var body: some View {
+        CanvasSurface(strokes: strokes)
+            .offset(offset)
+            .gesture(
+                DragGesture(minimumDistance: 0, inputKinds: .pencil)
+                    .onChanged { value in appendPoint(value.location) }
+            )
+            .simultaneousGesture(
+                DragGesture(inputKinds: [.directTouch, .pointer])
+                    .onChanged { value in offset = value.translation }
+            )
+    }
+}
+```
+
+For iOS 26 and earlier, wrap a `UIGestureRecognizer` via `UIGestureRecognizerRepresentable` (iOS 18+) and configure `allowedTouchTypes`.
 
 ## Gesture Velocity Calculations
 

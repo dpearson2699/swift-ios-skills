@@ -4,12 +4,12 @@
   "checklist": [
     {
       "name": "iOS 26 NFC availability",
-      "description": "States that createNFCSlot(message:completion:) and isNFCSupported() are iOS/iPadOS 26+ APIs.",
+      "description": "Identifies isNFCSupported() and createNFCSlot(message:) or its completion-handler overload as iOS/iPadOS 26+ APIs.",
       "max_score": 20
     },
     {
       "name": "Slot manager guards",
-      "description": "Guards TKSmartCardSlotManager.default and isNFCSupported() before creating an NFC smart-card slot.",
+      "description": "Declares card application identifiers in the com.apple.developer.nfc.readersession.iso7816.select-identifiers Info.plist array and guards TKSmartCardSlotManager.default and isNFCSupported() before creating a slot.",
       "max_score": 15
     },
     {

@@ -1,11 +1,13 @@
 ---
 name: tabletopkit
-description: "Builds multiplayer spatial board games using TabletopKit on visionOS. Use when creating tabletop game experiences with boards, pieces, cards, or dice; managing seats, turns, equipment state, TabletopAction flows, or TabletopInteraction delegates; synchronizing gameplay through FaceTime Group Activities; rendering with RealityKit; or implementing snapping, tosses, and physics on a virtual table surface."
+description: "Build multiplayer spatial board games on visionOS with TabletopKit. Use when creating virtual boards, pieces, cards, or dice, managing seats, turns, TabletopAction flows, and TabletopInteraction delegates, synchronizing play over FaceTime Group Activities, rendering with RealityKit, or configuring surface snapping, tosses, and physics."
 ---
 
 # TabletopKit
 
-Build visionOS board games whose synchronized state changes flow through `TabletopAction` and render with RealityKit. The availability matrix below owns version details.
+Build visionOS board games with `TabletopAction` for synchronized changes, RealityKit for rendering, and Group Activities for FaceTime play.
+
+If the app also uses Game Center, use `gamekit` for `GKLocalPlayer` authentication, leaderboards, achievements, and matchmaking. Check `isMultiplayerGamingRestricted` before offering Game Center multiplayer and `isPersonalizedCommunicationRestricted` before enabling chat.
 
 ## Contents
 
@@ -261,19 +263,18 @@ game.addAction(.createBookmark(id: StateBookmarkIdentifier(1)))
 
 ### Custom Actions
 
-For game-specific logic, conform to `CustomAction` when the availability matrix permits it.
-Custom action application and validation must depend only on the action data and
-the supplied `TableState` / `TableSnapshot` so every peer resolves the same
-result. Register custom action types during setup before dispatching them:
+For game-specific logic, conform to `CustomAction` with `BitwiseCopyable` stored fields when the availability matrix permits it.
+Keep `validate(snapshot:)` and `apply(table:)` deterministic using only the action fields and supplied `TableState` or `TableSnapshot`.
+Register each action on `TableSetup` before starting sync. Create `TabletopGame` on the main actor and pass the action to `addAction(_:)`.
 
 ```swift
 setup.register(action: CollectCoin.self)
+let game = TabletopGame(tableSetup: setup)
 game.addAction(CollectCoin(coinID: coinID, playerID: playerID))
 ```
 
-Register each custom action type before dispatching it. See
-[references/tabletopkit-patterns.md](references/tabletopkit-patterns.md)
-for full custom action and custom state examples.
+TabletopKit provides `CustomAction.init?(from:)` to unwrap actions in observers.
+See [references/tabletopkit-patterns.md](references/tabletopkit-patterns.md) for `CustomAction` and `BitwiseCopyable` `CustomEquipmentState` examples.
 
 ### Score Counters
 
@@ -410,15 +411,15 @@ Debug outlines: `game.tabletopGame.debugDraw(options: [.drawTable, .drawSeats, .
 
 ## Group Activities Integration
 
-TabletopKit integrates directly with GroupActivities for FaceTime-based
-multiplayer. Define a `GroupActivity`, then call `coordinateWithSession(_:)`.
-TabletopKit automatically synchronizes all equipment state, seat assignments,
-actions, and interactions. No manual message passing required.
+On visionOS 2.0+, `TabletopGame.coordinateWithSession(_:)` lets TabletopKit synchronize play over SharePlay. Apple's sample targets visionOS 26.0+. Activate the activity from a user action. Run one listener for the active table and detach when its view disappears, even if the listener is still waiting for a session.
 
 ```swift
 import GroupActivities
+import RealityKit
+import SwiftUI
+import TabletopKit
 
-struct BoardGameActivity: GroupActivity {
+nonisolated struct BoardGameActivity: GroupActivity {
     var metadata: GroupActivityMetadata {
         var meta = GroupActivityMetadata()
         meta.type = .generic
@@ -427,29 +428,27 @@ struct BoardGameActivity: GroupActivity {
     }
 }
 
-@Observable
-class GroupActivityManager {
+@MainActor
+struct MultiplayerGameView: View {
     let tabletopGame: TabletopGame
-    private var sessionTask: Task<Void, Never>?
+    let root: Entity
 
-    init(tabletopGame: TabletopGame) {
-        self.tabletopGame = tabletopGame
-        sessionTask = Task { @MainActor in
-            for await session in BoardGameActivity.sessions() {
-                tabletopGame.coordinateWithSession(session)
+    var body: some View {
+        RealityView { content in content.add(root) }
+            .tabletopGame(tabletopGame, parent: root)
+            .task { @MainActor [weak tabletopGame] in
+                for await session in BoardGameActivity.sessions() {
+                    guard !Task.isCancelled, let tabletopGame else { return }
+                    tabletopGame.coordinateWithSession(session)
+                }
             }
-        }
+            .onDisappear { tabletopGame.detachNetworkCoordinator() }
+            .id(ObjectIdentifier(tabletopGame))
     }
-
-    deinit { tabletopGame.detachNetworkCoordinator() }
 }
 ```
 
-Implement `TabletopGame.MultiplayerDelegate` for `joinAccepted()`,
-`playerJoined(_:)`, `didRejectPlayer(_:reason:)`, and
-`multiplayerSessionFailed(reason:)`. See
-[references/tabletopkit-patterns.md](references/tabletopkit-patterns.md) for custom
-network coordinators and arbiter role management.
+Implement `TabletopGame.MultiplayerDelegate` for `joinAccepted()`, `playerJoined(_:)`, `didRejectPlayer(_:reason:)`, and `multiplayerSessionFailed(reason:)`. See [Network and Multiplayer Coordination](references/tabletopkit-patterns.md#network-and-multiplayer-coordination) for custom transports and arbiter changes.
 
 ## Common Mistakes
 

@@ -20,14 +20,18 @@ Do not use custom schemes for ordinary server-hosted pages that should just load
 
 ## Registering a scheme handler
 
+Preload local document bytes off the main actor and inject them into the handler when registering the custom scheme on `WebPage.Configuration`.
+
 ```swift
 import Foundation
 import WebKit
 
 @MainActor
-func makeDocsPage() -> WebPage {
+func makeDocsPage(documents: [String: Data]) -> WebPage {
     var configuration = WebPage.Configuration()
-    configuration.urlSchemeHandlers[URLScheme("docs")!] = DocsSchemeHandler(bundle: .main)
+    if let scheme = URLScheme("docs") {
+        configuration.urlSchemeHandlers[scheme] = DocsSchemeHandler(documents: documents)
+    }
     return WebPage(configuration: configuration)
 }
 ```
@@ -36,35 +40,35 @@ If WebKit already owns a scheme, `URLScheme("https")` style registration does no
 
 ## Returning responses and data
 
-A handler replies with an async sequence of intermixed response and data values.
+A handler replies with `some AsyncSequence<URLSchemeTaskResult, any Error>` that yields a `URLResponse` followed by one or more `Data` chunks. Finish the stream with a thrown error such as `URLError` when a request URL is malformed or a document is missing.
 
 ```swift
-struct DocsSchemeHandler: URLSchemeHandler {
-    let bundle: Bundle
+nonisolated struct DocsSchemeHandler: URLSchemeHandler, Sendable {
+    let documents: [String: Data]
 
-    func reply(for request: URLRequest) -> some AsyncSequence<URLSchemeTaskResult> {
-        AsyncStream { continuation in
-            guard let url = request.url,
-                  let fileURL = bundle.url(forResource: url.host, withExtension: "html", subdirectory: "Docs")
-            else {
-                continuation.finish()
+    func reply(
+        for request: URLRequest
+    ) -> some AsyncSequence<URLSchemeTaskResult, any Error> {
+        AsyncThrowingStream { continuation in
+            guard let url = request.url, let slug = url.host(), !slug.isEmpty else {
+                continuation.finish(throwing: URLError(.badURL))
                 return
             }
 
-            do {
-                let data = try Data(contentsOf: fileURL)
-                let response = URLResponse(
-                    url: url,
-                    mimeType: "text/html",
-                    expectedContentLength: data.count,
-                    textEncodingName: "utf-8"
-                )
-                continuation.yield(.response(response))
-                continuation.yield(.data(data))
-                continuation.finish()
-            } catch {
-                continuation.finish()
+            guard let data = documents[slug] else {
+                continuation.finish(throwing: URLError(.fileDoesNotExist))
+                return
             }
+
+            let response = URLResponse(
+                url: url,
+                mimeType: "text/html",
+                expectedContentLength: data.count,
+                textEncodingName: "utf-8"
+            )
+            continuation.yield(.response(response))
+            continuation.yield(.data(data))
+            continuation.finish()
         }
     }
 }
@@ -74,16 +78,33 @@ Keep MIME type and encoding aligned with the actual content you serve.
 
 ## Loading bundled content
 
-Once registered, load the custom URL like any other page.
+Preload bundled HTML files off the main actor, pass the resulting dictionary into `makeDocsPage`, and load the custom URL like any other page.
 
 ```swift
-let page = makeDocsPage()
-for try await _ in page.load(URL(string: "docs://welcome")!) {
+@concurrent
+func preloadDocs(from bundle: Bundle) async throws -> [String: Data] {
+    let urls = bundle.urls(forResourcesWithExtension: "html", subdirectory: "Docs") ?? []
+    var documents: [String: Data] = [:]
+    for fileURL in urls {
+        let slug = fileURL.deletingPathExtension().lastPathComponent
+        documents[slug] = try Data(contentsOf: fileURL)
+    }
+    return documents
 }
 
+@MainActor
+func loadWelcomePage(bundle: Bundle) async throws -> WebPage {
+    let documents = try await preloadDocs(from: bundle)
+    let page = makeDocsPage(documents: documents)
+    if let url = URL(string: "docs://welcome") {
+        for try await _ in page.load(url) {
+        }
+    }
+    return page
+}
 ```
 
-This works well when the HTML references other assets with the same custom scheme.
+This handler serves small HTML pages keyed by host. For other resources, check the path and MIME type, and stream large files on demand.
 
 ## Cancellation behavior
 

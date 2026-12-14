@@ -74,8 +74,9 @@ Apply targeted fixes:
   value updated when its inputs change, a memoized helper, or background processing.
   Use `@State` only when the view owns both the value and its update lifecycle; it is
   not a generic cache for arbitrary computation.
-- Use `equatable()` only when equality is cheaper than recomputing the subtree and
-  the compared inputs have stable value semantics.
+- Use `equatable()` only when equality is cheaper than recomputing the subtree
+  and the inputs have stable value semantics. iOS 27 fixed a diffing bug
+  that ignored retroactive `Equatable` conformances on SwiftUI types.
 - Downsample images before rendering.
 - Reduce layout complexity or use fixed sizing where possible.
 
@@ -103,7 +104,7 @@ Provide:
 
 ## Instruments Profiling
 
-Use the **SwiftUI template** in Instruments (Cmd+I to profile). Current SwiftUI lanes include Update Groups, Long View Body Updates, Long Representable Updates / Representable Updates, Other Long Updates / Other Updates, and the Cause & Effect Graph. Correlate those with Time Profiler and Hangs/Hitches.
+Use the **SwiftUI template** in Instruments (Cmd+I to profile). Current SwiftUI lanes include Update Groups, Long View Body Updates, Long Representable Updates / Representable Updates, Other Long Updates / Other Updates, and the Cause & Effect Graph. In Xcode 27 / Instruments 27, use the View Hierarchy detail view's **Summary of Updates** focus action to inspect per-view update activity and inspect the new layout-pass and non-cached layout diagnostics. Correlate those with Time Profiler and Hangs/Hitches.
 
 Add `Self._printChanges()` in debug builds to log which property triggered a view update:
 
@@ -116,7 +117,7 @@ var body: some View {
 }
 ```
 
-See [references/optimizing-swiftui-performance-instruments.md](references/optimizing-swiftui-performance-instruments.md) for the full profiling workflow.
+When the cause of an update is unclear, [trace invalidations with Instruments](references/optimizing-swiftui-performance-instruments.md).
 
 ## Identity and Lifetime
 
@@ -149,7 +150,9 @@ Guardrails:
 - Treat `onAppear` and `onDisappear` as visibility signals, not lifetime guarantees.
 - Filter data before `ForEach`; avoid `if` branches that make each element produce zero or one row.
 - Keep each `ForEach` element to a constant number of top-level subviews. Wrap row contents in a stable container if needed. Use `-LogForEachSlowPath YES` while debugging list/table slow paths.
-- Avoid absolute content-size or content-offset assumptions; lazy stacks estimate off-screen sizes.
+- Avoid absolute content-size or content-offset assumptions because lazy stacks estimate off-screen sizes, and prefer `onScrollTargetVisibilityChange` for visibility triggers instead of absolute `contentOffset` math (WWDC26/321).
+- In `LazyVStack`/`LazyHStack`, avoid expensive or unstable first-subview cross-axis ideal sizing and avoid `.scrollTransition` transforms that pull off-screen views into the visible rect (WWDC26/321).
+- When diagnosing eager `List` row evaluation, check for `.id(_:)` on `List` rows because attaching it can force eager row construction and pairing it with `NavigationLink` can pre-build row bodies unless `.id(_:)` is removed or an `Equatable` row applies `.equatable()` ([Fatbobman diagnostic note](https://fatbobman.com/en/posts/using-equatable-to-avoid-the-navigationlink-pre-build-pitfall/)).
 - Avoid geometry feedback loops in lazy rows. Prefer stable sizing, layout primitives, or a custom `Layout` before feeding geometry changes back into row state.
 
 ## State and Observation Optimization
@@ -207,8 +210,8 @@ performance ritual—measure first and route general state design to
 
 ## References
 
-- Demystify SwiftUI performance (WWDC23): [references/demystify-swiftui-performance-wwdc23.md](references/demystify-swiftui-performance-wwdc23.md)
-- Optimizing SwiftUI performance with Instruments: [references/optimizing-swiftui-performance-instruments.md](references/optimizing-swiftui-performance-instruments.md)
-- Understanding hangs in your app: [references/understanding-hangs-in-your-app.md](references/understanding-hangs-in-your-app.md)
-- Understanding and improving SwiftUI performance: [references/understanding-improving-swiftui-performance.md](references/understanding-improving-swiftui-performance.md)
-- WWDC transcript sources: [references/wwdc-session-sources.md](references/wwdc-session-sources.md)
+- [Find broad dependencies and unstable list identity](references/demystify-swiftui-performance-wwdc23.md)
+- [Trace invalidations in the Instruments Cause and Effect Graph](references/optimizing-swiftui-performance-instruments.md)
+- [Distinguish main-thread hangs from rendering hitches](references/understanding-hangs-in-your-app.md)
+- [Diagnose long or frequent updates and verify improvements](references/understanding-improving-swiftui-performance.md)
+- [Check the original WWDC sessions behind these techniques](references/wwdc-session-sources.md)

@@ -1,6 +1,6 @@
 ---
 name: swiftui-uikit-interop
-description: "Bridges UIKit and SwiftUI with UIViewRepresentable, UIViewControllerRepresentable, UIHostingController, UIHostingConfiguration, coordinator delegates, and UIKit automatic observation tracking for shared @Observable state. Use when wrapping UIKit-only or third-party UIKit views/controllers in SwiftUI, embedding SwiftUI in UIKit, integrating mail/share/document/PDF/text-view surfaces, or migrating UIKit apps to SwiftUI incrementally."
+description: "Bridge UIKit and SwiftUI. Use when wrapping UIKit views or controllers in representables, embedding SwiftUI with UIHostingController or UIHostingConfiguration, sharing @Observable state, migrating to UIScene for iOS 27, or adapting layout margins and UIArrangementViewController on iOS 27.1+."
 ---
 
 # SwiftUI-UIKit Interop
@@ -18,6 +18,7 @@ See [references/representable-recipes.md](references/representable-recipes.md) f
 - [Sizing and Layout](#sizing-and-layout)
 - [State Synchronization Patterns](#state-synchronization-patterns)
 - [UIKit Automatic Observation Tracking](#uikit-automatic-observation-tracking)
+- [iOS 27 UIKit Interop and Lifecycle Changes](#ios-27-uikit-interop-and-lifecycle-changes)
 - [Sendable Considerations](#sendable-considerations)
 - [Common Mistakes](#common-mistakes)
 - [Review Checklist](#review-checklist)
@@ -63,7 +64,7 @@ struct WrappedTextView: UIViewRepresentable {
 | `dismantleUIView(_:coordinator:)` | When the representable is removed from the view tree. | Clean up observers, timers, subscriptions. |
 | `sizeThatFits(_:uiView:context:)` | During layout, when SwiftUI needs the view's ideal size. iOS 16+. | Return a custom size proposal. |
 
-**Why `updateUIView` is the most important method:** SwiftUI calls it every time any `@Binding`, `@State`, `@Environment`, or `@Observable` property read by the representable changes. All state synchronization from SwiftUI to UIKit happens here. If you skip a property, the UIKit view will fall out of sync.
+Treat `updateUIView` as repeatable. Apply changed values and preserve UIKit state such as the current selection.
 
 ### Optional: dismantleUIView
 
@@ -362,29 +363,32 @@ Without the guard, setting `uiView.text` may trigger the delegate's `textViewDid
 
 ## UIKit Automatic Observation Tracking
 
-For UIKit screens that share an `@Observable` model with SwiftUI, keep the screen UIKit and read observed state from UIKit's tracked update hooks:
+Read shared `@Observable` state in a tracked hook. On iOS 26+, update
+non-layout properties in `updateProperties()`, geometry in layout hooks and
+cells in configuration handlers. On iOS 27+, compositional layout section
+providers track observed reads too.
 
-- iOS 26+: use `updateProperties()` for labels, colors, visibility, enabled state, and other non-layout UI; use layout hooks for geometry; use cell configuration update handlers for cells.
-- iOS 18: automatic UIKit tracking requires `UIObservationTrackingEnabled` in `Info.plist`.
-- iOS 17: `@Observable` exists, but UIKit automatic observation tracking is not available. Manual `withObservationTracking` is one-shot; do not build polling loops around it.
-- iOS 15-16 or existing `ObservableObject`: use Combine `objectWillChange`, delegates, notifications, or explicit callbacks.
+For iOS 18 enable `UIObservationTrackingEnabled`. On iOS 17 re-register
+one-shot `withObservationTracking` or keep explicit callbacks. See
+[automatic observation in UIKit](references/hosting-migration.md#automatic-observation-tracking-in-uikit)
+for a shared model example.
 
-See [references/hosting-migration.md](references/hosting-migration.md#automatic-observation-tracking-in-uikit) for migration patterns.
+## iOS 27 UIKit Interop and Lifecycle Changes
+
+Apps built with the iOS 27 SDK need a `UIScene` lifecycle to launch on iOS 27.
+Presented controllers inherit traits along the superview chain. On iOS 27.1+,
+plain `UIView` margins default to zero. Set `preservesSuperviewLayoutMargins`
+when a child should inherit its parent’s margins.
+
+For `UIArrangementViewController`, hinge and bar placement on iOS 27.1+, or
+custom bar-button sizing under Liquid Glass, check the
+[UIKit migration notes](references/hosting-migration.md#7-ios-27-uikit-interop-and-lifecycle-notes).
 
 ## Sendable Considerations
 
-UIKit delegate protocols are not `Sendable`. When the coordinator conforms to a UIKit delegate, it inherits main-actor isolation from UIKit. Mark coordinators `@MainActor` or use `nonisolated` only for methods that truly do not touch UIKit state. In Swift 6 strict concurrency:
-
-```swift
-@MainActor
-final class Coordinator: NSObject, UISearchBarDelegate {
-    var parent: SearchBarView
-    init(_ parent: SearchBarView) { self.parent = parent }
-    // Delegate methods are main-actor-isolated -- safe to access UIKit and @Binding.
-}
-```
-
-If passing closures across isolation boundaries, ensure they are `@Sendable` or captured on the correct actor.
+Read the delegate protocol’s isolation annotations. Keep UI changes on
+`@MainActor`. For a nonisolated callback, extract a Sendable value and pass
+it to a main-actor method. Avoid passing the UIKit object across actors.
 
 ## Common Mistakes
 
@@ -411,15 +415,17 @@ If passing closures across isolation boundaries, ensure they are `@Sendable` or 
 - [ ] Sizing strategy chosen (`intrinsicContentSize` vs fixed `frame` vs `sizeThatFits`)
 - [ ] Represented view geometry left to SwiftUI (`frame`, `bounds`, `center`, `transform` not mutated directly)
 - [ ] Environment values read in `updateUIView` via `context.environment` where needed
-- [ ] UIKit `@Observable` reads use automatic tracking hooks on iOS 18+/26+, not polling; iOS 17 is manual one-shot only
+- [ ] UIKit `@Observable` reads use automatic tracking hooks on iOS 18+/26+ (and compositional layout section providers on iOS 27.0+) instead of polling, with iOS 17 limited to manual one-shot reads
+- [ ] iOS 27+ apps use the UIKit `UIScene` lifecycle, and subviews needing view-controller margins on iOS 27.1+ set `preservesSuperviewLayoutMargins = true`
 - [ ] Coordinator marked `@MainActor` for strict concurrency
 - [ ] Modal controllers dismiss in all delegate exit paths (success, cancel, error)
 - [ ] `UIHostingConfiguration` used for collection/table view cells instead of manual hosting (iOS 16+)
 
 ## References
 
-- Wrapping recipes: [references/representable-recipes.md](references/representable-recipes.md)
-- Migration patterns: [references/hosting-migration.md](references/hosting-migration.md)
+- [Wrap maps, cameras, text views, pickers and system sheets](references/representable-recipes.md)
+- [Migrate hosted screens, navigation, scene lifecycles and layout margins](references/hosting-migration.md)
 - Apple docs: [UIViewRepresentable](https://sosumi.ai/documentation/swiftui/UIViewRepresentable)
 - Apple docs: [UIViewControllerRepresentable](https://sosumi.ai/documentation/swiftui/UIViewControllerRepresentable)
 - Apple docs: [UIHostingController](https://sosumi.ai/documentation/swiftui/UIHostingController)
+- Apple documentation for [UICollectionViewCompositionalLayoutSectionProvider](https://sosumi.ai/documentation/uikit/uicollectionviewcompositionallayoutsectionprovider), [UIArrangementViewController](https://sosumi.ai/documentation/uikit/uiarrangementviewcontroller), and [Transitioning to the UIKit scene-based life cycle](https://sosumi.ai/documentation/uikit/transitioning-to-the-uikit-scene-based-life-cycle)

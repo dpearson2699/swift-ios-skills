@@ -9,7 +9,7 @@ unstructured background task, and stops it from a separate callback queue. One
 configuration guard can also exit before the transaction is closed.
 
 Review the lifecycle and propose a small controller design that removes the
-races while keeping the preview responsive.
+races, validates session graph mutations safely, and keeps the preview responsive.
 
 ## Output Specification
 

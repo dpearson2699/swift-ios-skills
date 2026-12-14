@@ -4,7 +4,7 @@
   "checklist": [
     {
       "name": "Modern log handle",
-      "description": "Uses the retained MetricManager instance and manager.logHandle(category:) in the iOS 27 branch.",
+      "description": "Calls the static MetricManager.logHandle(category:) method for iOS 27 signposts.",
       "max_score": 20
     },
     {

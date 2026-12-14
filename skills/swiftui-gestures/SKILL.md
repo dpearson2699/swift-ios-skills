@@ -1,13 +1,11 @@
 ---
 name: swiftui-gestures
-description: "Implement, review, or improve SwiftUI gesture handling. Use when adding tap, long press, drag, magnify, or rotate gestures, composing gestures with simultaneously/sequenced/exclusively, managing transient state with @GestureState, resolving parent/child gesture conflicts with highPriorityGesture or simultaneousGesture, building custom Gesture protocol conformances, or migrating from deprecated MagnificationGesture to MagnifyGesture or using the newer RotateGesture."
+description: "Implement and review SwiftUI gesture handling. Use when adding tap, long press, drag, MagnifyGesture, or RotateGesture interactions, filtering input sources with iOS 27+ GestureInputKinds, composing simultaneous, sequenced, or exclusive gestures, managing @GestureState, resolving parent-child or selectable-text conflicts, or building custom Gesture types."
 ---
 
-# SwiftUI Gestures (iOS 26+)
+# SwiftUI Gestures
 
-Review, write, and fix SwiftUI gesture interactions. Apply modern gesture APIs
-with correct composition, state management, and conflict resolution using
-Swift 6.3 patterns.
+Review, write, and fix SwiftUI gesture interactions for iOS 26+ and iOS 27+. Apply modern gesture APIs with correct composition, input-source filtering, state management, and conflict resolution using Swift 6.4 patterns.
 
 **Scope boundary:** This skill owns SwiftUI gesture recognition, composition,
 gesture state, and gesture-specific accessibility alternatives. Broader
@@ -26,6 +24,7 @@ the relevant Sosumi or official Apple documentation URL in the response.
 - [DragGesture](#draggesture)
 - [MagnifyGesture (iOS 17+)](#magnifygesture-ios-17)
 - [RotateGesture (iOS 17+)](#rotategesture-ios-17)
+- [Gesture Input Kinds (iOS 27+)](#gesture-input-kinds-ios-27)
 - [Gesture Composition](#gesture-composition)
 - [`@GestureState`](#gesturestate)
 - [Adding Gestures to Views](#adding-gestures-to-views)
@@ -159,6 +158,28 @@ Rectangle()
 For persisted, clamped magnification and combined rotation examples, load
 [references/gesture-patterns.md](references/gesture-patterns.md).
 
+## Gesture Input Kinds (iOS 27+)
+
+On iOS 27.0+, pass `inputKinds:` with [`GestureInputKinds`](https://sosumi.ai/documentation/swiftui/gestureinputkinds) (`OptionSet`, `Sendable`) to restrict which input sources a gesture recognizes.
+
+| Option | Matches |
+|---|---|
+| `.all` | All current and future input kinds (default) |
+| `.directTouch` | Direct finger touches on content |
+| `.indirectTouch` | Indirect touches |
+| `.pencil` | Apple Pencil or other supported pencil input |
+| `.pointer` | Mouse or trackpad button press while pointing |
+
+This parameter is supported by `DragGesture`, `LongPressGesture`, `MagnifyGesture`, `RotateGesture`, `RotateGesture3D`, `SpatialEventGesture`, `SpatialTapGesture`, `TapGesture`, and `WindowDragGesture`.
+
+```swift
+CanvasView()
+    .gesture(DragGesture(minimumDistance: 0, inputKinds: .pencil).onChanged { draw($0) })
+    .simultaneousGesture(DragGesture(inputKinds: [.directTouch, .pointer]).onChanged { pan($0) })
+```
+
+For iOS 26 and earlier, gate `inputKinds:` with `#available(iOS 27.0, *)` or use `UIGestureRecognizerRepresentable` (iOS 18+) with `allowedTouchTypes` when input filtering is required.
+
 ## Gesture Composition
 
 ### `.simultaneously(with:)` — both gestures recognized at the same time
@@ -256,6 +277,10 @@ VStack {
 
 Use `.gesture(parentTap)` for the default lower-precedence parent gesture, or
 `.highPriorityGesture(parentTap)` when the added parent gesture should win.
+
+Account for these iOS 27.0+ system gesture interactions.
+- On iOS and iPadOS 27+, `Text` with `.textSelection(.enabled)` installs system selection gestures. Apply `.highPriorityGesture(...)` only when the custom action should take precedence.
+- `Menu` labels cannot contain controls, views with gestures, or view representables with gesture recognizers.
 
 ### GestureMask
 
@@ -408,6 +433,8 @@ has appropriate accessibility traits.
 - [ ] Gesture-driven animations use `.spring` or similar for natural deceleration
 - [ ] `GestureMask` considered when mixing gestures across view hierarchy levels
 - [ ] `onTapGesture` only used where `count > 1`, tap location, or coordinate space matters — plain single-tap actions use `Button` instead
+- [ ] `GestureInputKinds` (`inputKinds:`) gated to iOS 27.0+ when filtering touch, pencil, or pointer input, with an iOS 26 fallback if needed
+- [ ] Custom gestures that must supersede interactive `.textSelection(.enabled)` on iOS 27.0+ use `.highPriorityGesture`
 
 ## References
 
@@ -420,5 +447,6 @@ has appropriate accessibility traits.
 - [MagnifyGesture](https://sosumi.ai/documentation/swiftui/magnifygesture)
 - [RotateGesture](https://sosumi.ai/documentation/swiftui/rotategesture)
 - [GestureState](https://sosumi.ai/documentation/swiftui/gesturestate)
+- [GestureInputKinds](https://sosumi.ai/documentation/swiftui/gestureinputkinds)
 - [Composing SwiftUI gestures](https://sosumi.ai/documentation/swiftui/composing-swiftui-gestures)
 - [Adding interactivity with gestures](https://sosumi.ai/documentation/swiftui/adding-interactivity-with-gestures)

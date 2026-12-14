@@ -1,6 +1,6 @@
 ---
 name: vision-framework
-description: "Implement computer vision features including text recognition (OCR), face detection, barcode scanning, image segmentation, object tracking, and document scanning in iOS apps. Covers both the modern Swift-native Vision API (iOS 18+) and legacy VNRequest patterns, VisionKit DataScannerViewController for live camera scanning, and CoreMLRequest/VNCoreMLRequest for custom model inference. Use when adding OCR, barcode scanning, face detection, or custom Core ML model inference with Vision."
+description: "Analyze images or video frames with Vision and VisionKit. Use when recognizing text, detecting faces or landmarks, scanning barcodes or documents, segmenting images, tracking objects, or running CoreMLRequest. For iOS 27 cross-photo face groups or video highlights use mediaintelligence."
 ---
 
 # Vision Framework
@@ -103,7 +103,11 @@ The legacy request uses string language identifiers and the handler pattern in t
 
 ## Face Detection
 
-Detect face rectangles, landmarks (eyes, nose, mouth), and capture quality.
+Use Vision for face rectangles, landmarks and quality in one frame.
+Its normalized coordinates start at the bottom left. For persistent face
+groups or video highlights on iOS 27+, use `mediaintelligence`.
+`FaceGroupAnalyzer.Face.bounds` starts at the top left. Convert once when
+overlaying results from the two frameworks.
 
 ```swift
 // Modern API
@@ -200,14 +204,15 @@ auto-capture, perspective correction, and multi-page scanning.
 ### Modern: GeneratePersonSegmentationRequest (iOS 18+)
 
 ```swift
-var request = GeneratePersonSegmentationRequest()
-request.qualityLevel = .accurate  // .balanced, .fast
-
-let mask = try await request.perform(on: cgImage)
-// mask is a PixelBufferObservation with a pixelBuffer property
-let maskBuffer = mask.pixelBuffer
-// Apply mask using Core Image: CIFilter.blendWithMask()
+func personMask(in image: CGImage) async throws -> CGImage {
+    let request = GeneratePersonSegmentationRequest()
+    request.qualityLevel = .accurate
+    let mask = try await request.perform(on: image)
+    return try mask.cgImage
+}
 ```
+
+Use `try mask.cgImage` on iOS 18+ and iOS 26. Direct `mask.pixelBuffer` access requires iOS 27.0+.
 
 ### Legacy: VNGeneratePersonSegmentationRequest
 
@@ -223,14 +228,17 @@ Quality levels:
 Separate masks per person for individual effects.
 
 ```swift
-// Modern API (iOS 18+)
-let request = GeneratePersonInstanceMaskRequest()
-let observation = try await request.perform(on: cgImage)
-let indices = observation.allInstances
-
-for index in indices {
-    let mask = try observation.generateMask(for: IndexSet(integer: index))
-    // mask is a CVPixelBuffer with only this person visible
+func personInstanceMasks(in image: CGImage) async throws -> sending [CVPixelBuffer] {
+    let request = GeneratePersonInstanceMaskRequest()
+    guard let observation = try await request.perform(on: image) else {
+        return []
+    }
+    var masks: [CVPixelBuffer] = []
+    for index in observation.allInstances {
+        let mask = try observation.generateMask(for: IndexSet(integer: index))
+        masks.append(mask)
+    }
+    return masks
 }
 ```
 
@@ -262,15 +270,20 @@ integration patterns.
 across frames.
 
 ```swift
-// Initialize with a detected object's bounding box
-let initialObservation = DetectedObjectObservation(boundingBox: detectedBox)
-let request = TrackObjectRequest(detectedObject: initialObservation)
-
-for pixelBuffer in framePixelBuffers {
-    let results = try await request.perform(on: pixelBuffer)
-    if let tracked = results.first {
-        let updatedBounds = tracked.boundingBox  // NormalizedRect
+func trackObject(
+    startingAt detectedBox: NormalizedRect,
+    across frames: sending [CVPixelBuffer]
+) async throws -> [NormalizedRect] {
+    let initialObservation = DetectedObjectObservation(boundingBox: detectedBox)
+    let request = TrackObjectRequest(detectedObject: initialObservation)
+    var trackedBounds: [NormalizedRect] = []
+    for pixelBuffer in frames {
+        guard let tracked = try await request.perform(on: pixelBuffer) else {
+            break
+        }
+        trackedBounds.append(tracked.boundingBox)
     }
+    return trackedBounds
 }
 ```
 
@@ -346,11 +359,15 @@ try handler.perform([request])
 
 ## VisionKit: DataScannerViewController
 
-`DataScannerViewController` provides a live camera scanner for text and
-barcodes; see [references/visionkit-scanner.md](references/visionkit-scanner.md). VisionKit uses
-`VNBarcodeSymbology`; modern `DetectBarcodesRequest` uses `BarcodeSymbology`.
+Add `NSCameraUsageDescription` to `Info.plist`. Check hardware support first.
+Live scanning requires A12 Bionic or later and `isSupported` is false on
+visionOS. Request camera access when the person chooses Scan. Confirm
+`isAvailable` immediately before presenting because restrictions can change.
 
 ### Quick Start
+
+Use `VNBarcodeSymbology` in VisionKit. The Swift Vision request
+`DetectBarcodesRequest` takes `BarcodeSymbology` instead.
 
 ```swift
 import AVFoundation
@@ -358,35 +375,35 @@ import Vision
 import VisionKit
 
 @MainActor
-func presentScanner() async {
-    // Add NSCameraUsageDescription before requesting camera access.
-    guard await AVCaptureDevice.requestAccess(for: .video) else { return }
+func prepareLiveScanner() async -> DataScannerViewController? {
     guard DataScannerViewController.isSupported,
-          DataScannerViewController.isAvailable else { return }
+          await AVCaptureDevice.requestAccess(for: .video),
+          DataScannerViewController.isAvailable,
+          !Task.isCancelled else { return nil }
 
-    let scannerSymbologies: [VNBarcodeSymbology] = [.qr, .ean13]
-    let scanner = DataScannerViewController(
-        recognizedDataTypes: [
-            .text(languages: ["en"]),
-            .barcode(symbologies: scannerSymbologies)
-        ],
-        qualityLevel: .balanced,
-        recognizesMultipleItems: true,
-        isHighFrameRateTrackingEnabled: true,
+    let codes: [VNBarcodeSymbology] = [.qr]
+    return DataScannerViewController(
+        recognizedDataTypes: [.text(languages: ["en"]), .barcode(symbologies: codes)],
         isHighlightingEnabled: true
     )
-    scanner.delegate = self
-    present(scanner, animated: true) {
-        // Start scanning after presentation, on the main actor.
-        try? scanner.startScanning()
-    }
 }
 ```
 
+Retain the delegate and call `try scanner.startScanning()` inside the UIKit
+presentation completion. Handle a thrown error and the delegate method
+`dataScanner(_:becameUnavailableWithError:)` with its
+`DataScannerViewController.ScanningUnavailable` argument. A misspelled
+callback can compile because VisionKit supplies a default implementation.
+
 ### SwiftUI Integration
 
-Wrap `DataScannerViewController` in `UIViewControllerRepresentable` and start in
-`updateUIViewController` with `Task { @MainActor in try? controller.startScanning() }`; see [references/visionkit-scanner.md](references/visionkit-scanner.md).
+Wrap a container controller in `UIViewControllerRepresentable`. Start its
+child scanner on the main actor in `viewDidAppear(_:)`. Refresh callbacks
+during updates and stop on disappearance and teardown. On failure, dismiss
+the scanner and keep manual entry available. Gate the document camera
+separately with `VNDocumentCameraViewController.isSupported` and offer
+photo import for OCR. Load the [scanner examples](references/visionkit-scanner.md)
+for the wrapper, overlay and recovery paths.
 
 ## Common Mistakes
 
@@ -431,17 +448,18 @@ Wrap `DataScannerViewController` in `UIViewControllerRepresentable` and start in
 - [ ] Recognition level matches use case (`.fast` for video, `.accurate` for stills)
 - [ ] Language hints set for text recognition when input language is known
 - [ ] Barcode symbologies limited to only those needed
-- [ ] `DataScannerViewController` availability checked before presentation
+- [ ] `DataScannerViewController.isSupported` checked before requesting camera access and `isAvailable` checked before presentation
+- [ ] `VNDocumentCameraViewController.isSupported` checked before presenting the document camera
 - [ ] Camera usage description (`NSCameraUsageDescription`) in Info.plist for VisionKit
-- [ ] VisionKit camera access requested before presentation and scanning started after presentation
+- [ ] Live scanning started after presentation inside `do`/`catch`, stopped on disappearance and teardown, and wired to dismiss into manual entry or still-photo fallback on start failure or `dataScanner(_:becameUnavailableWithError:)`
 - [ ] Person segmentation quality level appropriate for use case
 - [ ] Stateful tracking request or `VNSequenceRequestHandler` preserved across video frames
 - [ ] Error handling covers request failures and empty results
 
 ## References
 
-- Vision request patterns: [references/vision-requests.md](references/vision-requests.md)
-- VisionKit scanner integration: [references/visionkit-scanner.md](references/visionkit-scanner.md)
+- [Choose Vision requests for text, faces, barcodes, segmentation and classification](references/vision-requests.md)
+- [Add scanner permissions, SwiftUI delegates and camera overlays](references/visionkit-scanner.md)
 - Apple docs: [Vision](https://sosumi.ai/documentation/vision) |
   [VisionKit](https://sosumi.ai/documentation/visionkit) |
   [RecognizeTextRequest](https://sosumi.ai/documentation/vision/recognizetextrequest) |

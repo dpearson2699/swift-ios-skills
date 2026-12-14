@@ -2,20 +2,55 @@
 
 Complete implementation patterns for AlarmKit alarms, countdown timers,
 authorization, state observation, and Live Activity integration. All patterns
-target iOS 26+ / iPadOS 26+ with Swift 6.3. The alerting UI is system-managed;
-countdown and paused states use a widget extension for custom Live Activity UI.
+target iOS 26+ / iPadOS 26+ with Swift 6.4. The system renders the alert. A widget
+extension can customize Live Activity views during countdowns and pauses.
 
 ## Contents
-- Complete Alarm Scheduling Flow
-- Complete Countdown Timer Flow
-- Authorization Manager
-- State Observation with Async Sequences
-- Live Activity Widget Extension for Alarms
-- Recurring Alarm Patterns
-- Snooze and Dismiss Handling
-- Info.plist Configuration
-- Error Handling
-- Apple Documentation Links
+- [Alert availability](#alert-availability)
+- [Complete Alarm Scheduling Flow](#complete-alarm-scheduling-flow)
+- [Complete Countdown Timer Flow](#complete-countdown-timer-flow)
+- [Authorization Manager](#authorization-manager)
+- [State Observation with Async Sequences](#state-observation-with-async-sequences)
+- [Live Activity Widget Extension for Alarms](#live-activity-widget-extension-for-alarms)
+- [Recurring Alarm Patterns](#recurring-alarm-patterns)
+- [Snooze and Dismiss Handling](#snooze-and-dismiss-handling)
+- [Info.plist Configuration](#infoplist-configuration)
+- [Error Handling](#error-handling)
+- [Apple Documentation Links](#apple-documentation-links)
+
+## Alert availability
+
+Use [the system Stop control](https://sosumi.ai/documentation/alarmkit/alarmpresentation/alert-swift.struct/init(title:secondarybutton:secondarybuttonbehavior:)) on iOS 26.1 and later. Only iOS 26.0 needs
+[the initializer with `stopButton:`](https://sosumi.ai/documentation/alarmkit/alarmpresentation/alert-swift.struct/init(title:stopbutton:secondarybutton:secondarybuttonbehavior:)).
+Share this helper across the scheduling examples. The button’s appearance
+is independent of whether the alarm needs a custom `stopIntent`.
+
+```swift
+import AlarmKit
+import Foundation
+import SwiftUI
+
+func makeAlarmAlert(
+    title: LocalizedStringResource,
+    secondaryButton: AlarmButton? = nil,
+    secondaryButtonBehavior: AlarmPresentation.Alert.SecondaryButtonBehavior? = nil
+) -> AlarmPresentation.Alert {
+    if #available(iOS 26.1, *) {
+        return AlarmPresentation.Alert(
+            title: title,
+            secondaryButton: secondaryButton,
+            secondaryButtonBehavior: secondaryButtonBehavior
+        )
+    } else {
+        return AlarmPresentation.Alert(
+            title: title,
+            stopButton: AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.fill"),
+            secondaryButton: secondaryButton,
+            secondaryButtonBehavior: secondaryButtonBehavior
+        )
+    }
+}
+```
 
 ## Complete Alarm Scheduling Flow
 
@@ -36,8 +71,8 @@ func scheduleWakeUpAlarm(
     let authState = try await manager.requestAuthorization()
     guard authState == .authorized else { throw AlarmSchedulingError.notAuthorized }
 
-    let alert = AlarmPresentation.Alert(
-        title: LocalizedStringResource(stringLiteral: label),
+    let alert = makeAlarmAlert(
+        title: "\(label)",
         secondaryButton: AlarmButton(
             text: "Snooze", textColor: .white, systemImageName: "bell.slash"
         ),
@@ -88,12 +123,9 @@ func startCookingTimer(
     let authState = try await manager.requestAuthorization()
     guard authState == .authorized else { throw AlarmSchedulingError.notAuthorized }
 
-    let alert = AlarmPresentation.Alert(
-        title: LocalizedStringResource(stringLiteral: "\(recipeName): \(step)"),
-        secondaryButton: nil, secondaryButtonBehavior: nil
-    )
+    let alert = makeAlarmAlert(title: "\(recipeName): \(step)")
     let countdown = AlarmPresentation.Countdown(
-        title: LocalizedStringResource(stringLiteral: recipeName),
+        title: "\(recipeName)",
         pauseButton: AlarmButton(
             text: "Pause", textColor: .orange, systemImageName: "pause.fill"
         )
@@ -125,46 +157,40 @@ func startCookingTimer(
 
 ## Authorization Manager
 
-Observable pattern for centralized authorization management.
+Read the current authorization state when observation starts. Use `AlarmManager.shared` at each call site so the main-actor view model does not send a stored, non-`Sendable` manager across isolation boundaries.
 
 ```swift
 import AlarmKit
 import Observation
+import SwiftUI
 
 @Observable
 @MainActor
 final class AlarmAuthorizationManager {
-    private let manager = AlarmManager.shared
-    private(set) var isAuthorized = false
+    var isAuthorized: Bool { authState == .authorized }
     private(set) var authState: AlarmManager.AuthorizationState = .notDetermined
-
-    init() {
-        authState = manager.authorizationState
-        isAuthorized = authState == .authorized
-    }
 
     func requestIfNeeded() async throws -> Bool {
         guard authState == .notDetermined else { return isAuthorized }
-        let state = try await manager.requestAuthorization()
+        let state = try await AlarmManager.shared.requestAuthorization()
         authState = state
-        isAuthorized = state == .authorized
         return isAuthorized
     }
 
     func observeAuthorizationChanges() async {
-        for await state in manager.authorizationUpdates {
+        authState = AlarmManager.shared.authorizationState
+        for await state in AlarmManager.shared.authorizationUpdates {
             authState = state
-            isAuthorized = state == .authorized
         }
     }
 }
 
-// Usage in SwiftUI
 struct AlarmSettingsView: View {
     @State private var authManager = AlarmAuthorizationManager()
+    @State private var requestError: String?
 
     var body: some View {
-        Group {
+        VStack {
             if authManager.isAuthorized {
                 Text("Alarms are enabled")
             } else if authManager.authState == .denied {
@@ -174,9 +200,17 @@ struct AlarmSettingsView: View {
                 )
             } else {
                 Button("Enable Alarms") {
-                    Task { try? await authManager.requestIfNeeded() }
+                    Task {
+                        do {
+                            _ = try await authManager.requestIfNeeded()
+                            requestError = nil
+                        } catch {
+                            requestError = error.localizedDescription
+                        }
+                    }
                 }
             }
+            if let requestError { Text(requestError) }
         }
         .task { await authManager.observeAuthorizationChanges() }
     }
@@ -395,7 +429,7 @@ let fixedSchedule = Alarm.Schedule.fixed(targetDate)
 
 ## Snooze and Dismiss Handling
 
-Pattern for alarm with snooze (countdown behavior) and custom secondary action.
+Reuse `makeAlarmAlert` and `WakeUpMetadata` above. Check authorization first.
 
 ### Snooze with countdown restart
 
@@ -404,14 +438,13 @@ func scheduleAlarmWithSnooze(
     hour: Int, minute: Int, snoozeDurationSeconds: TimeInterval
 ) async throws -> Alarm {
     let id = UUID()
-    let alert = AlarmPresentation.Alert(
+    let alert = makeAlarmAlert(
         title: "Good Morning",
         secondaryButton: AlarmButton(
-            text: "Snooze 5 min", textColor: .white, systemImageName: "zzz"
+            text: "Snooze", textColor: .white, systemImageName: "zzz"
         ),
-        secondaryButtonBehavior: .countdown  // tapping Snooze restarts countdown
+        secondaryButtonBehavior: .countdown
     )
-    // postAlert defines the snooze duration
     let countdown = Alarm.CountdownDuration(
         preAlert: nil, postAlert: snoozeDurationSeconds
     )
@@ -440,23 +473,29 @@ func scheduleAlarmWithSnooze(
 
 ### Custom secondary action (open app)
 
-Use `.custom` behavior to trigger the `secondaryIntent` instead of restarting
-a countdown. The intent opens the app or performs custom logic.
+Use `.custom` to run the `secondaryIntent`. Set
+[`supportedModes`](https://sosumi.ai/documentation/appintents/appintent/supportedmodes)
+to `.foreground` when the button should open the app. For an ordinary
+snooze, use `.countdown` with `postAlert` instead.
 
 ```swift
+import AppIntents
+
 struct OpenAppIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "Open App"
+    static let title: LocalizedStringResource = "Open App"
+    static let supportedModes: IntentModes = .foreground
+
     func perform() async throws -> some IntentResult { .result() }
 }
 
 func scheduleAlarmWithOpenAction(hour: Int, minute: Int) async throws -> Alarm {
     let id = UUID()
-    let alert = AlarmPresentation.Alert(
+    let alert = makeAlarmAlert(
         title: "Medication Reminder",
         secondaryButton: AlarmButton(
             text: "Open", textColor: .blue, systemImageName: "pill.fill"
         ),
-        secondaryButtonBehavior: .custom  // triggers secondaryIntent
+        secondaryButtonBehavior: .custom
     )
     let presentation = AlarmPresentation(alert: alert)
     let attributes = AlarmAttributes<WakeUpMetadata>(
@@ -500,7 +539,7 @@ import AlarmKit
 
 func scheduleAlarmSafely<Metadata: AlarmMetadata>(
     id: UUID,
-    configuration: AlarmManager.AlarmConfiguration<Metadata>
+    configuration: sending AlarmManager.AlarmConfiguration<Metadata>
 ) async {
     guard AlarmManager.shared.authorizationState == .authorized else {
         print("Not authorized -- request authorization first")

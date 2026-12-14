@@ -1,6 +1,6 @@
 ---
 name: swiftui-liquid-glass
-description: "Implement, review, or improve SwiftUI Liquid Glass effects for iOS 26+. Covers glassEffect modifier, GlassEffectContainer, glass button styles, glass toolbar/tab bar, static status badges vs interactive controls, morphing transitions, tinting, interactive glass, ToolbarSpacer, scrollEdgeEffectStyle, backgroundExtensionEffect, and availability gating. Use when asked about Liquid Glass, glass buttons, glassEffect, GlassEffectTransition, glassEffectID, glassEffectUnion, scroll edge effects, or adopting iOS 26 design."
+description: "Design SwiftUI Liquid Glass surfaces and bars on iOS 26+. Use when grouping glassEffect views, morphing glass with stable IDs, styling glass buttons and scroll edges, managing toolbar overflow or minimization on iOS 27, or adapting vertical bars on iOS 27.1+."
 ---
 
 # SwiftUI Liquid Glass
@@ -10,7 +10,7 @@ Liquid Glass is the dynamic translucent material introduced across Apple platfor
 the current SDK. Reserve custom glass for functional controls and navigation surfaces,
 not general content backgrounds.
 
-See [references/liquid-glass.md](references/liquid-glass.md) for the full API reference with additional examples.
+Use the [glass reference](references/liquid-glass.md) to check modifier availability and morphing behavior.
 
 ## Contents
 
@@ -113,16 +113,19 @@ Button("Media") { }
     .buttonStyle(.glass(.clear))    // configurable variant; verify contrast
 ```
 
-### Related iOS 26 APIs
+### Related iOS 26+ and iOS 27+ Bar and Geometry APIs
 
-| API | Use |
-|---|---|
-| `scrollEdgeEffectStyle` | Configure a scroll boundary's visual treatment. |
-| `backgroundExtensionEffect` | Extend one background under safe-area edges with mirrored blur. |
-| `ToolbarSpacer` | Create a visual break between toolbar items. |
-
-See the corresponding sections in
-[references/liquid-glass.md](references/liquid-glass.md) for signatures and examples.
+| API | Availability | Use |
+|---|---|---|
+| `scrollEdgeEffectStyle` | iOS 26.0+ | Configure a scroll boundary's visual treatment. |
+| `backgroundExtensionEffect` | iOS 26.0+ | Extend one background under safe-area edges with mirrored blur. |
+| `ToolbarSpacer` | iOS 26.0+ | Create a visual break between toolbar items. |
+| `ToolbarOverflowMenu` / `.visibilityPriority(_:)` | iOS 27.0+ | Route secondary toolbar actions to overflow or control collapse order as width shrinks. |
+| `ToolbarItemPlacement.topBarPinnedTrailing` | iOS 27.0+ | Pin a trailing top-bar action even while other items shift or overflow. |
+| `.toolbarMinimizationBehavior(_:for:)` | iOS 27.0+ | Control how toolbars minimize on scroll (replaces beta `toolbarMinimizeBehavior`). |
+| `GeometryProxy.concentricCornerRadii` | iOS 27.0+ | Read container corner radii to align nested shapes concentrically. |
+| `toolbarVerticalEdge` / `.toolbarVerticalBehavior(_:)` | iOS 27.1+ | Inspect vertical-axis bar placement or opt a view back to horizontal top/bottom bars. |
+| `.axisBehavior(_:)` / `.toolbarVerticalCompressionBehavior(_:)` | iOS 27.1+ | Place toolbar items horizontally or vertically (`.horizontalOnly`, `.verticalPreferred`) and control compression priority (`.prefersToolbarItems`, `.prefersTabBar`). |
 
 ## Code Examples
 
@@ -274,6 +277,8 @@ VStack(spacing: 8) {
 | `.glassEffect()` precedes padding/frame/style | Apply layout and appearance first, then glass. |
 | Custom effects assume default accessibility settings | Test Reduce Transparency, Reduce Motion, contrast, and legibility. |
 | No pre-iOS 26 path | Gate the effect and preserve a functional fallback. |
+| Hybrid UIKit bar items clip or lose tint in Liquid Glass bars | Give `UIBarButtonItem(customView:)` explicit sizing, test layer color behavior across iOS 26/27 (iOS 27.0 fixed `hidesSharedBackground` bottom-bar regressions), and route UIKit bridging to `swiftui-uikit-interop`. |
+| Review covers only the appearance of controls | Distinguish buttons from static status text. Use `ios-accessibility` for labels, traits, Voice Control and automation identifiers. |
 
 ## Review Checklist
 
@@ -293,6 +298,7 @@ VStack(spacing: 8) {
 
 ## References
 
-- Full API guide: [references/liquid-glass.md](references/liquid-glass.md)
+- [Check glass signatures, morphing rules and toolbar availability](references/liquid-glass.md)
 - Apple docs: [Applying Liquid Glass to custom views](https://sosumi.ai/documentation/swiftui/Applying-Liquid-Glass-to-custom-views)
 - Apple docs: [Adopting Liquid Glass](https://sosumi.ai/documentation/technologyoverviews/adopting-liquid-glass)
+- Read [Fatbobman UIKit Liquid Glass pitfalls](https://fatbobman.com/en/posts/liquid-glass-a-field-guide-to-uikit-compatibility-pitfalls/) and [Fatbobman iOS 26 adaptation notes](https://fatbobman.com/en/posts/grow-on-ios26/) for hybrid UIKit and Liquid Glass bar diagnostics

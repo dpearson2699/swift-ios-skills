@@ -1,11 +1,12 @@
 # Core Bluetooth Extended Patterns
 
-Overflow reference for the `core-bluetooth` skill. Contains advanced patterns that exceed the main skill file's scope.
+Use these recipes for SwiftUI state, reconnects, ranging and peripheral data exchange.
 
 ## Contents
 
 - [SwiftUI BLE Integration](#swiftui-ble-integration)
 - [Reconnection Strategies](#reconnection-strategies)
+- [Channel Sounding](#channel-sounding)
 - [Data Parsing Helpers](#data-parsing-helpers)
 - [Write Flow Control](#write-flow-control)
 - [Multiple Peripheral Management](#multiple-peripheral-management)
@@ -23,12 +24,13 @@ import SwiftUI
 @Observable
 @MainActor
 final class BLEViewModel: NSObject {
-    private var centralManager: CBCentralManager!
+    private var centralManager: CBCentralManager?
     private var connectedPeripheral: CBPeripheral?
 
     var isBluetoothOn = false
     var isScanning = false
     var isConnected = false
+    var isReconnecting = false
     var discoveredDevices: [DiscoveredDevice] = []
     var heartRate: Int = 0
 
@@ -39,13 +41,13 @@ final class BLEViewModel: NSObject {
         let peripheral: CBPeripheral
     }
 
-    override init() {
-        super.init()
+    func activate() {
+        guard centralManager == nil else { return }
         centralManager = CBCentralManager(delegate: self, queue: nil)
     }
 
     func startScan() {
-        guard isBluetoothOn else { return }
+        guard isBluetoothOn, !isScanning, let centralManager else { return }
         discoveredDevices.removeAll()
         isScanning = true
         centralManager.scanForPeripherals(
@@ -55,25 +57,53 @@ final class BLEViewModel: NSObject {
     }
 
     func stopScan() {
-        centralManager.stopScan()
+        if isBluetoothOn {
+            centralManager?.stopScan()
+        }
         isScanning = false
     }
 
     func connect(to device: DiscoveredDevice) {
+        guard isBluetoothOn, let centralManager else { return }
         stopScan()
+        if let current = connectedPeripheral {
+            guard current.identifier != device.id else { return }
+            current.delegate = nil
+            centralManager.cancelPeripheralConnection(current)
+            isConnected = false
+            heartRate = 0
+        }
+        isReconnecting = false
         connectedPeripheral = device.peripheral
-        centralManager.connect(device.peripheral)
+        centralManager.connect(device.peripheral, options: [
+            CBConnectPeripheralOptionEnableAutoReconnect: true
+        ])
     }
 
     func disconnect() {
         guard let peripheral = connectedPeripheral else { return }
-        centralManager.cancelPeripheralConnection(peripheral)
+        peripheral.delegate = nil
+        connectedPeripheral = nil
+        isConnected = false
+        isReconnecting = false
+        heartRate = 0
+        if isBluetoothOn {
+            centralManager?.cancelPeripheralConnection(peripheral)
+        }
     }
 }
 
-extension BLEViewModel: CBCentralManagerDelegate {
+extension BLEViewModel: @MainActor CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         isBluetoothOn = central.state == .poweredOn
+        guard !isBluetoothOn else { return }
+        isScanning = false
+        isConnected = false
+        isReconnecting = false
+        heartRate = 0
+        discoveredDevices.removeAll()
+        connectedPeripheral?.delegate = nil
+        connectedPeripheral = nil
     }
 
     func centralManager(
@@ -82,6 +112,7 @@ extension BLEViewModel: CBCentralManagerDelegate {
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
+        guard isScanning, isBluetoothOn else { return }
         let name = peripheral.name ?? "Unknown"
         let device = DiscoveredDevice(
             id: peripheral.identifier,
@@ -89,7 +120,9 @@ extension BLEViewModel: CBCentralManagerDelegate {
             rssi: RSSI.intValue,
             peripheral: peripheral
         )
-        if !discoveredDevices.contains(where: { $0.id == device.id }) {
+        if let index = discoveredDevices.firstIndex(where: { $0.id == device.id }) {
+            discoveredDevices[index] = device
+        } else {
             discoveredDevices.append(device)
         }
     }
@@ -98,9 +131,28 @@ extension BLEViewModel: CBCentralManagerDelegate {
         _ central: CBCentralManager,
         didConnect peripheral: CBPeripheral
     ) {
+        guard connectedPeripheral?.identifier == peripheral.identifier else {
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
+        connectedPeripheral = peripheral
         isConnected = true
+        isReconnecting = false
         peripheral.delegate = self
         peripheral.discoverServices([CBUUID(string: "180D")])
+    }
+
+    func centralManager(
+        _ central: CBCentralManager,
+        didFailToConnect peripheral: CBPeripheral,
+        error: (any Error)?
+    ) {
+        guard connectedPeripheral?.identifier == peripheral.identifier else { return }
+        peripheral.delegate = nil
+        connectedPeripheral = nil
+        isConnected = false
+        isReconnecting = false
+        heartRate = 0
     }
 
     func centralManager(
@@ -108,19 +160,29 @@ extension BLEViewModel: CBCentralManagerDelegate {
         didDisconnectPeripheral peripheral: CBPeripheral,
         timestamp: CFAbsoluteTime,
         isReconnecting: Bool,
-        error: Error?
+        error: (any Error)?
     ) {
+        guard connectedPeripheral?.identifier == peripheral.identifier else { return }
         isConnected = false
-        connectedPeripheral = nil
+        self.isReconnecting = isReconnecting
+        heartRate = 0
+        if isReconnecting {
+            connectedPeripheral = peripheral
+        } else {
+            peripheral.delegate = nil
+            connectedPeripheral = nil
+        }
     }
 }
 
-extension BLEViewModel: CBPeripheralDelegate {
+extension BLEViewModel: @MainActor CBPeripheralDelegate {
     func peripheral(
         _ peripheral: CBPeripheral,
-        didDiscoverServices error: Error?
+        didDiscoverServices error: (any Error)?
     ) {
-        guard let services = peripheral.services else { return }
+        guard error == nil,
+              connectedPeripheral?.identifier == peripheral.identifier,
+              let services = peripheral.services else { return }
         for service in services {
             peripheral.discoverCharacteristics(
                 [CBUUID(string: "2A37")],
@@ -132,9 +194,11 @@ extension BLEViewModel: CBPeripheralDelegate {
     func peripheral(
         _ peripheral: CBPeripheral,
         didDiscoverCharacteristicsFor service: CBService,
-        error: Error?
+        error: (any Error)?
     ) {
-        guard let characteristics = service.characteristics else { return }
+        guard error == nil,
+              connectedPeripheral?.identifier == peripheral.identifier,
+              let characteristics = service.characteristics else { return }
         for char in characteristics where char.properties.contains(.notify) {
             peripheral.setNotifyValue(true, for: char)
         }
@@ -143,9 +207,13 @@ extension BLEViewModel: CBPeripheralDelegate {
     func peripheral(
         _ peripheral: CBPeripheral,
         didUpdateValueFor characteristic: CBCharacteristic,
-        error: Error?
+        error: (any Error)?
     ) {
-        guard let data = characteristic.value, data.count >= 2 else { return }
+        guard error == nil,
+              connectedPeripheral?.identifier == peripheral.identifier,
+              characteristic.uuid == CBUUID(string: "2A37"),
+              let data = characteristic.value,
+              data.count >= 2 else { return }
         let flags = data[0]
         let bpm: Int
         if (flags & 0x01) != 0 {
@@ -158,6 +226,8 @@ extension BLEViewModel: CBPeripheralDelegate {
     }
 }
 ```
+
+Passing `nil` for `queue` delivers `CBCentralManagerDelegate` and `CBPeripheralDelegate` callbacks serially on the main queue, so `@MainActor` isolated conformances preserve callback order synchronously. Retain `connectedPeripheral` when `isReconnecting` is `true`, and clear peripheral delegates and cached references when disconnecting or leaving `.poweredOn`.
 
 ### SwiftUI View
 
@@ -177,6 +247,9 @@ struct HeartRateView: View {
                             .font(.largeTitle.monospacedDigit())
                         Button("Disconnect") { viewModel.disconnect() }
                     }
+                } else if viewModel.isReconnecting {
+                    ProgressView("Reconnecting")
+                    Button("Cancel") { viewModel.disconnect() }
                 } else {
                     List(viewModel.discoveredDevices) { device in
                         Button {
@@ -194,12 +267,17 @@ struct HeartRateView: View {
             }
             .navigationTitle("Heart Rate Monitor")
             .toolbar {
-                if !viewModel.isConnected {
+                if !viewModel.isConnected && !viewModel.isReconnecting {
                     Button(viewModel.isScanning ? "Stop" : "Scan") {
                         viewModel.isScanning ? viewModel.stopScan() : viewModel.startScan()
                     }
                 }
             }
+        }
+        .onAppear { viewModel.activate() }
+        .onDisappear {
+            viewModel.stopScan()
+            viewModel.disconnect()
         }
     }
 }
@@ -209,20 +287,12 @@ struct HeartRateView: View {
 
 ### Auto-Reconnect on Disconnect
 
-```swift
-func centralManager(
-    _ central: CBCentralManager,
-    didDisconnectPeripheral peripheral: CBPeripheral,
-    timestamp: CFAbsoluteTime,
-    isReconnecting: Bool,
-    error: Error?
-) {
-    if !isReconnecting {
-        // Attempt to reconnect
-        central.connect(peripheral, options: nil)
-    }
-}
-```
+For a view-owned connection, opt in with
+[`CBConnectPeripheralOptionEnableAutoReconnect`](https://sosumi.ai/documentation/corebluetooth/cbconnectperipheraloptionenableautoreconnect)
+on iOS 17 or later. Keep the peripheral while `isReconnecting` is true.
+Avoid issuing a second connect during a system retry. After an explicit
+disconnect or a final failure, let the user choose whether to reconnect.
+Move ownership above the view if monitoring should outlive it.
 
 ### Reconnecting to Known Peripherals
 
@@ -252,6 +322,83 @@ func findConnectedHeartRateMonitors() -> [CBPeripheral] {
     )
 }
 ```
+
+## Channel Sounding
+
+Use the [Apple sample](https://sosumi.ai/documentation/corebluetooth/measuring-distance-between-devices-using-channel-sounding)
+for the full AccessorySetupKit picker and connection flow. Keep the selected
+identifier while the central powers on. On a cache miss, scan for the declared
+service and connect only to a matching identifier.
+
+Run this single-accessory example from `didConnect` on the central’s serial
+queue. Retain the delegate for the connection. If the accessory already has
+a GATT delegate, add the callbacks to that delegate instead of replacing it.
+
+```swift
+import CoreBluetooth
+import Foundation
+
+final class DistanceReader: NSObject, CBPeripheralDelegate {
+    private(set) var meters: Double?
+    private(set) var rssi: Int?
+    private(set) var failure: (any Error)?
+
+    func start(central: CBCentralManager, peripheral: CBPeripheral) {
+        guard central.state == .poweredOn, peripheral.state == .connected else { return }
+        meters = nil
+        rssi = nil
+        failure = nil
+        peripheral.delegate = self
+        if #available(iOS 27, *), CBCentralManager.supports(.channelSounding) {
+            peripheral.startChannelSoundingSession(.init(role: .initiator))
+        } else {
+            peripheral.readRSSI()
+        }
+    }
+
+    @available(iOS 27, *)
+    func peripheral(
+        _ peripheral: CBPeripheral,
+        didReceive results: CBChannelSoundingProcedureResults?,
+        error: (any Error)?
+    ) {
+        failure = error
+        guard error == nil, let value = results?.distance, value > 0 else {
+            meters = nil
+            return
+        }
+        meters = value
+    }
+
+    @available(iOS 27, *)
+    func peripheral(_ peripheral: CBPeripheral, didCompleteChannelSoundingSession error: (any Error)?) {
+        meters = nil
+        failure = error
+        if error != nil, peripheral.state == .connected {
+            peripheral.readRSSI()
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didReadRSSI value: NSNumber, error: (any Error)?) {
+        rssi = error == nil ? value.intValue : nil
+    }
+}
+```
+
+A negative distance indicates a missing measurement. A procedure failure can
+affect one reading. Handle `CBError.channelSoundingProcedureFailed` separately
+from `.channelSoundingConfigurationFailed`, which warrants checking accessory
+support. Cancel an active session with `cancelChannelSoundingSession()` on
+iOS 27+. Discard the reader on disconnect and hide stale results when the
+app backgrounds. Simulator can exercise UI with injected measurements only.
+
+For a directional arrow, use the Nearby Interaction path after pairing and
+connecting. Check `NISession.deviceCapabilities.supportsBluetoothChannelSounding`
+and `supportsCameraAssistance`. Pass `peripheral.identifier` as the
+`bluetoothChannelSoundingIdentifier` of `NINearbyAccessoryConfiguration`,
+enable `isCameraAssistanceEnabled` and run the session with a retained
+delegate. Hide the arrow when `horizontalAngle` is absent. Distance and angle
+can be missing independently. Invalidate the session at teardown.
 
 ## Data Parsing Helpers
 
@@ -354,26 +501,65 @@ Use L2CAP channels for higher-throughput, stream-oriented data transfer.
 
 ### Central Side
 
+This example owns the peripheral delegate. If one already exists, forward the channel callback from it. Use a main-queue central manager so stream events and peripheral callbacks run on the same queue. Retain the owner through disconnection and call `close()` when the connection ends.
+
 ```swift
-func peripheral(
-    _ peripheral: CBPeripheral,
-    didOpen channel: CBL2CAPChannel?,
-    error: Error?
-) {
-    guard let channel else { return }
-    let inputStream = channel.inputStream
-    let outputStream = channel.outputStream
+import CoreBluetooth
+import Foundation
 
-    inputStream.delegate = self
-    outputStream.delegate = self
-    inputStream.schedule(in: .main, forMode: .default)
-    outputStream.schedule(in: .main, forMode: .default)
-    inputStream.open()
-    outputStream.open()
+final class L2CAPChannelSession: NSObject, CBPeripheralDelegate, StreamDelegate {
+    private var channel: CBL2CAPChannel?
+
+    func open(on peripheral: CBPeripheral, psm: CBL2CAPPSM) {
+        close()
+        peripheral.delegate = self
+        peripheral.openL2CAPChannel(psm)
+    }
+
+    func peripheral(
+        _ peripheral: CBPeripheral,
+        didOpen channel: CBL2CAPChannel?,
+        error: (any Error)?
+    ) {
+        guard
+            error == nil,
+            let channel,
+            let inputStream = channel.inputStream,
+            let outputStream = channel.outputStream
+        else { return }
+
+        close()
+        self.channel = channel
+        inputStream.delegate = self
+        outputStream.delegate = self
+        inputStream.schedule(in: .main, forMode: .default)
+        outputStream.schedule(in: .main, forMode: .default)
+        inputStream.open()
+        outputStream.open()
+    }
+
+    func stream(_ aStream: Stream, handle eventCode: Stream.Event) {
+        guard aStream === channel?.inputStream || aStream === channel?.outputStream else { return }
+        if eventCode.contains(.endEncountered) || eventCode.contains(.errorOccurred) {
+            close()
+        }
+    }
+
+    func close() {
+        guard let channel else { return }
+        if let inputStream = channel.inputStream {
+            inputStream.delegate = nil
+            inputStream.close()
+            inputStream.remove(from: .main, forMode: .default)
+        }
+        if let outputStream = channel.outputStream {
+            outputStream.delegate = nil
+            outputStream.close()
+            outputStream.remove(from: .main, forMode: .default)
+        }
+        self.channel = nil
+    }
 }
-
-// Open a channel to a known PSM
-peripheral.openL2CAPChannel(CBL2CAPPSM(0x0025))
 ```
 
 ### Peripheral Side

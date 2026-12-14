@@ -1,0 +1,47 @@
+{
+  "skill_name": "mediaintelligence",
+  "evals": [
+    {
+      "id": 1,
+      "name": "combined-video-highlights-and-keyframe",
+      "prompt": "Build an iOS 27 Swift helper for our video editor that inspects a local MP4 file to get both its best thumbnail timestamp and its engaging highlight segments with per-segment engagement scores, and lets the user cancel analysis if they switch clips while scrubbing a queue of 20 videos. Explain how to render the preview thumbnail image from that timestamp.",
+      "expected_output": "A VideoAnalyzer.shared implementation combining HighlightAnalysisRequest and KeyFrameAnalysisRequest in a single analyze(_:for:) call, handling each Result independently, bounding/cancelling tasks because VideoAnalyzer serializes calls without queue limits, and handing thumbnail extraction to AVAssetImageGenerator.",
+      "files": [],
+      "assertions": [
+        "Wraps the local file URL in MediaIntelligenceVideoAsset(id:kind: .url(url)).",
+        "Passes both HighlightAnalysisRequest() and KeyFrameAnalysisRequest() to a single VideoAnalyzer.shared.analyze(_:for:) call so the video is decoded once.",
+        "Handles the returned tuple of independent Swift.Result values, reading keyframe.timestamp (CMTime) and analysis.highlights / analysis.levels.",
+        "Bounds queued work and cancels the owning Task cooperatively because VideoAnalyzer.shared queues requests serially with no built-in queue-depth limit or timeout.",
+        "Recommends AVAssetImageGenerator (or player seeking) to render the thumbnail image from keyframe.timestamp."
+      ]
+    },
+    {
+      "id": 2,
+      "name": "face-group-analyzer-bug-review",
+      "prompt": "Review this iOS 27 face-grouping service: it creates FaceGroupAnalyzer(workingDirectory: dir), assigns UUID().uuidString as the asset ID every time it indexes a photo, reads face.entityID right out of insertOrUpdateAssets(_:) to populate the People grid, flips face.bounds vertically using 1 - bounds.maxY like Vision, and wipes the cache by calling FileManager.default.removeItem(at: dir) while keeping the analyzer alive. What is broken and how do we fix it? We also want to recognize known people in a camera preview snapshot without saving it to the gallery. How should that work?",
+      "expected_output": "A targeted review catching unstable asset IDs, missing state/.stale -> update() clustering before reading entityID, incorrect Vision-style vertical flip on top-left normalized bounds, and direct FileManager deletion instead of deleteAssets/deleteAllAssets/FaceGroupAnalyzer.purge(workingDirectory:). Use identifyFaces(in:) for temporary preview matching.",
+      "files": [],
+      "assertions": [
+        "Flags random UUID asset IDs as breaking deduplication and requires a stable MediaIntelligenceImageAsset.ID per image across runs.",
+        "Explains that insertOrUpdateAssets(_:) returns faces with entityID == nil and requires checking await analyzer.state == .stale and calling try await analyzer.update() before querying grouped entities.",
+        "Flags the vertical flip as wrong because FaceGroupAnalyzer.Face.bounds uses top-left normalized coordinates (0.0 top-left to 1.0 bottom-right), unlike Vision's bottom-left origin.",
+        "Rejects deleting internal workingDirectory files via FileManager and requires using deleteAssets(_:), deleteAllAssets(), or FaceGroupAnalyzer.purge(workingDirectory:).",
+        "Notes that identifyFaces(in:) can match faces without persisting them to the store when ephemeral recognition is needed."
+      ]
+    },
+    {
+      "id": 3,
+      "name": "vision-photokit-boundary-architecture",
+      "prompt": "We are designing an iOS 27 travel journal app that lets users pick photos and videos from Photos, clusters photos by person, extracts receipt text (OCR) and face eye/mouth landmarks, finds video highlight reels, and plays back those clips with AirPlay and Picture-in-Picture. Map each requirement to MediaIntelligence, Vision, PhotoKit, or AVKit, explain how data moves between them, and state where MediaIntelligence analysis runs along with any permissions, entitlements, or Info.plist keys required.",
+      "expected_output": "A clear framework boundary architecture keeping person clustering and video highlights in MediaIntelligence, OCR and face landmarks in Vision, picking/file staging in PhotoKit, and playback/PiP/AirPlay in AVKit, while distinguishing local analysis from acquiring files and obtaining access to the source library.",
+      "files": [],
+      "assertions": [
+        "Assigns cross-photo person clustering (FaceGroupAnalyzer) and video highlight analysis (VideoAnalyzer + HighlightAnalysisRequest) to MediaIntelligence.",
+        "Assigns receipt OCR (RecognizeTextRequest) and face landmarks (DetectFaceLandmarksRequest) to Vision rather than MediaIntelligence.",
+        "Assigns user media selection to PhotoKit PhotosPicker (requiring no photo-library permission) and notes that selected items must be staged to local file URLs because MediaIntelligence assets only support .url(URL).",
+        "Assigns video playback, Picture-in-Picture, and AirPlay routing to AVKit.",
+        "Explains that MediaIntelligence analysis runs on-device, identifies no documented framework-specific entitlement or usage key, and checks permissions for the asset source."
+      ]
+    }
+  ]
+}

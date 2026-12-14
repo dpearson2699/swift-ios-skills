@@ -1,8 +1,9 @@
 # LiteRT-LM Reference
 
-Run open `.litertlm` models such as Gemma 4 on iPhone, iPad, and Mac with
-LiteRT-LM, Google's open-source on-device runtime. The same model file runs in
-Android apps.
+Use Google's open-source LiteRT-LM runtime for an iPhone, iPad or Mac app
+that needs a specific `.litertlm` model. Choose a build supported by both
+platforms if you share the model with Android. Some files target one device
+or accelerator.
 
 ## Contents
 
@@ -14,106 +15,127 @@ Android apps.
 
 ## Add the Package
 
-- Swift Package Manager: `https://github.com/google-ai-edge/LiteRT-LM`, exact
-  version `0.19.1`, product `LiteRTLM` (iOS 15+, macOS 12+).
-- The package checkout uses Git LFS. Xcode started without `git-lfs` on its
-  PATH (for example from the Dock, with Git LFS installed by Homebrew) stops
-  with `Git LFS is not installed`. `xcodebuild` run from a shell that has
-  `git-lfs` on its PATH resolves and builds the package.
-- Model: `gemma-4-E2B-it.litertlm` (2.6 GB) from the Hugging Face repo
-  `litert-community/gemma-4-E2B-it-litert-lm`. The engine takes a file path:
-  copy the file into the app container or download it on first launch.
+Add `https://github.com/google-ai-edge/LiteRT-LM.git` with Swift Package Manager.
+Pin [version 0.19.1](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.19.1/Package.swift)
+and link `LiteRTLM` (iOS 15+, macOS 12+). Use this direct Swift API on
+iOS 26 and 27. The separate
+`LiteRTLMFoundationModels` product in this release references
+[`Transcript.CustomSegment`](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.19.1/swift/apple_fm/LiteRTSegments.swift#L42),
+which the iOS 27.2 SDK lacks.
+
+If checkout reports `Git LFS is not installed`, make `git-lfs` available on
+the build tool's `PATH` and resolve packages again. See the
+[upstream Swift setup](https://github.com/google-ai-edge/LiteRT-LM/tree/v0.19.1/samples/ios_and_mac).
+
+Prebuilt examples include [Gemma 4 E2B](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm)
+and [E4B](https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm).
+Check access, licensing, disk space and the exact artifact before downloading.
+Verify its digest against trusted metadata before opening it. Keep weights
+in app-managed storage and pass a writable cache directory separately.
 
 ## Load a Model and Stream a Reply
 
+Use one owner per conversation. Pass `.cpu()` or `.gpu` based on device
+measurements. Budget for cold initialization, cached files and the active
+context. The actor guards loading and the entire reply, including time spent
+waiting for the UI to consume each chunk.
+
 ```swift
-import Foundation
 import LiteRTLM
 
 actor LocalModel {
+    enum ModelError: Error { case busy, alreadyLoaded, notLoaded, invalidTokenLimit }
     private var engine: Engine?
     private var conversation: Conversation?
-    private var stopped = false
+    private var busy = false
 
-    func load(modelPath: String, backend: Backend = .gpu) async throws {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let config = try EngineConfig(modelPath: modelPath, backend: backend, cacheDir: caches.path)
+    func load(modelPath: String, cacheDir: String, backend: Backend) async throws {
+        guard !busy else { throw ModelError.busy }
+        guard engine == nil else { throw ModelError.alreadyLoaded }
+        try Task.checkCancellation()
+        busy = true
+        defer { busy = false }
+
+        let config = try EngineConfig(modelPath: modelPath, backend: backend, cacheDir: cacheDir)
         let engine = Engine(engineConfig: config)
         try await engine.initialize()
+        try Task.checkCancellation()
         self.engine = engine
     }
 
     func reply(
-        to prompt: String, maxOutputTokens: Int? = nil
-    ) async throws -> sending AsyncThrowingStream<Message, Error> {
-        guard let engine else { throw CocoaError(.featureUnsupported) }
-        if stopped { conversation = nil; stopped = false }
-        if conversation == nil { conversation = try await engine.createConversation() }
-        guard let conversation else { throw CocoaError(.featureUnsupported) }
-        return conversation.sendMessageStream(Message(prompt), maxOutputTokens: maxOutputTokens)
+        to prompt: String,
+        maxOutputTokens: Int,
+        emit: @escaping @Sendable (String) async -> Void
+    ) async throws {
+        guard !busy else { throw ModelError.busy }
+        guard let engine else { throw ModelError.notLoaded }
+        guard maxOutputTokens > 0, Int32(exactly: maxOutputTokens) != nil else {
+            throw ModelError.invalidTokenLimit
+        }
+        try Task.checkCancellation()
+        busy = true
+        defer { busy = false }
+
+        let current: Conversation
+        if let conversation {
+            current = conversation
+        } else {
+            current = try await engine.createConversation()
+            conversation = current
+        }
+        try Task.checkCancellation()
+        let stream = current.sendMessageStream(Message(prompt), maxOutputTokens: maxOutputTokens)
+        let reader = Task {
+            for try await chunk in stream {
+                await emit(chunk.toString)
+            }
+        }
+        do {
+            try await withTaskCancellationHandler {
+                try await reader.value
+            } onCancel: {
+                try? current.cancel()
+            }
+            try Task.checkCancellation()
+        } catch {
+            conversation = nil
+            throw error
+        }
     }
 
-    // Cancelling the Task that reads the stream does not stop decoding; cancel the conversation.
-    // A cancelled conversation is not reused: the next reply releases it and starts a new one.
-    // Releasing it here, while its stream is still open, would delete it inside LiteRT-LM's callback.
-    func stop() {
-        if !stopped { try? conversation?.cancel() }
-        stopped = true
-    }
-
-    func unload() {
+    func unload() throws {
+        guard !busy else { throw ModelError.busy }
         conversation = nil
         engine = nil
     }
 }
 ```
 
-```swift
-import LiteRTLM
-
-func answer(_ model: LocalModel, to prompt: String) async throws -> String {
-    var text = ""
-    for try await chunk in try await model.reply(to: prompt) {
-        text += chunk.toString
-    }
-    return text
-}
-```
-
-- `initialize()` loads the weights; keep it off the main actor (the actor above
-  does). The first load on a device also writes a GPU cache of about 0.8 GB to
-  `cacheDir`, so it takes longer than later loads.
-- Backends: `.gpu` (Metal) and `.cpu()`.
-
 ## Stop and Unload
 
-- `stop()` calls `conversation.cancel()`, which stops decoding. Cancelling the
-  Task that reads the stream only stops reading; it does not cancel decoding.
-- After `stop()`, the reading loop ends by throwing a `CANCELLED` error.
-- A cancelled conversation is not reused: the next message on it fails at once.
-  Let the stopped stream end, then call `reply(to:)`, which starts a new
-  conversation. Releasing the conversation while its stream is still open
-  deletes it inside LiteRT-LM's stream callback, and the next reply stalls.
-- `unload()` releases the conversation and the engine, which frees the weights.
-  Call it after the reply stream has ended; after `stop()`, let the stream end
-  first. Load again later with a new `Engine`.
+Retain the task calling `reply`. Use its `cancel()` for Stop and await its
+`result` before retrying or calling `try await model.unload()`. Restore UI
+state on both native errors and Swift cancellation. Ignore late chunks if
+the view has gone away.
+
+The [native stream](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.19.1/swift/Conversation.swift)
+can keep decoding after a Swift consumer stops iterating. The cancellation
+handler requests a native stop. Even if that request fails, the separate
+reader drains the stream before the actor releases the conversation.
+After an interrupted stream, the next reply starts a new conversation.
 
 ## Common Mistakes
 
-1. Cancelling only the Task that reads the stream. Call `cancel()` on the
-   conversation.
-2. Sending the next prompt to a cancelled conversation. Start a new one.
-3. Calling `initialize()` twice on one `Engine`; the second call throws
-   `alreadyInitialized`.
-4. Loading a download without checking its size. A truncated `.litertlm` fails
-   to load with an error that does not mention the size.
-5. Releasing the conversation or the engine while a reply stream is still open.
-   Let the stream end first.
+1. Returning a live stream from the actor lets another request enter before
+   decoding ends. Consume it inside `reply`.
+2. Loading a new engine over a live conversation can keep the old weights
+   in memory. Unload first.
+3. Reusing conversation history across users can expose private prompts.
+   Finish the turn and discard the conversation at the account boundary.
 
 ## Review Checklist
 
-- [ ] Package pinned to an exact LiteRT-LM version
-- [ ] Engine initialized off the main actor, once
-- [ ] Stop button calls `conversation.cancel()`, and the next prompt uses a new conversation
-- [ ] Engine released when the feature closes, after the last reply stream has ended
-- [ ] Tested on a physical device
+- [ ] Pin the package and verify the model artifact on each target platform.
+- [ ] Test missing and truncated downloads, overlapping prompts and cancellation.
+- [ ] Confirm that stopping, retrying, unloading and reloading work on a physical device.

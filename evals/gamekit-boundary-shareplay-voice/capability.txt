@@ -1,1 +1,1 @@
-Separate GameKit responsibilities from sibling game frameworks and document legacy voice-chat caveats.
+Separate GameKit responsibilities from sibling game frameworks and migrate unsupported voice chat to SharePlay.

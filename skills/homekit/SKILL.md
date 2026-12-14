@@ -54,6 +54,12 @@ For Matter commissioning into your own ecosystem:
 | Exchange Bluetooth GATT data after selection | CoreBluetooth |
 | Join or configure an accessory's Wi-Fi network after selection | NetworkExtension |
 
+[HomeExtensions](https://sosumi.ai/documentation/homeextensions) lets manufacturers
+prototype accessory settings and custom views for the Home app. Apple lists
+the framework as compile-time only in the iOS 27 SDK. Keep shipping accessory
+control and commissioning on HomeKit and MatterSupport until runtime support
+is documented.
+
 ## HomeKit Data Model
 
 HomeKit organizes home automation in a hierarchy:
@@ -73,28 +79,47 @@ HMHomeManager
 ### Initializing the Home Manager
 
 Create a single `HMHomeManager` and implement the delegate to know when
-data is loaded. HomeKit loads asynchronously -- do not access `homes` until
-the delegate fires.
+data is loaded. HomeKit loads asynchronously, so wait for
+`homeManagerDidUpdateHomes(_:)` before reading `homes`. Because
+`HMHomeManager.primaryHome` was deprecated in iOS 16.1 and is no longer
+supported, track an explicit `selectedHomeID` by `HMHome.uniqueIdentifier`,
+auto-select only when a single home exists, and present a home picker when
+`homes.count > 1`.
 
 ```swift
 import HomeKit
 
+@MainActor
 final class HomeStore: NSObject, HMHomeManagerDelegate {
     let homeManager = HMHomeManager()
+    private(set) var homes: [HMHome] = []
+    var selectedHomeID: UUID?
 
     override init() {
         super.init()
         homeManager.delegate = self
     }
 
-    func homeManagerDidUpdateHomes(_ manager: HMHomeManager) {
-        // Safe to access manager.homes now
-        let homes = manager.homes
-        let primaryHome = manager.primaryHome
-        print("Loaded \(homes.count) homes")
+    var selectedHome: HMHome? {
+        if let selectedHomeID,
+           let matched = homes.first(where: { $0.uniqueIdentifier == selectedHomeID }) {
+            return matched
+        }
+        return homes.count == 1 ? homes.first : nil
     }
 
-    func homeManager(
+    func selectHome(_ home: HMHome) {
+        selectedHomeID = home.uniqueIdentifier
+    }
+
+    nonisolated func homeManagerDidUpdateHomes(_ manager: HMHomeManager) {
+        Task { @MainActor in
+            homes = homeManager.homes
+            selectedHomeID = selectedHome?.uniqueIdentifier
+        }
+    }
+
+    nonisolated func homeManager(
         _ manager: HMHomeManager,
         didUpdate status: HMHomeManagerAuthorizationStatus
     ) {
@@ -107,14 +132,14 @@ final class HomeStore: NSObject, HMHomeManagerDelegate {
 
 ### Accessing Rooms
 
+Pass the user-selected `HMHome` from `HomeStore.selectedHome` when inspecting rooms.
+
 ```swift
-guard let home = homeManager.primaryHome else { return }
-
-let rooms = home.rooms
-let kitchen = rooms.first { $0.name == "Kitchen" }
-
-// Room for accessories not assigned to a specific room
-let defaultRoom = home.roomForEntireHome()
+func roomsSummary(in home: HMHome) -> (kitchen: HMRoom?, defaultRoom: HMRoom) {
+    let kitchen = home.rooms.first { $0.name == "Kitchen" }
+    let defaultRoom = home.roomForEntireHome()
+    return (kitchen, defaultRoom)
+}
 ```
 
 ## Managing Accessories
@@ -167,13 +192,9 @@ home.assignAccessory(accessory, to: bedroom) { error in
 ### Reading a Value
 
 ```swift
-let characteristic: HMCharacteristic = // obtained from a service
-
-characteristic.readValue { error in
-    guard error == nil else { return }
-    if let value = characteristic.value as? Bool {
-        print("Power state: \(value)")
-    }
+func readPowerState(from characteristic: HMCharacteristic) async throws -> Bool? {
+    try await characteristic.readValue()
+    return characteristic.value as? Bool
 }
 ```
 
@@ -211,67 +232,87 @@ func accessory(
 
 ### Creating an Action Set
 
-An `HMActionSet` groups characteristic writes that execute together:
+An `HMActionSet` groups characteristic writes. If adding the action fails, check `home.actionSets` for the empty scene. Finish configuring it or remove it with `home.removeActionSet(_:)` before retrying.
 
 ```swift
-home.addActionSet(withName: "Good Night") { actionSet, error in
-    guard let actionSet, error == nil else { return }
-
-    // Turn off living room light
-    let lightChar = livingRoomLight.powerCharacteristic
+func createGoodNightActionSet(
+    in home: HMHome,
+    powerCharacteristic: HMCharacteristic
+) async throws -> HMActionSet {
+    let actionSet = try await home.addActionSet(named: "Good Night")
     let action = HMCharacteristicWriteAction(
-        characteristic: lightChar,
+        characteristic: powerCharacteristic,
         targetValue: false as NSCopying
     )
-    actionSet.addAction(action) { error in
-        guard error == nil else { return }
-        print("Action added to Good Night scene")
-    }
+    try await actionSet.addAction(action)
+    return actionSet
 }
 ```
 
 ### Executing an Action Set
 
 ```swift
-home.executeActionSet(actionSet) { error in
-    if let error {
-        print("Execution failed: \(error)")
-    }
+func executeActionSet(
+    _ actionSet: HMActionSet,
+    in home: HMHome
+) async throws {
+    try await home.executeActionSet(actionSet)
 }
 ```
 
 ### Creating a Timer Trigger
 
+Use `HMTimerTrigger` for an absolute first fire date and a daily interval. Set the seconds to zero and allow at least one minute of lead time for reliable firing. To follow local clock time as the time zone changes, use `HMEventTrigger` with [`HMCalendarEvent`](https://sosumi.ai/documentation/homekit/hmcalendarevent).
+
 ```swift
-var timeOfDay = DateComponents()
-timeOfDay.hour = 22
-timeOfDay.minute = 30
+enum TriggerScheduleError: Error {
+    case unavailableFireDate
+}
 
-let firstFireDate = Calendar.current.nextDate(
-    after: Date(),
-    matching: timeOfDay,
-    matchingPolicy: .nextTime
-)!
-
-let trigger = HMTimerTrigger(
-    name: "Nightly",
-    fireDate: firstFireDate,
-    recurrence: DateComponents(day: 1)  // Repeat every day after firstFireDate
-)
-
-home.addTrigger(trigger) { error in
-    guard error == nil else { return }
-
-    // Attach the action set to the trigger
-    trigger.addActionSet(goodNightActionSet) { error in
-        guard error == nil else { return }
-
-        trigger.enable(true) { error in
-            print("Trigger enabled: \(error == nil)")
-        }
+func nextNightlyFireDate(after now: Date, calendar: Calendar) -> Date? {
+    let earliest = now.addingTimeInterval(60)
+    let target = DateComponents(hour: 22, minute: 30, second: 0)
+    guard let candidate = calendar.nextDate(
+        after: now,
+        matching: target,
+        matchingPolicy: .nextTime
+    ) else {
+        return nil
     }
+    if candidate >= earliest {
+        return candidate
+    }
+    return calendar.nextDate(
+        after: earliest,
+        matching: target,
+        matchingPolicy: .nextTime
+    )
+}
+
+func scheduleNightlyTrigger(
+    in home: HMHome,
+    actionSet: HMActionSet,
+    after now: Date,
+    calendar: Calendar
+) async throws -> HMTimerTrigger {
+    guard let firstFireDate = nextNightlyFireDate(after: now, calendar: calendar) else {
+        throw TriggerScheduleError.unavailableFireDate
+    }
+
+    let trigger = HMTimerTrigger(
+        name: "Nightly",
+        fireDate: firstFireDate,
+        recurrence: DateComponents(day: 1)
+    )
+
+    try await home.addTrigger(trigger)
+    try await trigger.addActionSet(actionSet)
+    try await trigger.enable(true)
+    return trigger
 }
 ```
+
+If attaching the scene or enabling the trigger fails, inspect `home.triggers`. Complete any missing steps or remove the partially configured trigger with `home.removeTrigger(_:)` before retrying.
 
 ### Creating an Event Trigger
 
@@ -361,6 +402,7 @@ network-association overrides.
 | Mistake | Fix |
 |---|---|
 | Reading homes before the delegate update | Create one manager, set its delegate, and wait for `homeManagerDidUpdateHomes`. |
+| Assuming the first home is the intended home | Resolve the saved identifier against the current list. Ask the user to choose when multiple homes remain and the selection is missing. |
 | HomeKit setup is used for Matter ecosystem commissioning | Use `MatterAddDeviceRequest` plus the configured MatterSupport extension. |
 | Matter configuration is incomplete | Verify principal handler, Bonjour services, and the setup-payload entitlement only when applicable. |
 | Multiple `HMHomeManager` instances load the database | Share one retained manager/store. |
@@ -371,11 +413,11 @@ network-association overrides.
 - [ ] HomeKit capability enabled in Xcode
 - [ ] `NSHomeKitUsageDescription` present in Info.plist
 - [ ] Single `HMHomeManager` instance shared across the app
-- [ ] `HMHomeManagerDelegate` implemented; homes not accessed before `homeManagerDidUpdateHomes`
+- [ ] Wait for `homeManagerDidUpdateHomes` before resolving the selected home by identifier
 - [ ] `HMHomeDelegate` set on homes to receive accessory and room changes
 - [ ] `HMAccessoryDelegate` set on accessories to receive characteristic updates
 - [ ] Characteristic metadata checked before writing values
-- [ ] Error handling in all completion handlers
+- [ ] Async calls and completion handlers surface failures and account for partially registered scenes or triggers
 - [ ] MatterSupport extension target and principal handler configured
 - [ ] Matter discovery `NSBonjourServices` entries added
 - [ ] `com.apple.developer.matter.allow-setup-payload` used only when providing setup codes

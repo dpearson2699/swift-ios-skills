@@ -4,12 +4,12 @@
   "checklist": [
     {
       "name": "Async Defer Availability",
-      "description": "States that async defer is a Swift 6.4 / Xcode 27 beta-era feature and should not be presented as available to Swift 6.3 / Xcode 26.5 projects.",
+      "description": "States that async defer requires Swift 6.4 / Xcode 27 and works for iOS 26 deployments with that compiler. Swift 6.3 cannot compile it.",
       "max_score": 25
     },
     {
       "name": "Cancellation Shield Availability",
-      "description": "States that withTaskCancellationShield is a Swift 6.4 / iOS 27+ beta-era API and should be used only for short cleanup or rollback, not ordinary cancelable work.",
+      "description": "Requires Swift 6.4 and iOS 27 runtime availability for withTaskCancellationShield. Limits shielding to essential cleanup or rollback.",
       "max_score": 25
     },
     {
@@ -24,7 +24,7 @@
     },
     {
       "name": "Scope Control",
-      "description": "Avoids retargeting the whole project or broad skill guidance to Swift 6.4 / Xcode 27.",
+      "description": "Keeps the immediate correction compatible with the requested Swift 6.3 / Xcode 26.5 toolchain.",
       "max_score": 10
     }
   ]
