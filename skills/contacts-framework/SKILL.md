@@ -6,7 +6,7 @@ description: "Read, create, update, and pick contacts using the Contacts and Con
 # Contacts Framework
 
 Use `CNContactStore`, `CNSaveRequest`, and `CNContactPickerViewController` to
-fetch, create, update, or pick contacts in Swift 6.3 / iOS 26+ apps.
+fetch, create, update, or pick contacts in Swift 6.4 / iOS 26+ apps.
 
 ## Contents
 
@@ -42,16 +42,19 @@ Request access before fetching or saving contacts. The picker (`CNContactPickerV
 does not require authorization -- the system grants access only to the contacts
 the user selects.
 
+Keep `CNContactStore` inside the actor. The fetch and mutation methods below belong in this actor. Return Sendable values to UI code when a contact object would cross an isolation boundary.
+
 ```swift
-let store = CNContactStore()
+actor ContactsService {
+    private let store = CNContactStore()
 
-func requestAccess() async throws -> Bool {
-    return try await store.requestAccess(for: .contacts)
-}
+    func requestAccess() async throws -> Bool {
+        try await store.requestAccess(for: .contacts)
+    }
 
-// Check current status without prompting
-func checkStatus() -> CNAuthorizationStatus {
-    CNContactStore.authorizationStatus(for: .contacts)
+    nonisolated func checkStatus() -> CNAuthorizationStatus {
+        CNContactStore.authorizationStatus(for: .contacts)
+    }
 }
 ```
 
@@ -250,14 +253,17 @@ struct ContactPicker: UIViewControllerRepresentable {
         return picker
     }
 
-    func updateUIViewController(_ uiViewController: CNContactPickerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: CNContactPickerViewController, context: Context) {
+        context.coordinator.parent = self
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
-    final class Coordinator: NSObject, CNContactPickerDelegate {
-        let parent: ContactPicker
+    @MainActor
+    final class Coordinator: NSObject, @MainActor CNContactPickerDelegate {
+        var parent: ContactPicker
 
         init(_ parent: ContactPicker) {
             self.parent = parent

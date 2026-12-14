@@ -2,7 +2,7 @@
 
 Complete implementation patterns for Vision framework requests covering text
 recognition, face detection, barcode scanning, segmentation, classification,
-and video processing. All patterns target iOS 26+ with Swift 6.3 unless noted.
+and video processing. All patterns target iOS 26+ with Swift 6.4 unless noted.
 
 ## Contents
 - Complete Text Recognition Pipeline
@@ -96,7 +96,7 @@ func recognizeMultilingualText(in cgImage: CGImage) async throws -> [String] {
 ### Fast Text Recognition for Live Video
 
 ```swift
-func recognizeTextFast(in sampleBuffer: CMSampleBuffer) async throws -> [String] {
+func recognizeTextFast(in sampleBuffer: sending CMSampleBuffer) async throws -> [String] {
     var request = RecognizeTextRequest()
     request.recognitionLevel = .fast
     request.recognitionLanguages = [Locale.Language(identifier: "en-US")]
@@ -111,29 +111,21 @@ func recognizeTextFast(in sampleBuffer: CMSampleBuffer) async throws -> [String]
 ```swift
 import Vision
 
-func recognizeTextLegacy(
-    in cgImage: CGImage,
-    completion: @escaping ([String]) -> Void
-) {
-    let request = VNRecognizeTextRequest { request, error in
-        guard error == nil,
-              let observations = request.results as? [VNRecognizedTextObservation]
-        else {
-            completion([])
-            return
-        }
-        let strings = observations.compactMap {
-            $0.topCandidates(1).first?.string
-        }
-        completion(strings)
-    }
+@concurrent
+func recognizeTextLegacy(in cgImage: CGImage) async throws -> [String] {
+    try Task.checkCancellation()
+
+    let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["en-US"]
     request.usesLanguageCorrection = true
 
     let handler = VNImageRequestHandler(cgImage: cgImage)
-    DispatchQueue.global(qos: .userInitiated).async {
-        try? handler.perform([request])
+    try handler.perform([request])
+    try Task.checkCancellation()
+
+    return (request.results ?? []).compactMap {
+        $0.topCandidates(1).first?.string
     }
 }
 ```
@@ -274,14 +266,13 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 
 func segmentPerson(in cgImage: CGImage) async throws -> CIImage {
-    var request = GeneratePersonSegmentationRequest()
+    let request = GeneratePersonSegmentationRequest()
     request.qualityLevel = .accurate  // .balanced, .fast
 
     let observation = try await request.perform(on: cgImage)
-    let maskBuffer = observation.pixelBuffer
 
     let originalImage = CIImage(cgImage: cgImage)
-    let maskImage = CIImage(cvPixelBuffer: maskBuffer)
+    let maskImage = try CIImage(cgImage: observation.cgImage)
 
     // Scale mask to match original image size
     let scaleX = originalImage.extent.width / maskImage.extent.width
@@ -347,7 +338,9 @@ Separate masks per person for individual effects.
 // Modern API (iOS 18+)
 func segmentIndividualPeople(in cgImage: CGImage) async throws -> [CVPixelBuffer] {
     let request = GeneratePersonInstanceMaskRequest()
-    let observation = try await request.perform(on: cgImage)
+    guard let observation = try await request.perform(on: cgImage) else {
+        return []
+    }
 
     let indices = observation.allInstances
     return try indices.map { index in
@@ -392,18 +385,16 @@ func classifyImage(_ cgImage: CGImage, maxResults: Int = 5) async throws -> [(St
 Identify the most visually important or attention-grabbing regions.
 
 ```swift
-// Attention-based saliency (what humans would look at)
 func detectAttentionSaliency(in cgImage: CGImage) async throws -> [NormalizedRect] {
     let request = GenerateAttentionBasedSaliencyImageRequest()
     let saliency: SaliencyImageObservation = try await request.perform(on: cgImage)
-    return saliency.salientObjects?.map(\.boundingBox) ?? []
+    return saliency.salientObjects.map(\.boundingBox)
 }
 
-// Objectness-based saliency (distinct objects)
 func detectObjectSaliency(in cgImage: CGImage) async throws -> [NormalizedRect] {
     let request = GenerateObjectnessBasedSaliencyImageRequest()
     let saliency: SaliencyImageObservation = try await request.perform(on: cgImage)
-    return saliency.salientObjects?.map(\.boundingBox) ?? []
+    return saliency.salientObjects.map(\.boundingBox)
 }
 ```
 
@@ -429,10 +420,10 @@ func detectRectangles(in cgImage: CGImage) async throws -> [NormalizedRect] {
 Detect the horizon angle for auto-straightening photos.
 
 ```swift
-func detectHorizon(in cgImage: CGImage) async throws -> Measurement<UnitAngle> {
+func detectHorizon(in cgImage: CGImage) async throws -> Measurement<UnitAngle>? {
     let request = DetectHorizonRequest()
     let observation = try await request.perform(on: cgImage)
-    return observation.angle
+    return observation?.angle
 }
 ```
 
@@ -479,44 +470,67 @@ struct ImageAnalysisResult: Sendable {
 
 ### Legacy Batch Processing
 
-With the legacy API, pass multiple requests to a single handler call.
+With the legacy API, create and perform multiple requests on one off-UI
+execution context through a single handler call.
 
 ```swift
-func analyzeImageLegacy(_ cgImage: CGImage) throws {
-    let textRequest = VNRecognizeTextRequest { request, error in
-        // Handle text results
-    }
-    let faceRequest = VNDetectFaceRectanglesRequest { request, error in
-        // Handle face results
-    }
-    let barcodeRequest = VNDetectBarcodesRequest { request, error in
-        // Handle barcode results
-    }
+@concurrent
+func analyzeImageLegacy(_ cgImage: CGImage) async throws -> ImageAnalysisResult {
+    try Task.checkCancellation()
+
+    let textRequest = VNRecognizeTextRequest()
+    textRequest.recognitionLevel = .accurate
+    let faceRequest = VNDetectFaceRectanglesRequest()
+    let barcodeRequest = VNDetectBarcodesRequest()
+    barcodeRequest.symbologies = [.qr, .ean13]
 
     let handler = VNImageRequestHandler(cgImage: cgImage)
     try handler.perform([textRequest, faceRequest, barcodeRequest])
+    try Task.checkCancellation()
+
+    return ImageAnalysisResult(
+        recognizedText: (textRequest.results ?? []).compactMap {
+            $0.topCandidates(1).first?.string
+        },
+        faceCount: faceRequest.results?.count ?? 0,
+        barcodePayloads: (barcodeRequest.results ?? []).compactMap(\.payloadStringValue)
+    )
 }
 ```
 
 ## Video Frame Processing with CMSampleBuffer
 
-Process live camera frames from AVCaptureSession.
+Keep the processor alive while its output is attached. Add `makeOutput()` on the session’s serial executor inside a balanced configuration transaction after checking `canAddOutput`. The callback creates a `CIImage` before leaving the capture queue. The image can keep the underlying buffer alive, so skip frames while a request is in flight.
+
+Stop delivery and drain the delegate queue before calling `cancel()` at teardown. Use the capture orientation for Vision and ignore results from a superseded session on the main actor.
 
 ```swift
 import AVFoundation
+import CoreImage
+import Synchronization
 import Vision
 
-final class VisionVideoProcessor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, Sendable {
-    private let processingQueue = DispatchQueue(label: "vision.processing", qos: .userInitiated)
+nonisolated final class VisionVideoProcessor: NSObject,
+    AVCaptureVideoDataOutputSampleBufferDelegate, Sendable
+{
+    private let queue = DispatchQueue(label: "vision.frames")
+    private let inFlight = Mutex<Task<Void, Never>?>(nil)
+    private let report: @MainActor @Sendable (Result<[String], any Error>) -> Void
 
-    func setupCapture(session: AVCaptureSession) {
+    init(report: @escaping @MainActor @Sendable (Result<[String], any Error>) -> Void) {
+        self.report = report
+    }
+
+    func makeOutput() -> AVCaptureVideoDataOutput {
         let output = AVCaptureVideoDataOutput()
-        output.setSampleBufferDelegate(self, queue: processingQueue)
         output.alwaysDiscardsLateVideoFrames = true
+        output.setSampleBufferDelegate(self, queue: queue)
+        return output
+    }
 
-        if session.canAddOutput(output) {
-            session.addOutput(output)
-        }
+    func cancel() {
+        let pending = inFlight.withLock { $0 }
+        pending?.cancel()
     }
 
     func captureOutput(
@@ -524,20 +538,22 @@ final class VisionVideoProcessor: NSObject, AVCaptureVideoDataOutputSampleBuffer
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        Task {
-            do {
-                var request = RecognizeTextRequest()
-                request.recognitionLevel = .fast
-                let observations = try await request.perform(on: sampleBuffer)
-                let strings = observations.compactMap {
-                    $0.topCandidates(1).first?.string
+        guard let buffer = sampleBuffer.imageBuffer else { return }
+        inFlight.withLock { work in
+            guard work == nil else { return }
+            let image = CIImage(cvPixelBuffer: buffer)
+            work = Task { [weak self, report] in
+                defer { self?.inFlight.withLock { $0 = nil } }
+                do {
+                    var request = RecognizeTextRequest()
+                    request.recognitionLevel = .fast
+                    let observations = try await request.perform(on: image)
+                    let strings = observations.compactMap { $0.topCandidates(1).first?.string }
+                    try Task.checkCancellation()
+                    await report(.success(strings))
+                } catch {
+                    if !Task.isCancelled { await report(.failure(error)) }
                 }
-                // Dispatch results to main actor for UI update
-                await MainActor.run {
-                    // Update UI with recognized strings
-                }
-            } catch {
-                // Handle error
             }
         }
     }
@@ -549,13 +565,16 @@ final class VisionVideoProcessor: NSObject, AVCaptureVideoDataOutputSampleBuffer
 #### Modern API (iOS 18+)
 
 `TrackObjectRequest` is a stateful request that maintains tracking context
-internally. No need for a separate sequence handler.
+internally. Await each frame before handing it the next one. Transfer a
+buffer you own, or copy camera data before leaving the capture callback.
+Discard a late result if tracking stopped or restarted during the request.
 
 ```swift
 import Vision
 
-final class ObjectTracker {
+actor ObjectTracker {
     private var request: TrackObjectRequest?
+    private var processingFrame = false
 
     /// Initialize tracking with a bounding box in normalized coordinates
     func startTracking(boundingBox: NormalizedRect) {
@@ -563,17 +582,15 @@ final class ObjectTracker {
         request = TrackObjectRequest(detectedObject: observation)
     }
 
-    /// Track object in next video frame
-    func track(in pixelBuffer: CVPixelBuffer) async throws -> NormalizedRect? {
-        guard let request else { return nil }
+    func track(in pixelBuffer: sending CVPixelBuffer) async throws -> NormalizedRect? {
+        guard let request, !processingFrame else { return nil }
+        processingFrame = true
+        defer { processingFrame = false }
 
-        let results = try await request.perform(on: pixelBuffer)
-        guard let tracked = results.first else {
-            request = nil
-            return nil
-        }
-
-        return tracked.boundingBox
+        let tracked = try await request.perform(on: pixelBuffer)
+        guard self.request === request else { return nil }
+        if tracked == nil { self.request = nil }
+        return tracked?.boundingBox
     }
 
     func stopTracking() {

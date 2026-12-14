@@ -1,6 +1,6 @@
 ---
 name: tipkit
-description: "Implement and review Apple TipKit feature-discovery UI for iOS 17+ apps. Use when adding or auditing in-app tips, contextual help, coach marks, Tip, TipView, popoverTip, rules, events, actions, display frequency, testing overrides, reusable tip identifiers, or iOS 18+ TipGroup and CloudKit tip sync; avoid for generic SwiftUI navigation or layout outside tip presentation."
+description: "Show contextual feature tips with TipKit. Use when adding TipView or popoverTip, defining eligibility rules and events, controlling display frequency, testing tip state, or coordinating TipGroup and CloudKit synchronization."
 ---
 
 # TipKit
@@ -171,7 +171,7 @@ Use `@Parameter` for persisted app state:
 
 ```swift
 struct FavoriteTip: Tip {
-    @Parameter static var hasSeenList = false
+    @Parameter static var hasSeenList: Bool = false
 
     var title: Text { Text("Save to Favorites") }
 
@@ -274,10 +274,10 @@ modifiers applied to the `TipView`.
 struct CompactTipStyle: TipViewStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(alignment: .top) {
-            configuration.image?
+            configuration.image
             VStack(alignment: .leading) {
-                configuration.title?
-                configuration.message?
+                configuration.title
+                configuration.message
                 ForEach(configuration.actions) { action in
                     Button(action: action.handler) {
                         action.label()

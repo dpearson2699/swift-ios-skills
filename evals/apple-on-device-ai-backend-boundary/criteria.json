@@ -19,7 +19,7 @@
     },
     {
       "name": "MLX choice",
-      "description": "Uses MLX Swift for Apple Silicon open-source LLM fallback when maximum local throughput and device memory permit it.",
+      "description": "Considers MLX Swift for compatible open-weight models on Apple silicon and bases the decision on measured throughput and memory headroom on the target devices.",
       "max_score": 10
     },
     {

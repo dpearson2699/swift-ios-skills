@@ -1,6 +1,6 @@
 ---
 name: ios-memgraph-analysis
-description: "Use when capturing or analyzing an iOS .memgraph, especially when the task mentions a memory leak, heap growth, persistent memory increase, ownership path, or matched-capture comparison with Apple CLI tools. Covers unambiguous Simulator capture, leaks/heap/vmmap/malloc_history evidence, raw artifact preservation, and same-flow verification. Use debugging-instruments for interactive Xcode Memory Graph, Instruments, generic retain-cycle inspection, or LLDB work."
+description: "Capture and analyze iOS .memgraph files with Apple CLI tools. Use when investigating memory leaks, persistent heap growth, or ownership paths using leaks, heap, vmmap, and malloc_history on Simulator or device captures, or running matched before-and-after memory comparisons. Use debugging-instruments for interactive Xcode Memory Graph, Instruments, or LLDB work."
 ---
 
 # iOS Memgraph Analysis

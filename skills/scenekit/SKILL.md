@@ -1,6 +1,6 @@
 ---
 name: scenekit
-description: "Maintain and extend existing SceneKit 3D scenes and visualizations. Use when working with SCNView, SCNScene, SCNNode scene graphs, SceneKit geometry/materials/lights/cameras, SCNAction animation, SCNPhysicsBody physics, SCNParticleSystem effects, .scn/.dae/.abc SceneKit assets, shader modifiers, or SwiftUI SceneView. SceneKit is soft-deprecated and in maintenance mode; route new apps, significant updates, USD/USDZ pipelines, and migration planning toward RealityKit."
+description: "Maintain existing SceneKit scenes and assets. Use when fixing SCNView rendering, scene graphs, actions, physics, particles, shader modifiers, or .scn, .dae, and .abc imports. For new 3D apps or migration use realitykit. For OpenUSD authoring use usdkit."
 ---
 
 # SceneKit
@@ -282,14 +282,11 @@ floor.physicsBody = SCNPhysicsBody(type: .static, shape: nil)    // Immovable
 platform.physicsBody = SCNPhysicsBody(type: .kinematic, shape: nil) // Code-driven
 ```
 
-When `shape` is `nil`, SceneKit derives it from geometry. For performance, use
-simplified shapes:
+When `shape` is `nil`, SceneKit derives the shape from the node’s geometry. `SCNPhysicsShape(geometry:)` accepts [omitted or `nil` options](https://sosumi.ai/documentation/scenekit/scnphysicsshape/init(geometry:options:)). An arbitrary mesh defaults to a convex hull. For basic geometries such as `SCNBox` and `SCNSphere`, SceneKit uses an idealized volume to reduce collision work.
+For dynamic bodies, try a primitive, a compound of primitives or a bounding box. Use `.type` to select `.boundingBox`, `.convexHull` or `.concavePolyhedron`. Other options include `.keepAsCompound`, `.scale` and `.collisionMargin`.
 
 ```swift
-let shape = SCNPhysicsShape(
-    geometry: SCNBox(width: 1, height: 2, length: 1, chamferRadius: 0),
-    options: nil
-)
+let shape = SCNPhysicsShape(geometry: SCNBox(width: 1, height: 2, length: 1, chamferRadius: 0))
 node.physicsBody = SCNPhysicsBody(type: .dynamic, shape: shape)
 node.physicsBody?.mass = 2.0
 node.physicsBody?.restitution = 0.3
@@ -425,7 +422,7 @@ Options: `.allowsCameraControl`, `.autoenablesDefaultLighting`,
 `.jitteringEnabled`, `.temporalAntialiasingEnabled`.
 
 For render loop control, wrap `SCNView` in `UIViewRepresentable` with an
-`SCNSceneRendererDelegate` coordinator. See [references/scenekit-patterns.md](references/scenekit-patterns.md).
+`SCNSceneRendererDelegate` coordinator. Follow the [delegate wiring example](references/scenekit-patterns.md#render-loop-and-delegates) when updating a scene each frame.
 
 ## Common Mistakes
 
@@ -444,18 +441,20 @@ sceneView.pointOfView = cameraNode
 sceneView.autoenablesDefaultLighting = true
 ```
 
-### Using exact geometry for physics shapes
+### Using exact mesh detail for dynamic physics shapes
+
+A convex hull bridges gaps in a mesh. Use a compound shape to preserve the openings a moving body needs. Reserve the more expensive triangle mesh for detailed static scenery.
 
 ```swift
-// DON'T
-node.physicsBody = SCNPhysicsBody(type: .dynamic,
-    shape: SCNPhysicsShape(geometry: complexMesh, options: nil))
+func attachDynamicBox(to node: SCNNode) {
+    let shape = SCNPhysicsShape(geometry: SCNBox(width: 1, height: 2, length: 1, chamferRadius: 0))
+    node.physicsBody = SCNPhysicsBody(type: .dynamic, shape: shape)
+}
 
-// DO: Simplified primitive
-node.physicsBody = SCNPhysicsBody(type: .dynamic,
-    shape: SCNPhysicsShape(
-        geometry: SCNBox(width: 1, height: 2, length: 1, chamferRadius: 0),
-        options: nil))
+func attachExactMesh(to node: SCNNode, mesh: SCNGeometry) {
+    let shape = SCNPhysicsShape(geometry: mesh, options: [.type: SCNPhysicsShape.ShapeType.concavePolyhedron])
+    node.physicsBody = SCNPhysicsBody(type: .static, shape: shape)
+}
 ```
 
 ### Modifying transforms on dynamic bodies

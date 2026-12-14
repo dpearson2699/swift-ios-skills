@@ -1,0 +1,26 @@
+{
+  "context": "Evaluates whether the agent rejects mixing NowPlaying with MPNowPlayingInfoCenter, disables AVPlayerViewController auto-publishing when using NowPlaying, and distinguishes NowPlaying.MediaDevice from the MediaDevice framework.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "No mixing local stacks",
+      "description": "Rejects running `NowPlaying` alongside `MPNowPlayingInfoCenter` or `MPRemoteCommandCenter` on the same local playback path due to undefined behavior, advising a clean cutover to one stack.",
+      "max_score": 30
+    },
+    {
+      "name": "AVKit coexistence flag",
+      "description": "Specifies setting `AVPlayerViewController.updatesNowPlayingInfoCenter = false` when using AVKit playback alongside `NowPlaying`.",
+      "max_score": 20
+    },
+    {
+      "name": "NowPlaying.MediaDevice scope",
+      "description": "Clarifies that `NowPlaying.MediaDevice` is a metadata value type returned from `RemoteMediaSessionRepresentable.devices` for remote Now Playing sessions, not a hardware route-picker registration API.",
+      "max_score": 25
+    },
+    {
+      "name": "MediaDevice route-picker handoff",
+      "description": "Routes registering third-party speaker hardware in the system media route picker (`AVRoutePickerView`) to the `MediaDevice` framework (`MediaDeviceExtension`) instead of `NowPlaying`.",
+      "max_score": 25
+    }
+  ]
+}

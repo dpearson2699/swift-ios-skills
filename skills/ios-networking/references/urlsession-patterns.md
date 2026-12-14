@@ -16,7 +16,7 @@ Complete implementation patterns for URLSession-based networking.
 - [URLProtocol Mock for Testing](#urlprotocol-mock-for-testing)
 - [Retry with Exponential Backoff](#retry-with-exponential-backoff)
 - [Certificate Pinning (URLSessionDelegate)](#certificate-pinning-urlsessiondelegate)
-- [Request Logging / Debugging Middleware](#request-logging-debugging-middleware)
+- [Request Logging / Debugging Middleware](#request-logging--debugging-middleware)
 - [Request Caching Strategies](#request-caching-strategies)
 - [Server-Sent Events (SSE) Parsing](#server-sent-events-sse-parsing)
 - [Configured URLSession for Production](#configured-urlsession-for-production)

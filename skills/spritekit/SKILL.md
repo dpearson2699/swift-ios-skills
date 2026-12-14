@@ -5,9 +5,7 @@ description: "Build 2D games and animations using SpriteKit. Use when creating g
 
 # SpriteKit
 
-Build 2D games and interactive animations for iOS 26+ using SpriteKit and
-Swift 6.3. Covers scene lifecycle, node hierarchy, actions, physics, particles,
-camera, touch handling, and SwiftUI integration.
+Build 2D games and interactive animations for iOS 26+ using SpriteKit and Swift 6.4. Covers scene lifecycle, node hierarchy, actions, physics, particles, camera, touch handling, and SwiftUI integration.
 
 ## Contents
 
@@ -340,14 +338,16 @@ addChild(emitter)
 Set `numParticlesToEmit` for finite effects and remove after completion:
 
 ```swift
-func spawnExplosion(at position: CGPoint) {
-    guard let explosion = SKEmitterNode(fileNamed: "Explosion") else { return }
-    explosion.position = position
-    explosion.numParticlesToEmit = 100
-    addChild(explosion)
+extension SKScene {
+    func spawnExplosion(at position: CGPoint) {
+        guard let explosion = SKEmitterNode(fileNamed: "Explosion") else { return }
+        explosion.position = position
+        explosion.numParticlesToEmit = 100
+        addChild(explosion)
 
-    let wait = SKAction.wait(forDuration: TimeInterval(explosion.particleLifetime))
-    explosion.run(SKAction.sequence([wait, .removeFromParent()]))
+        let wait = SKAction.wait(forDuration: TimeInterval(explosion.particleLifetime))
+        explosion.run(SKAction.sequence([wait, .removeFromParent()]))
+    }
 }
 ```
 

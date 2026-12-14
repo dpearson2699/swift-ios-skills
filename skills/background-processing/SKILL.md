@@ -1,6 +1,6 @@
 ---
 name: background-processing
-description: "Schedule and execute background work on iOS using BGTaskScheduler. Use when registering BGAppRefreshTask for short background fetches, BGProcessingTask for long-running maintenance, BGContinuedProcessingTask (iOS 26+) for foreground-started work that continues in background, background URLSession downloads, or background push notifications. Covers Info.plist configuration, expiration handling, task completion, and debugging with simulated launches."
+description: "Run background work with BGTaskScheduler. Use when scheduling refresh or processing tasks, continuing a user-initiated export, adopting iOS 27 async submission or background inference, coordinating background transfers and silent pushes, handling expiration, or debugging launches."
 ---
 
 # Background Processing
@@ -23,9 +23,9 @@ framework, background URLSession, and background push notifications.
 
 ## Info.plist Configuration
 
-Every task identifier **must** be declared in `Info.plist` under
-`BGTaskSchedulerPermittedIdentifiers`, or `submit(_:)` throws
-`BGTaskScheduler.Error.Code.notPermitted`.
+Declare exact refresh and processing identifiers in `BGTaskSchedulerPermittedIdentifiers`.
+For continued jobs declare the permitted wildcard prefix. A missing or mismatched
+identifier can cause registration to fail or submission to throw `.notPermitted`.
 
 ```xml
 <key>BGTaskSchedulerPermittedIdentifiers</key>
@@ -50,281 +50,359 @@ In Xcode: target > Signing & Capabilities > Background Modes > enable "Backgroun
 
 ## BGTaskScheduler Registration
 
-Register handlers **before** app launch completes. In UIKit, register in
-`application(_:didFinishLaunchingWithOptions:)`; in SwiftUI, register in `App.init()`.
+Register refresh and processing handlers once before launch finishes,
+in SwiftUI `App.init()` or UIKit `application(_:didFinishLaunchingWithOptions:)`.
+A view’s `.task` is too late. A duplicate registration terminates the app.
+Continued processing is exempt from launch-time registration.
 
-### UIKit Registration
+Choose `using: .main` and register from `@MainActor` so each non-`Sendable` `BGTask` stays on that actor. Use it only for coordination and progress. Run expensive work on a separate worker with transferable inputs.
+Check each registration result. Diagnose a false result against the plist
+and avoid retrying identifiers already registered.
 
 ```swift
 import BackgroundTasks
+import Foundation
 
-@main
-class AppDelegate: UIResponder, UIApplicationDelegate {
-    func application(
-        _ application: UIApplication,
-        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
-    ) -> Bool {
-        BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: "com.example.app.refresh",
-            using: nil  // nil = default background queue
-        ) { task in
-            self.handleAppRefresh(task: task as! BGAppRefreshTask)
-        }
-
-        BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: "com.example.app.db-cleanup",
-            using: nil
-        ) { task in
-            self.handleDatabaseCleanup(task: task as! BGProcessingTask)
-        }
-
-        return true
-    }
-}
-```
-
-### SwiftUI Registration
-
-```swift
-import SwiftUI
-import BackgroundTasks
-
-@main
-struct MyApp: App {
-    init() {
-        BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: "com.example.app.refresh",
-            using: nil
-        ) { task in
-            BackgroundTaskManager.shared.handleAppRefresh(
-                task: task as! BGAppRefreshTask
-            )
-        }
-    }
-
-    var body: some Scene {
-        WindowGroup { ContentView() }
+@MainActor
+func registerScheduledTasks(
+    refresh: @escaping @MainActor (BGTask) -> Void,
+    cleanup: @escaping @MainActor (BGTask) -> Void
+) throws {
+    let scheduler = BGTaskScheduler.shared
+    guard scheduler.register(forTaskWithIdentifier: "com.example.app.refresh",
+                             using: .main, launchHandler: { refresh($0) }),
+          scheduler.register(forTaskWithIdentifier: "com.example.app.db-cleanup",
+                             using: .main, launchHandler: { cleanup($0) }) else {
+        throw BGTaskScheduler.Error(.notPermitted)
     }
 }
 ```
 
 ## BGAppRefreshTask Patterns
 
-Short-lived tasks (~30 seconds) for fetching small data updates. The system
-decides when to launch; `earliestBeginDate` is only a lower-bound hint.
+Submit requests off the main thread. The async iOS 27 API surfaces all
+submission errors. Use the synchronous call on iOS 26. Keep refresh work
+short. `earliestBeginDate` sets a lower bound and the system chooses when to run.
 
 ```swift
-func scheduleAppRefresh() {
-    let request = BGAppRefreshTaskRequest(
-        identifier: "com.example.app.refresh"
-    )
-    request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
-    do {
+@concurrent
+func submitBackgroundRequest(_ request: sending BGTaskRequest) async throws {
+    if #available(iOS 27.0, *) {
+        try await BGTaskScheduler.shared.submitTaskRequest(request)
+    } else {
         try BGTaskScheduler.shared.submit(request)
-    } catch {
-        print("Could not schedule app refresh: \(error)")
     }
 }
 
-func handleAppRefresh(task: BGAppRefreshTask) {
-    // Schedule the next refresh before doing work
-    scheduleAppRefresh()
-
-    let fetchTask = Task {
+@MainActor
+func runBackgroundTask<T: BGTask>(
+    _ task: T,
+    operation: @escaping @MainActor (T) async throws -> Void,
+    cleanupOnFailure: @escaping @Sendable () async -> Void = {}
+) {
+    let work = Task { @MainActor in
         do {
-            let data = try await APIClient.shared.fetchLatestFeed()
-            await FeedStore.shared.update(with: data)
+            try Task.checkCancellation()
+            try await operation(task)
+            try Task.checkCancellation()
             task.setTaskCompleted(success: true)
         } catch {
+            await cleanupOnFailure()
             task.setTaskCompleted(success: false)
         }
     }
+    task.expirationHandler = { @Sendable in work.cancel() }
+}
 
-    // CRITICAL: Handle expiration -- system can revoke time at any moment
-    task.expirationHandler = {
-        fetchTask.cancel()
-        task.setTaskCompleted(success: false)
-    }
+nonisolated func scheduleAppRefresh(earliest: Date) async throws {
+    let request = BGAppRefreshTaskRequest(identifier: "com.example.app.refresh")
+    request.earliestBeginDate = earliest
+    try await submitBackgroundRequest(request)
 }
 ```
+
+Install the expiration handler synchronously before returning from the launch handler. The new task runs on the same actor, so it cannot start before that assignment. The `@Sendable` handler can cancel from any queue. Only the task calls `setTaskCompleted(success:)`.
+
+Submit the first request when the feature needs updates. In the registered
+`refresh` handler, call `runBackgroundTask` and schedule the next refresh
+inside the operation before fetching. Handle rescheduling errors separately
+so a rejected future request does not prevent the current refresh. Cancellation
+must reach the network request or loop. Keep cleanup short and safe even
+when the calling task is already cancelled.
 
 ## BGProcessingTask Patterns
 
-Long-running tasks (minutes) for maintenance, data processing, or cleanup.
-They run while the device is idle and can require external power; the same
-`earliestBeginDate` lower-bound rule applies.
+Use a processing task for deferrable maintenance. Request network or power
+only when needed. Run the registered `cleanup` operation through the same
+`runBackgroundTask` helper. Save a checkpoint after each completed batch.
 
 ```swift
-func scheduleProcessingTask() {
-    let request = BGProcessingTaskRequest(
-        identifier: "com.example.app.db-cleanup"
-    )
+nonisolated func scheduleProcessingTask(earliest: Date) async throws {
+    let request = BGProcessingTaskRequest(identifier: "com.example.app.db-cleanup")
     request.requiresNetworkConnectivity = false
     request.requiresExternalPower = true
-    request.earliestBeginDate = Date(timeIntervalSinceNow: 60 * 60)
-    do {
-        try BGTaskScheduler.shared.submit(request)
-    } catch {
-        print("Could not schedule processing task: \(error)")
-    }
-}
-
-func handleDatabaseCleanup(task: BGProcessingTask) {
-    scheduleProcessingTask()
-
-    let cleanupTask = Task {
-        do {
-            try await DatabaseManager.shared.purgeExpiredRecords()
-            try await DatabaseManager.shared.rebuildIndexes()
-            task.setTaskCompleted(success: true)
-        } catch {
-            task.setTaskCompleted(success: false)
-        }
-    }
-
-    task.expirationHandler = {
-        cleanupTask.cancel()
-        task.setTaskCompleted(success: false)
-    }
+    request.earliestBeginDate = earliest
+    try await submitBackgroundRequest(request)
 }
 ```
+
+Load [background task patterns](references/background-task-patterns.md#advanced-bgprocessingtask-patterns)
+for conditional requests and resumable migrations.
 
 ## BGContinuedProcessingTask (iOS 26+)
 
-A task initiated in the foreground by a user action that continues running in the
-background. The system displays progress via a Live Activity. Conforms to
-`ProgressReporting`.
-
-**Availability:** iOS 26.0+, iPadOS 26.0+
-
-Unlike `BGAppRefreshTask` and `BGProcessingTask`, this task starts immediately
-from the foreground. The system can terminate it under resource pressure,
-prioritizing tasks that report minimal progress first. Set `expirationHandler` for user or system cancellation, cancel in-flight work, and clean up partial output before reporting completion.
+Start a continued task in response to a foreground user action. Register one
+concrete identifier per job under the declared wildcard, then submit that
+same identifier. `.queue` waits for capacity and `.fail` rejects an ineligible
+immediate start. The system ignores `earliestBeginDate` for these jobs.
 
 ```swift
-import BackgroundTasks
+@MainActor
+func startContinuedExport(
+    items: [URL],
+    exportItem: @escaping @Sendable (URL) async throws -> Void,
+    cleanupPartialExport: @escaping @Sendable () async -> Void
+) async throws {
+    let jobIdentifier = "com.example.app.export.\(UUID().uuidString)"
+    let registered = BGTaskScheduler.shared.register(
+        forTaskWithIdentifier: jobIdentifier,
+        using: .main
+    ) { task in
+        guard let continuedTask = task as? BGContinuedProcessingTask else {
+            task.setTaskCompleted(success: false)
+            return
+        }
 
-func startExport() {
-    // Register the task handler at app launch, not here.
-    // BGTaskScheduler requires registration before app launch completes.
-    let jobID = UUID().uuidString
+        runBackgroundTask(continuedTask, operation: { continuedTask in
+            continuedTask.progress.totalUnitCount = Int64(items.count)
+            for (index, item) in items.enumerated() {
+                try Task.checkCancellation()
+                try await exportItem(item)
+                continuedTask.progress.completedUnitCount = Int64(index + 1)
+                continuedTask.updateTitle(
+                    "Exporting Photos",
+                    subtitle: "\(index + 1) of \(items.count) complete"
+                )
+            }
+        }, cleanupOnFailure: cleanupPartialExport)
+    }
+
+    guard registered else {
+        throw BGTaskScheduler.Error(.notPermitted)
+    }
+
     let request = BGContinuedProcessingTaskRequest(
-        identifier: "com.example.app.export.\(jobID)",
+        identifier: jobIdentifier,
         title: "Exporting Photos",
-        subtitle: "Processing 247 items"
+        subtitle: "Preparing \(items.count) items"
     )
-    // Use a permitted base wildcard identifier: com.example.app.export.*
-    // earliestBeginDate is ignored for continued processing requests.
-    // .queue: begin as soon as possible if can't run immediately
-    // .fail: fail submission if can't run immediately
     request.strategy = .queue
-
-    do {
-        try BGTaskScheduler.shared.submit(request)
-    } catch {
-        print("Could not submit continued processing task: \(error)")
-    }
-}
-
-func performExport(task: BGContinuedProcessingTask) async {
-    let items = await PhotoLibrary.shared.itemsToExport()
-    let progress = task.progress
-    progress.totalUnitCount = Int64(items.count)
-
-    for (index, item) in items.enumerated() {
-        if Task.isCancelled { break }
-
-        await PhotoExporter.shared.export(item)
-        progress.completedUnitCount = Int64(index + 1)
-
-        // Update the user-facing title/subtitle
-        task.updateTitle(
-            "Exporting Photos",
-            subtitle: "\(index + 1) of \(items.count) complete"
-        )
-    }
-
-    task.setTaskCompleted(success: !Task.isCancelled)
+    try await submitBackgroundRequest(request)
 }
 ```
 
-For GPU work, check support and enable Background GPU Access (`com.apple.developer.background-tasks.continued-processing.gpu`):
+Progress appears in the system’s Live Activity. Update `progress` and
+`updateTitle(_:subtitle:)` as work advances. User cancellation and system
+expiration both reach the expiration handler. Use the same cleanup path.
 
-```swift
-let supported = BGTaskScheduler.supportedResources
-if supported.contains(.gpu) {
-    request.requiredResources = .gpu
-}
-```
+- For GPU work, enable Background GPU Access
+  (`com.apple.developer.background-tasks.continued-processing.gpu`).
+  Check `BGTaskScheduler.supportedResources.contains(.gpu)` before setting
+  `request.requiredResources = .gpu`. If unsupported, offer a CPU path or
+  keep the work in the foreground.
+- On iOS 27+, any background Neural Engine use through Core AI, Core ML
+  or MPSGraph requires `com.apple.developer.background-tasks.continued-processing.inference`,
+  even outside a continued task. It is an entitlement. The iOS 27.2 SDK
+  has no `.inference` or `.neuralEngine` task resource.
 
 ## Background URLSession Downloads
 
-Use `URLSessionConfiguration.background` for downloads that continue even after
-the app is suspended or terminated. The system handles the transfer out of
-process.
+Use a [background session](https://sosumi.ai/documentation/foundation/downloading-files-in-the-background)
+for HTTP uploads and downloads that can continue during suspension or
+system termination. A user force-quit cancels outstanding transfers.
+Keep one app-owned coordinator per stable identifier. The session retains
+its delegate until invalidation.
+
+Choose a unique local filename before starting a task. Treat
+`taskDescription` as a lookup hint. Persist task IDs and destinations in
+app storage if recovery after relaunch is required. This example reports
+a missing name or existing file as an error. Move the temporary file
+before returning from the download callback.
 
 ```swift
-class DownloadManager: NSObject, URLSessionDownloadDelegate {
-    static let shared = DownloadManager()
+import Foundation
+import UIKit
+
+@MainActor
+final class BackgroundDownloadCoordinator: NSObject {
+    nonisolated let sessionIdentifier: String
+    private nonisolated let destinationDirectory: URL
+    private nonisolated let onResult: @MainActor (Int, Result<URL, any Error>) -> Void
+    private var completionHandlers: [() -> Void] = []
 
     private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.background(
-            withIdentifier: "com.example.app.background-download"
-        )
+        let config = URLSessionConfiguration.background(withIdentifier: sessionIdentifier)
         config.isDiscretionary = true
         config.sessionSendsLaunchEvents = true
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }()
 
-    func startDownload(from url: URL) {
-        let task = session.downloadTask(with: url)
-        task.earliestBeginDate = Date(timeIntervalSinceNow: 60)
-        task.resume()
+    init(
+        identifier: String,
+        destinationDirectory: URL,
+        onResult: @escaping @MainActor (Int, Result<URL, any Error>) -> Void
+    ) {
+        self.sessionIdentifier = identifier
+        self.destinationDirectory = destinationDirectory
+        self.onResult = onResult
+        super.init()
     }
 
-    func urlSession(
+    @discardableResult
+    func startDownload(
+        from url: URL,
+        filename: String,
+        earliestBeginDate: Date? = nil
+    ) throws -> URLSessionDownloadTask {
+        guard Self.isValidFilename(filename) else { throw URLError(.badURL) }
+        let task = session.downloadTask(with: url)
+        task.taskDescription = filename
+        task.earliestBeginDate = earliestBeginDate
+        task.resume()
+        return task
+    }
+
+    func handleBackgroundSessionEvents(
+        identifier: String,
+        completionHandler: @escaping () -> Void
+    ) -> Bool {
+        guard identifier == sessionIdentifier else { return false }
+        completionHandlers.append(completionHandler)
+        _ = session
+        return true
+    }
+
+    private func finishBackgroundEvents() {
+        let handlers = completionHandlers
+        completionHandlers.removeAll()
+        for handler in handlers { handler() }
+    }
+
+    private nonisolated static func isValidFilename(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".."
+            && !name.contains("/") && !name.utf8.contains(0)
+    }
+}
+
+extension BackgroundDownloadCoordinator: URLSessionDownloadDelegate {
+    nonisolated func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        // Move file from tmp before this method returns
-        let dest = FileManager.default.urls(
-            for: .documentDirectory, in: .userDomainMask
-        )[0].appendingPathComponent("download.dat")
-        try? FileManager.default.moveItem(at: location, to: dest)
+        let taskID = downloadTask.taskIdentifier
+        let result: Result<URL, any Error>
+        do {
+            guard let response = downloadTask.response as? HTTPURLResponse,
+                  (200..<300).contains(response.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
+            guard let filename = downloadTask.taskDescription,
+                  Self.isValidFilename(filename) else {
+                throw URLError(.cannotCreateFile)
+            }
+            let destination = destinationDirectory.appending(component: filename, directoryHint: .notDirectory)
+            try FileManager().moveItem(at: location, to: destination)
+            result = .success(destination)
+        } catch {
+            result = .failure(error)
+        }
+
+        let report = onResult
+        DispatchQueue.main.async {
+            report(taskID, result)
+        }
     }
 
-    func urlSession(
+    nonisolated func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         didCompleteWithError error: (any Error)?
     ) {
-        if let error { print("Download failed: \(error)") }
+        guard let error else { return }
+        let taskID = task.taskIdentifier
+        let report = onResult
+        DispatchQueue.main.async {
+            report(taskID, .failure(error))
+        }
+    }
+
+    nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        guard session.configuration.identifier == sessionIdentifier else { return }
+        DispatchQueue.main.async { [self] in
+            finishBackgroundEvents()
+        }
     }
 }
 ```
 
-Handle app relaunch — store and invoke the system completion handler:
+Store the system completion handler before reconnecting its session.
+The default delegate queue is serial. Enqueue results and the finish
+callback on the main queue in that order. Invoke each handler once
+after the app has processed the events. Route other identifiers to
+their owners if the app uses more than one session.
 
 ```swift
-// In AppDelegate:
-func application(
-    _ application: UIApplication,
-    handleEventsForBackgroundURLSession identifier: String,
-    completionHandler: @escaping () -> Void
-) {
-    backgroundSessionCompletionHandler = completionHandler
+import SwiftUI
+import UIKit
+
+@MainActor
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    private(set) var downloads: BackgroundDownloadCoordinator?
+    private(set) var results: [Int: Result<URL, any Error>] = [:]
+
+    func configureDownloads(destinationDirectory: URL) -> BackgroundDownloadCoordinator {
+        if let downloads { return downloads }
+        let coordinator = BackgroundDownloadCoordinator(
+            identifier: "com.example.app.background-download",
+            destinationDirectory: destinationDirectory,
+            onResult: { [weak self] taskID, result in
+                self?.results[taskID] = result
+            }
+        )
+        downloads = coordinator
+        return coordinator
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        _ = configureDownloads(destinationDirectory: .documentsDirectory)
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        let handled = downloads?.handleBackgroundSessionEvents(
+            identifier: identifier,
+            completionHandler: completionHandler
+        ) ?? false
+        if !handled { completionHandler() }
+    }
 }
 
-// In URLSessionDelegate — call stored handler when events finish:
-func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-    Task { @MainActor in
-        self.backgroundSessionCompletionHandler?()
-        self.backgroundSessionCompletionHandler = nil
+struct DownloadApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    var body: some Scene {
+        WindowGroup { EmptyView() }
     }
 }
 ```
-
 ## Background Push Triggers
 
 Silent push notifications wake your app briefly to fetch new content. Set
@@ -367,65 +445,21 @@ UIApplication.shared.registerForRemoteNotifications()
 
 ## Common Mistakes
 
-### 1. Missing Info.plist identifiers
-
-```swift
-// DON'T: Submit a task whose identifier isn't in BGTaskSchedulerPermittedIdentifiers
-let request = BGAppRefreshTaskRequest(identifier: "com.example.app.refresh")
-try BGTaskScheduler.shared.submit(request)  // Throws .notPermitted
-
-// DO: Add every identifier to Info.plist BGTaskSchedulerPermittedIdentifiers
-// <string>com.example.app.refresh</string>
-```
-
-### 2. Not calling setTaskCompleted(success:)
-
-Use the canonical app-refresh or processing handler above: every success,
-failure, and cancellation path reports completion exactly once.
-
-### 3. Ignoring the expiration handler
-
-Use the same canonical handler to cancel in-flight work and report failure from
-`expirationHandler`.
-
-### 4. Scheduling too frequently
-
-The scheduling sections own the lower-bound rule. Avoid minute-scale refresh
-requests; the system still chooses actual launch time.
-
-### 5. Over-relying on background time
-
-```swift
-// DON'T: Start a 10-minute operation assuming it will finish
-func handleRefresh(task: BGAppRefreshTask) {
-    Task { await tenMinuteSync() }
-}
-
-// DO: Design work to be incremental and cancellable
-func handleRefresh(task: BGAppRefreshTask) {
-    let work = Task {
-        for batch in batches {
-            try Task.checkCancellation()
-            await processBatch(batch)
-            await saveBatchProgress(batch)
-        }
-        task.setTaskCompleted(success: true)
-    }
-    task.expirationHandler = {
-        work.cancel()
-        task.setTaskCompleted(success: false)
-    }
-}
-```
+| Mistake | Correction |
+|---|---|
+| Registering a wildcard or reusing a job ID | Put the wildcard in the plist. Register the exact ID once per job. |
+| Completing in both expiration and the worker | Expiration cancels the work. One owner cleans up and calls `setTaskCompleted(success:)` exactly once. |
+| Assuming a periodic timer | Reschedule from the handler and tolerate skipped or delayed launches. |
+| Blocking until a long export ends | Report progress, check cancellation between items and remove partial output on failure. |
 
 ## Review Checklist
 
 - [ ] All task identifiers listed in `BGTaskSchedulerPermittedIdentifiers`
 - [ ] Required `UIBackgroundModes` enabled (`fetch`, `processing`)
-- [ ] Tasks registered before app launch completes
-- [ ] `setTaskCompleted(success:)` called on every code path
-- [ ] `expirationHandler` set and cancels in-flight work
-- [ ] Next task scheduled inside the handler (re-schedule pattern)
+- [ ] `BGAppRefreshTask` and `BGProcessingTask` registered before app launch completes, and `BGContinuedProcessingTask` registered once per unique job identifier before submission
+- [ ] Task requests submitted off the main thread with `try await submitTaskRequest(_:)` on iOS 27+ (iOS 26 fallback `submit(_:)`)
+- [ ] `expirationHandler` cancels in-flight work and one owner calls `setTaskCompleted(success:)` once across every path
+- [ ] Recurring refresh or maintenance schedules the next request in its handler
 - [ ] `earliestBeginDate` uses reasonable intervals and is treated as a hint
 - [ ] Background URLSession uses delegate (not async/closures)
 - [ ] Background URLSession file moved in `didFinishDownloadingTo` before return
@@ -443,6 +477,8 @@ func handleRefresh(task: BGAppRefreshTask) {
   URLSession edge cases, debugging with simulated launches, and background push
   best practices.
 - [BGTaskScheduler](https://sosumi.ai/documentation/backgroundtasks/bgtaskscheduler)
+- [submitTaskRequest(_:completionHandler:)](https://sosumi.ai/documentation/backgroundtasks/bgtaskscheduler/submittaskrequest(_:completionhandler:))
+- [Background Inference entitlement](https://sosumi.ai/documentation/bundleresources/entitlements/com.apple.developer.background-tasks.continued-processing.inference)
 - [BGAppRefreshTask](https://sosumi.ai/documentation/backgroundtasks/bgapprefreshtask)
 - [BGProcessingTask](https://sosumi.ai/documentation/backgroundtasks/bgprocessingtask)
 - [BGContinuedProcessingTask](https://sosumi.ai/documentation/backgroundtasks/bgcontinuedprocessingtask) (iOS 26+)

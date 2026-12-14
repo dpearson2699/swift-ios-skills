@@ -86,58 +86,38 @@ func bootstrapContentExtension() async throws {
 }
 ```
 
-On the extension side, create the anonymous connection from the received
-endpoint:
-
-```swift
-// Inside the web content extension
-func handleBootstrap(
-    networkEndpoint: xpc_endpoint_t,
-    renderEndpoint: xpc_endpoint_t
-) async throws {
-    let networkConn = xpc_connection_create_from_endpoint(networkEndpoint)
-    let renderConn = xpc_connection_create_from_endpoint(renderEndpoint)
-
-    // Verify connections are alive
-    try await networkConn.ping()
-    try await renderConn.ping()
-
-    self.networkProxy = NetworkingProxy(connection: networkConn)
-    self.renderProxy = RenderingProxy(connection: renderConn)
-}
-```
+In the extension, create each connection with `xpc_connection_create_from_endpoint(_:)`, install its event handler and activate the connection. To check readiness, exchange an application-defined message.
 
 ### Extension-Side Connection Handling
 
-Extensions receive incoming XPC connections via their `handle(xpcConnection:)`
-implementation:
+Retain the incoming connection in `handle(xpcConnection:)`. A `nonisolated static` handler can process the event synchronously without capturing the extension instance.
 
 ```swift
+import BrowserEngineKit
+import ExtensionFoundation
+
 @main
 final class MyWebContentExtension: WebContentExtension {
     private var hostConnection: xpc_connection_t?
 
     func handle(xpcConnection: xpc_connection_t) {
         hostConnection = xpcConnection
-        xpc_connection_set_event_handler(xpcConnection) { [weak self] event in
-            guard let self else { return }
+        xpc_connection_set_event_handler(xpcConnection) { event in
             if xpc_get_type(event) == XPC_TYPE_DICTIONARY {
-                self.handleMessage(event)
+                Self.handleMessage(event)
             }
         }
         xpc_connection_activate(xpcConnection)
     }
 
-    private func handleMessage(_ message: xpc_object_t) {
+    private nonisolated static func handleMessage(_ message: xpc_object_t) {
         guard let action = xpc_dictionary_get_string(message, "action") else {
             return
         }
         switch String(cString: action) {
         case "load":
-            // Handle page load request
             break
         case "bootstrap":
-            // Handle bootstrap with extension endpoints
             break
         default:
             break
@@ -239,28 +219,32 @@ Customize insertion point, selection handle, and highlight colors through
 ### Cross-Process Rendering
 
 The rendering extension creates content in a `LayerHierarchy` that the host
-app displays via `LayerHierarchyHostingView`. The handle is passed over XPC.
+app displays via `LayerHierarchyHostingView`. Retain the `LayerHierarchy`
+while hosted, pass `hierarchy.handle` over XPC, and call `invalidate()`
+before releasing it.
 
 ```swift
-// Rendering extension: create layer hierarchy
 import BrowserEngineKit
 import QuartzCore
 
-func createPageLayer() throws -> LayerHierarchyHandle {
+@MainActor
+func createPageLayer() throws -> LayerHierarchy {
     let hierarchy = try LayerHierarchy()
 
     let pageLayer = CALayer()
     pageLayer.bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
-    // ... populate layer with rendered content ...
 
     hierarchy.layer = pageLayer
-    return hierarchy.handle
+    return hierarchy
 }
 ```
 
 ```swift
-// Host app: display remote layer
-func displayPage(handle: LayerHierarchyHandle) {
+import BrowserEngineKit
+import UIKit
+
+@MainActor
+func displayPage(handle: LayerHierarchyHandle, in containerView: UIView) {
     let hostingView = LayerHierarchyHostingView()
     hostingView.handle = handle
     hostingView.frame = containerView.bounds
@@ -322,6 +306,8 @@ that implement their own scrolling:
 import BrowserEngineKit
 
 final class BrowserScrollView: BEScrollView {
+    weak var logicalParentScrollView: BEScrollView?
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         delegate = self
@@ -337,7 +323,7 @@ extension BrowserScrollView: BEScrollViewDelegate {
     func scrollView(
         _ scrollView: BEScrollView,
         handle update: BEScrollViewScrollUpdate,
-        completion: (Bool) -> Void
+        completion: @escaping (Bool) -> Void
     ) {
         let translation = update.translation(in: self)
 
@@ -347,20 +333,19 @@ extension BrowserScrollView: BEScrollViewDelegate {
         case .changed:
             updateCustomScroll(by: translation)
         case .ended:
-            endCustomScroll(velocity: translation)
+            endCustomScroll()
         case .cancelled:
             cancelCustomScroll()
         @unknown default:
-            break
+            completion(false)
+            return
         }
 
-        // Return true if the browser handled the scroll
         completion(true)
     }
 
     func parentScrollView(for scrollView: BEScrollView) -> BEScrollView? {
-        // Return parent scroll view for nested scrolling coordination
-        superview?.firstScrollViewAncestor()
+        logicalParentScrollView
     }
 }
 ```
@@ -376,40 +361,52 @@ for browser engines that need to determine drag content from the DOM:
 import BrowserEngineKit
 
 final class BrowserDragHandler: NSObject, BEDragInteractionDelegate {
+    private var preparedItems: [UIDragItem] = []
+    private let prepareItems: @MainActor (any UIDragSession) -> [UIDragItem]
+
+    init(prepareItems: @escaping @MainActor (any UIDragSession) -> [UIDragItem]) {
+        self.prepareItems = prepareItems
+    }
+
     func dragInteraction(
         _ interaction: UIDragInteraction,
         itemsForBeginning session: any UIDragSession
     ) -> [UIDragItem] {
-        []
+        let items = preparedItems
+        preparedItems = []
+        return items
     }
 
     func dragInteraction(
         _ interaction: BEDragInteraction,
         prepare session: any UIDragSession,
-        completion: () -> Bool
+        completion: @escaping () -> Bool
     ) {
-        // Asynchronously determine what content to drag
-        // (e.g., hit-test the DOM at the drag point)
-        let dragItems = prepareDragItems(for: session)
-        session.items.append(contentsOf: dragItems)
-        _ = completion()
+        preparedItems = prepareItems(session)
+        if !completion() {
+            preparedItems = []
+        }
     }
 
     func dragInteraction(
         _ interaction: BEDragInteraction,
         itemsForAddingTo session: any UIDragSession,
         forTouchAt point: CGPoint,
-        completion: ([UIDragItem]) -> Bool
+        completion: @escaping ([UIDragItem]) -> Bool
     ) {
-        // Add more items to an existing drag session
         _ = completion([])
     }
 }
 
-// Attach to a browser view
-let dragInteraction = BEDragInteraction(delegate: dragHandler)
-browserView.addInteraction(dragInteraction)
+@MainActor
+func attachDragHandler(_ handler: BrowserDragHandler, to view: UIView) {
+    view.addInteraction(BEDragInteraction(delegate: handler))
+}
 ```
+
+Retain the handler in the host. This example handles one active drag. Supply
+the prepared items through the delegate and finish preparation promptly.
+Use session-specific storage when preparing several drags concurrently.
 
 ## Context Menus
 
@@ -437,34 +434,26 @@ func handleContextMenu(at point: CGPoint) {
 ### Web Content Filtering
 
 `BEWebContentFilter` integrates with system content restrictions (Screen Time,
-parental controls). It is available on iOS 26.2+:
+parental controls) on iOS 26.2+. Retain one filter instance across evaluations
+and keep it alive while requests are in flight. A positive evaluation means
+the system blocked the URL. Respect the restriction and present the supplied
+block page when appropriate.
 
 ```swift
 import BrowserEngineKit
+import Foundation
 
-func shouldLoadURL(_ url: URL, completion: @escaping (Bool) -> Void) {
-    guard BEWebContentFilter.shouldEvaluateURLs else {
-        completion(true)
-        return
-    }
+@available(iOS 26.2, *)
+@MainActor
+final class WebContentFilterController {
+    private let filter = BEWebContentFilter()
 
-    let filter = BEWebContentFilter()
-    filter.evaluateURL(url) { isRestricted, filterData in
-        if isRestricted {
-            // URL is blocked by content filter
-            completion(false)
-        } else {
-            completion(true)
+    func shouldLoadURL(_ url: URL) async -> Bool {
+        guard BEWebContentFilter.shouldEvaluateURLs else {
+            return true
         }
-    }
-}
-
-func requestFilterBypass(for url: URL) {
-    let filter = BEWebContentFilter()
-    filter.allow(url) { allowed, error in
-        if allowed {
-            // User/parent approved access
-        }
+        let (shouldBlock, _) = await filter.evaluateURL(url)
+        return !shouldBlock
     }
 }
 ```

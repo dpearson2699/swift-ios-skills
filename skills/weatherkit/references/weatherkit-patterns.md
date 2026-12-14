@@ -470,12 +470,13 @@ extension WeatherCondition {
             return .yellow
         case .partlyCloudy, .mostlyCloudy, .cloudy:
             return .gray
-        case .rain, .heavyRain, .drizzle:
+        case .rain, .heavyRain, .drizzle, .sunShowers:
             return .blue
-        case .snow, .heavySnow, .flurries, .sleet, .freezingRain,
-             .freezingDrizzle, .wintryMix, .blizzard:
+        case .snow, .heavySnow, .flurries, .sunFlurries, .blowingSnow, .sleet,
+             .freezingRain, .freezingDrizzle, .wintryMix, .blizzard, .hail:
             return .cyan
-        case .thunderstorms, .strongStorms, .tropicalStorm, .hurricane:
+        case .thunderstorms, .isolatedThunderstorms, .scatteredThunderstorms,
+             .strongStorms, .tropicalStorm, .hurricane:
             return .purple
         case .foggy, .haze, .smoky:
             return .gray.opacity(0.6)

@@ -19,7 +19,7 @@
     },
     {
       "name": "Current alert initializer",
-      "description": "Uses AlarmPresentation.Alert with the current initializer shape that has title, optional secondaryButton, and secondaryButtonBehavior, without requiring or recommending a custom stopButton argument.",
+      "description": "Uses the title, secondaryButton and secondaryButtonBehavior initializer on iOS 26.1 and later. Supplies stopButton only in the iOS 26.0 fallback.",
       "max_score": 10
     },
     {

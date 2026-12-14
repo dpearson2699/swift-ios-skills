@@ -1,0 +1,36 @@
+{
+  "context": "Evaluates whether the agent designs a Core AI loading, persistence, and pixel-buffer inference pipeline with cache-first cold-start checks, bookmark recovery, reusable functions, and toolchain/Simulator guards.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Cache-first cold check",
+      "description": "Checks `AIModelCache.default.model(for:options:)` (or an equivalent cache lookup) before specializing so the preparing UI appears only on a cache miss.",
+      "max_score": 15
+    },
+    {
+      "name": "Persistent cache and bookmark",
+      "description": "Specializes with `AIModelCache.Policy.persistent`, saves `model.bookmarkData` before deleting the source `.aimodel`, and notes that `.persistent` is unavailable on tvOS (or guards tvOS accordingly).",
+      "max_score": 20
+    },
+    {
+      "name": "Eviction recovery path",
+      "description": "Reloads via `AIModel(resolvingBookmark:)` and handles `nil` (evicted or OS-update invalidated) or thrown errors by re-downloading and re-specializing the model.",
+      "max_score": 15
+    },
+    {
+      "name": "Reusable function and descriptor",
+      "description": "Loads `InferenceFunction` once via `loadFunction(named:)` and reuses it across frames, inspecting `ImageDescriptor` (including `-1` dynamic dimensions) before running inference.",
+      "max_score": 20
+    },
+    {
+      "name": "Pixel buffer I/O",
+      "description": "Passes `CVMutablePixelBuffer` (or `CVReadOnlyPixelBuffer`) through `InferenceFunction.Inputs` and extracts output buffers with `outputs.remove(_:)?.pixelBuffer`.",
+      "max_score": 15
+    },
+    {
+      "name": "Toolchain and Simulator notes",
+      "description": "Documents installing the Xcode Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain` or Xcode Components) and notes that `CoreAI` is absent from Simulator SDKs, recommending `#if canImport(CoreAI)` or testing on physical Apple silicon hardware or macOS.",
+      "max_score": 15
+    }
+  ]
+}

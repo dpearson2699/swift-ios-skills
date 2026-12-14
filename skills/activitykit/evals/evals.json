@@ -16,15 +16,15 @@
     },
     {
       "id": 2,
-      "prompt": "Review this Live Activity plan for mistakes: use Activity.request(attributes:content:pushType:start:) on iOS 26 to schedule a flight board; use style: .transient but guard it as iOS 26 only; send a push-to-start payload without alert because the user already opted into notifications; set NSSupportsLiveActivitiesFrequentUpdates and push updates every 30 seconds; say ended activities always disappear after 8 hours.",
+      "prompt": "Review this Live Activity plan for mistakes. It proposes calling Activity.request(attributes:content:pushType:start:) on iOS 26 to schedule a flight board, using style: .transient guarded as iOS 26 only, sending a push-to-start payload without alert because the user already opted into notifications, setting NSSupportsLiveActivitiesFrequentUpdates to push updates every 30 seconds, and telling product that ended activities always disappear after 8 hours. Cover the corrected APIs, runtime checks for frequent updates, and display lifetimes.",
       "expected_output": "A correction-focused review that identifies stale or inaccurate ActivityKit claims and replaces them with current Apple-source behavior.",
       "files": [],
       "expectations": [
-        "Corrects scheduled Live Activity requests to the iOS 26 overload that includes style, alertConfiguration, and start/startDate.",
+        "Corrects scheduled Live Activity requests to the current iOS 26+ Activity.request(attributes:content:pushType:style:alertConfiguration:start:) overload without recommending the deprecated startDate: overload.",
         "Corrects Activity.request style parameter availability to iOS 18+ rather than iOS 26-only.",
         "States that push-to-start payloads require an alert.",
         "Avoids a fixed 30-second or once-per-minute frequent-update guarantee and recommends frequentPushesEnabled/frequentPushEnablementUpdates when cadence matters.",
-        "Distinguishes active duration up to 8 hours, Lock Screen persistence up to 12 hours after system end, and default app-ended dismissal up to 4 hours."
+        "Distinguishes active duration up to 8 hours, up to 4 additional hours on the Lock Screen after system end (12 hours total from start), and default app-ended dismissal up to 4 hours."
       ]
     },
     {

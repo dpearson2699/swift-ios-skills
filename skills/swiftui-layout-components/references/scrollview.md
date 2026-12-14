@@ -11,6 +11,7 @@
 - [Example: adaptive grid](#example-adaptive-grid)
 - [Design choices to keep](#design-choices-to-keep)
 - [iOS 26 Scroll Edge Effects](#ios-26-scroll-edge-effects)
+- [iOS 27 Reordering and Swipe Actions Outside List](#ios-27-reordering-and-swipe-actions-outside-list)
 - [Pitfalls](#pitfalls)
 
 ## Intent
@@ -40,7 +41,7 @@ struct ConversationView: View {
         }
       }
       .scrollTargetLayout()
-      .padding(.horizontal, .layoutPadding)
+      .padding(.horizontal)
     }
     .scrollPosition($scrollPosition)
     .safeAreaInset(edge: .bottom) {
@@ -242,11 +243,60 @@ content
     }
 ```
 
+## iOS 27 Reordering and Swipe Actions Outside List
+
+### Drag-to-Reorder in Stacks, Grids, and Custom Layouts (iOS 27.0+, tvOS unavailable)
+
+Make item IDs `Hashable & Sendable`, mark the `ForEach` `.reorderable()`, and attach `.reorderContainer(for:isEnabled:move:)` to the enclosing container.
+
+```swift
+ScrollView {
+    LazyVStack {
+        ForEach(photos) { photo in
+            PhotoRow(photo: photo)
+        }
+        .reorderable()
+    }
+    .reorderContainer(for: Photo.self, isEnabled: !model.isSaving) { difference in
+        model.apply(difference)
+    }
+}
+```
+
+For multi-section collections, use `.reorderable(collectionID: section.id)` on each inner `ForEach` and `.reorderContainer(for: Photo.self, in: Section.ID.self) { difference in ... }` on the enclosing container. To also support dragging out or dropping from other apps, attach `.dragContainer(for:)` and `.dropDestination(for:)` after `.reorderContainer`, using `session.reorderDestination(for:)` to resolve the insertion position.
+
+> See [Reordering items in lists, stacks, grids, and custom layouts](https://sosumi.ai/documentation/swiftui/reordering-items-in-lists-stacks-grids-and-custom-layouts).
+
+### Coordinated Swipe Actions Outside `List` (iOS 27.0+, tvOS unavailable)
+
+Apply `.swipeActionsContainer()` to a `ScrollView` or lazy stack holding rows that use `.swipeActions(edge:allowsFullSwipe:content:onPresentationChanged:)`. It ensures mutual exclusion (one open row at a time) and dismisses open actions on scroll or outside tap.
+
+```swift
+ScrollView {
+    LazyVStack {
+        ForEach(items) { item in
+            ItemRow(item: item)
+                .swipeActions {
+                    Button("Delete", role: .destructive) {
+                        delete(item)
+                    }
+                }
+        }
+    }
+}
+.swipeActionsContainer()
+```
+
+> See [swipeActionsContainer()](https://sosumi.ai/documentation/swiftui/view/swipeactionscontainer()).
+
 ## Pitfalls
 
 - Avoid nesting scroll views of the same axis; it causes gesture conflicts.
 - Don’t combine `List` and `ScrollView` in the same hierarchy without a clear reason.
 - Overuse of `LazyVStack` for tiny content can add unnecessary complexity.
+- Set explicit heights or `lineLimit(_:reservesSpace:)` in horizontal lazy stacks so taller later items are not clipped, because `LazyVStack` ideal width and `LazyHStack` ideal height come from the first subview.
+- Avoid `.scrollTransition` transforms that pull off-screen lazy-stack items into the visible rect, because lazy stacks materialize subviews by un-transformed position and items can pop out early.
+- Prefer `onScrollTargetVisibilityChange` over estimated absolute `contentOffset` in lazy stacks.
 - Apply `scrollEdgeEffectStyle` on the ScrollView, not on inner content.
 - Use `backgroundExtensionEffect()` on only one view per screen.
 - Do not mirror one reveal transition into multiple booleans or a parallel drag state machine.

@@ -1,6 +1,6 @@
 ---
 name: ios-localization
-description: "Implement, review, or improve localization and internationalization in iOS/macOS apps — String Catalogs (.xcstrings), generated localizable symbols, stable key naming, LocalizedStringKey, LocalizedStringResource, pluralization, FormatStyle for numbers/dates/measurements, right-to-left layout, Dynamic Type, and locale-aware formatting. Use when adding multi-language support, setting up String Catalogs, enabling generated symbols for compile-time-safe localization keys, handling plural forms, formatting dates/numbers/currencies for different locales, testing localizations, or making UI work correctly in RTL languages like Arabic and Hebrew."
+description: "Implement and review localization and internationalization in Apple apps. Use when configuring String Catalogs (.xcstrings) and generated localization symbols, working with LocalizedStringKey or LocalizedStringResource, handling pluralization and right-to-left layouts, testing localized builds, or applying locale-aware formatting. Use swift-formatstyle for deep FormatStyle APIs."
 ---
 
 # iOS Localization & Internationalization
@@ -11,10 +11,10 @@ locale-aware formatting, and right-to-left layout.
 ## Contents
 
 - [String Catalogs and Generated Symbols](#string-catalogs-and-generated-symbols)
-- [String Types -- Decision Guide](#string-types-decision-guide)
+- [String Types -- Decision Guide](#string-types----decision-guide)
 - [String Interpolation in Localized Strings](#string-interpolation-in-localized-strings)
 - [Pluralization](#pluralization)
-- [FormatStyle -- Locale-Aware Formatting](#formatstyle-locale-aware-formatting)
+- [FormatStyle -- Locale-Aware Formatting](#formatstyle----locale-aware-formatting)
 - [Right-to-Left (RTL) Layout](#right-to-left-rtl-layout)
 - [Common Mistakes](#common-mistakes)
 - [Localization Review Checklist](#review-checklist)
@@ -111,15 +111,13 @@ Existing `NSLocalizedString` literal keys can still be exported or migrated by X
 
 ### LocalizedStringResource -- Pass localization info without resolving
 
-Use when a string must be carried as a localizable value for later resolution, especially for App Intents, widgets, notifications, generated localizable symbols, and system APIs that accept `LocalizedStringResource` directly. Use `String(localized:)` when code needs the resolved string immediately. Available iOS 16+.
+Pass a [`LocalizedStringResource`](https://sosumi.ai/documentation/foundation/localizedstringresource) (iOS 16+) to a widget, App Intent or other process that resolves the text later. Include `bundle:` for resources outside the main bundle. Use `String(localized:)` when the caller needs the translated string immediately.
 
 ```swift
-struct OrderCoffeeIntent: AppIntent {
-    static var title: LocalizedStringResource = "Order Coffee"
-}
+let coffeeTitle: LocalizedStringResource = "Order Coffee"
 
-func showAlert(title: LocalizedStringResource, message: LocalizedStringResource) {
-    let resolved = String(localized: title)
+func resolvedTitle(_ title: LocalizedStringResource) -> String {
+    String(localized: title)
 }
 ```
 
@@ -185,8 +183,8 @@ String Catalogs support device-specific text (iPhone vs iPad vs Mac):
 ```
 
 Use Foundation's automatic grammar agreement markup when nearby words must
-inflect for a value's number or gender. Preserve the complete inflecting phrase
-for translators; see [Automatic Grammar Agreement](https://sosumi.ai/documentation/foundation/automatic-grammar-agreement).
+inflect for a value's number or gender, and preserve the complete inflecting
+phrase for translators (see [Automatic Grammar Agreement](https://sosumi.ai/documentation/foundation/inflectionrule/automatic)).
 
 ## FormatStyle -- Locale-Aware Formatting
 
@@ -324,5 +322,5 @@ Use Xcode scheme settings to override the app language without changing device l
 
 ## References
 
-- FormatStyle patterns: [references/formatstyle-locale.md](references/formatstyle-locale.md)
-- String Catalogs guide: [references/string-catalogs.md](references/string-catalogs.md)
+- [Format localized values and migrate formatter code](references/formatstyle-locale.md)
+- [Set up String Catalogs, plural rules and module-specific bundle lookup](references/string-catalogs.md)

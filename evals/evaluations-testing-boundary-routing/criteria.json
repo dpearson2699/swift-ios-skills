@@ -1,0 +1,26 @@
+{
+  "context": "Evaluates whether the agent cleanly separates deterministic Swift Testing unit tests, Apple Evaluations behavioral experiments, suite isolation, and Core AI Debugger numerical parity checks.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Deterministic unit tests",
+      "description": "Routes `InvoiceCalculator` tax and currency rounding tests to Swift Testing (or XCTest) for fast, deterministic per-case pass/fail verification on every commit.",
+      "max_score": 25
+    },
+    {
+      "name": "Behavioral LLM evaluations",
+      "description": "Routes the support-email prompt comparison to Apple's `Evaluations` framework using labeled datasets, aggregate metrics, and Xcode comparison reports.",
+      "max_score": 30
+    },
+    {
+      "name": "Isolated evaluation suite",
+      "description": "Isolates `Evaluations` tests into a separate test plan or tagged Swift Testing suite so slower nondeterministic inference does not block fast deterministic unit test loops.",
+      "max_score": 20
+    },
+    {
+      "name": "Numerical parity in Core AI Debugger",
+      "description": "Routes `.aimodel` vs PyTorch numerical tensor parity verification to Core AI Debugger rather than `Evaluations`, distinguishing numerical conversion math from behavioral task quality.",
+      "max_score": 25
+    }
+  ]
+}

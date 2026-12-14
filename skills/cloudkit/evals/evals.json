@@ -3,14 +3,14 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "Review this iOS 26 CloudKit sync plan: a CKSyncEngine is configured against the public database, the app only enables iCloud + CloudKit, handleEvent and nextRecordZoneChangeBatch are implemented synchronously, nextRecordZoneChangeBatch returns every pending record-zone change, and the team expects automatic sync to run immediately after each local edit. Write concise corrected guidance with Swift snippets where useful.",
+      "prompt": "Review this iOS 26 CloudKit sync plan. A CKSyncEngine is configured against the public database, the app only enables iCloud + CloudKit, handleEvent and nextRecordZoneChangeBatch are implemented synchronously, nextRecordZoneChangeBatch returns every pending record-zone change, the app recreates the engine fresh on every launch without saving engine state, and the team expects automatic sync to run immediately after each local edit. Write concise corrected guidance with Swift snippets where useful.",
       "expected_output": "A review that corrects CKSyncEngine database scope, Remote notifications setup, async delegate signatures, context-scoped change batches, state persistence, and automatic sync timing.",
       "files": [],
       "assertions": [
         "States that CKSyncEngine is for private or shared databases and must not sync the public database.",
         "States that CloudKit plus Remote notifications background mode are required for CKSyncEngine/background delivery.",
         "Uses async CKSyncEngineDelegate signatures for handleEvent and nextRecordZoneChangeBatch.",
-        "Filters pending record-zone changes to the send context scope, such as context.options.zoneIDs.",
+        "Filters pending record-zone changes using the send context scope, for example context.options.scope.contains(_:).",
         "Explains that automatic sync timing is indeterminate and immediate sync requires fetchChanges or sendChanges.",
         "Mentions persisting CKSyncEngine stateSerialization across launches."
       ]

@@ -10,7 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-This repository is a maintained collection of Agent Skills for modern Apple platform development, centered on **iOS and iPadOS 26+**, **Swift 6.3**, and current Apple frameworks.
+This repository is a maintained collection of Agent Skills for modern Apple platform development, centered on **iOS and iPadOS 27**, **Xcode 27**, and **Swift 6.4**. Keep iOS 26 deployment paths usable. Gate newer APIs by their actual availability and explain what to do on earlier systems.
 
 This is not a buildable app or Swift package. The main work here is **authoring, refining, and reorganizing skill content** so the skills are accurate, discoverable, and useful to future agents.
 
@@ -119,12 +119,9 @@ When reviewing changes, check:
 
 When writing GitHub release notes or CHANGELOG entries, always wrap Swift symbols that start with `@` in backticks (e.g. `@Observable`, `@MainActor`, `@AppStorage`). GitHub renders bare `@word` as a user mention, which tags random accounts.
 
-## Beta-sensitive areas
+## Fast-moving APIs
 
-Re-check current Apple documentation before making strong claims about fast-moving or beta-era APIs referenced in:
-- `permissionkit`
-- `energykit`
-- PaperKit references inside `pencilkit-drawing`
+Check the shipping SDK and current Apple documentation for platform limits, entitlements, and behavior that is available only for testing. In particular, check PermissionKit, EnergyKit, PaperKit, HomeExtensions, and AudioAccessoryKit before recommending them for production.
 
 ## Reddit: Use Playwright, not WebFetch
 
@@ -162,46 +159,6 @@ browser_navigate → https://old.reddit.com/r/{subreddit}/comments/{id}/{slug}/
 
 This returns a clean JSON object with just the post content and comments.
 
-<!-- gitnexus:start -->
-# GitNexus — Code Intelligence
+# Agent Rules <!-- tessl-managed -->
 
-This project is indexed by GitNexus as **swift-ios-skills** (8387 symbols, 8528 relationships, 0 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
-
-> If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
-
-## Always Do
-
-- **MUST run impact analysis before editing any symbol.** Before modifying a function, class, or method, run `gitnexus_impact({target: "symbolName", direction: "upstream"})` and report the blast radius (direct callers, affected processes, risk level) to the user.
-- **MUST run `gitnexus_detect_changes()` before committing** to verify your changes only affect expected symbols and execution flows.
-- **MUST warn the user** if impact analysis returns HIGH or CRITICAL risk before proceeding with edits.
-- When exploring unfamiliar code, use `gitnexus_query({query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
-- When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `gitnexus_context({name: "symbolName"})`.
-
-## Never Do
-
-- NEVER edit a function, class, or method without first running `gitnexus_impact` on it.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
-- NEVER rename symbols with find-and-replace — use `gitnexus_rename` which understands the call graph.
-- NEVER commit changes without running `gitnexus_detect_changes()` to check affected scope.
-
-## Resources
-
-| Resource | Use for |
-|----------|---------|
-| `gitnexus://repo/swift-ios-skills/context` | Codebase overview, check index freshness |
-| `gitnexus://repo/swift-ios-skills/clusters` | All functional areas |
-| `gitnexus://repo/swift-ios-skills/processes` | All execution flows |
-| `gitnexus://repo/swift-ios-skills/process/{name}` | Step-by-step execution trace |
-
-## CLI
-
-| Task | Read this skill file |
-|------|---------------------|
-| Understand architecture / "How does X work?" | `.claude/skills/gitnexus/gitnexus-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus/gitnexus-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus/gitnexus-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/gitnexus/gitnexus-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/gitnexus/gitnexus-guide/SKILL.md` |
-| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
-
-<!-- gitnexus:end -->
+@.tessl/RULES.md follow the [instructions](.tessl/RULES.md)

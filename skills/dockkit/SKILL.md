@@ -10,7 +10,7 @@ physically track subjects by rotating the iPhone. DockKit handles motor
 control, subject detection, and framing so camera apps get 360-degree pan
 and 90-degree tilt tracking with no additional code. Apps can override
 system tracking to supply custom observations, control motors directly,
-or adjust framing. iOS 17+, Swift 6.3.
+or adjust framing. iOS 17+, Swift 6.4.
 
 ## Contents
 
@@ -115,13 +115,11 @@ try await accessory.selectSubjects([])
 
 ## Custom Tracking
 
-Disable system tracking and provide your own observations when using
-custom ML models or the Vision framework.
+Disable system tracking while a custom model or Vision supplies observations.
 
 ### Providing Observations
 
-Construct `DockAccessory.Observation` values from your inference output
-and pass them to the accessory at 10-30 fps:
+Send `DockAccessory.Observation` values from inference to the accessory at 10–30 fps.
 
 ```swift
 import DockKit
@@ -410,18 +408,20 @@ try await DockAccessoryManager.shared.setSystemTrackingEnabled(false)
 try await accessory.setAngularVelocity(velocity)
 ```
 
-### DON'T: Assume tracking state persists across lifecycle events
+### Restore custom tracking only while the session is active
 
 ```swift
-// WRONG -- state may have reset after backgrounding
-func applicationDidBecomeActive() {
-    // Assume custom tracking is still active
-}
+private var trackingStateTask: Task<Void, Never>?
 
-// CORRECT -- re-set tracking state on foreground
 func applicationDidBecomeActive() {
-    Task {
-        try await DockAccessoryManager.shared.setSystemTrackingEnabled(false)
+    trackingStateTask?.cancel()
+    trackingStateTask = Task { [weak self] in
+        do {
+            try Task.checkCancellation()
+            try await DockAccessoryManager.shared.setSystemTrackingEnabled(false)
+        } catch {
+            if !Task.isCancelled { self?.handleTrackingError(error) }
+        }
     }
 }
 ```

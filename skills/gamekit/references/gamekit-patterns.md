@@ -1,8 +1,8 @@
 # GameKit Patterns
 
-Advanced GameKit patterns for player identity verification, legacy voice chat,
-saved games, custom matchmaking UI, leaderboard images, challenge handling, and
-rule-based matchmaking.
+Advanced GameKit patterns for player identity verification, SharePlay invitations
+and voice migration, saved games, custom matchmaking UI, leaderboard images, challenge
+handling, and rule-based matchmaking.
 
 ## Contents
 
@@ -52,99 +52,12 @@ only fields covered by the signature.
 
 ## Voice Chat
 
-`GKVoiceChat` is deprecated. Prefer SharePlay for new voice or social audio
-work. Keep this section only for maintaining existing GameKit voice chat.
-Each named channel supports independent volume and mute controls.
-
-### Prerequisites
-
-Add `NSMicrophoneUsageDescription` to Info.plist, activate an audio session, and
-check `GKVoiceChat.isVoIPAllowed()` before creating channels.
-
-```swift
-import AVFoundation
-
-func configureAudioSession() throws {
-    let session = AVAudioSession.sharedInstance()
-    try session.setActive(true)
-}
-```
-
-### Creating and Starting a Channel
-
-Create voice chat channels from a `GKMatch` object:
-
-```swift
-func startVoiceChat(in match: GKMatch) {
-    guard GKVoiceChat.isVoIPAllowed() else { return }
-
-    guard let voiceChat = match.voiceChat(withName: "teamChat") else { return }
-    voiceChat.volume = 0.8
-    voiceChat.start()
-    voiceChat.isActive = true
-
-    voiceChat.playerVoiceChatStateDidChangeHandler = { player, state in
-        switch state {
-        case .connected:
-            print("\(player.displayName) joined voice chat")
-        case .disconnected:
-            print("\(player.displayName) left voice chat")
-        case .speaking:
-            // Update UI to show speaking indicator
-            self.showSpeakingIndicator(for: player)
-        case .silent:
-            self.hideSpeakingIndicator(for: player)
-        case .connecting:
-            break
-        @unknown default:
-            break
-        }
-    }
-}
-```
-
-### Multiple Channels
-
-Create separate channels for different purposes, such as team chat and global
-chat. A player can only have their microphone active in one channel at a time:
-
-```swift
-let teamChat = match.voiceChat(withName: "team")
-let allChat = match.voiceChat(withName: "all")
-
-// Start both but activate only one microphone at a time
-teamChat?.start()
-allChat?.start()
-teamChat?.isActive = true
-allChat?.isActive = false
-
-// Switch active channel
-func switchToAllChat() {
-    teamChat?.isActive = false
-    allChat?.isActive = true
-}
-```
-
-### Muting Players
-
-```swift
-func mutePlayer(_ player: GKPlayer, in voiceChat: GKVoiceChat) {
-    voiceChat.setPlayer(player, muted: true)
-}
-
-func unmutePlayer(_ player: GKPlayer, in voiceChat: GKVoiceChat) {
-    voiceChat.setPlayer(player, muted: false)
-}
-```
-
-### Stopping Voice Chat
-
-```swift
-func stopVoiceChat(_ voiceChat: GKVoiceChat) {
-    voiceChat.isActive = false
-    voiceChat.stop()
-}
-```
+Apple marked `GKVoiceChat` and `GKMatch.voiceChat(withName:)` unsupported in iOS 18.
+Migrate voice chat to [SharePlay](https://sosumi.ai/documentation/updates/gamekit).
+The standard `GKMatchmakerViewController` shows a SharePlay button on iOS.
+For custom UI, see [SharePlay Integration](#shareplay-integration). Keep the
+game's multiplayer state in GameKit and use `shareplay-activities` for
+GroupActivities session design.
 
 ## Saved Games
 
@@ -332,16 +245,31 @@ func loadLeaderboardImage(leaderboardID: String) async throws -> UIImage? {
 
 ### Leaderboard Sets
 
-Leaderboard sets group related leaderboards together. Load sets and then load
-the leaderboards within each set:
+Use `loadLeaderboards(handler:)` to get the current recurring leaderboards. The similarly named async overload wraps an older, deprecated API. Project the results to sendable values before resuming the continuation.
 
 ```swift
+struct LeaderboardSummary: Sendable {
+    let id: String
+    let title: String
+}
+
 func loadLeaderboardSets() async throws -> [GKLeaderboardSet] {
     try await GKLeaderboardSet.loadLeaderboardSets()
 }
 
-func loadLeaderboards(in set: GKLeaderboardSet) async throws -> [GKLeaderboard] {
-    try await set.loadLeaderboards()
+func loadLeaderboardSummaries(in set: GKLeaderboardSet) async throws -> [LeaderboardSummary] {
+    try await withCheckedThrowingContinuation { continuation in
+        set.loadLeaderboards(handler: { leaderboards, error in
+            if let error {
+                continuation.resume(throwing: error)
+                return
+            }
+            let summaries = (leaderboards ?? []).map {
+                LeaderboardSummary(id: $0.baseLeaderboardID, title: $0.title ?? "")
+            }
+            continuation.resume(returning: summaries)
+        })
+    }
 }
 ```
 
@@ -376,54 +304,28 @@ try await GKLeaderboard.submitScore(
 
 ## Challenge Handling
 
-Players can challenge friends to beat their scores or complete achievements.
-
-### Achievement Challenges
+For iOS 26+, configure a challenge definition and its leaderboard in
+App Store Connect. Scores submitted to that leaderboard count toward
+the challenge. Use the identifier from `GKChallengeDefinition` to show
+a specific challenge or open the list for the player to choose.
 
 ```swift
-func challengeFriends(
-    achievementID: String,
-    message: String,
-    players: [GKPlayer]
-) {
-    let achievement = GKAchievement(identifier: achievementID)
-    let vc = achievement.challengeComposeController(
-        withMessage: message,
-        players: players
-    ) { composeVC, issued, sentPlayers in
-        composeVC.dismiss(animated: true)
+@MainActor
+func showChallenges(_ definition: GKChallengeDefinition?) async {
+    guard GKLocalPlayer.local.isAuthenticated else { return }
+    if let definition {
+        await GKAccessPoint.shared.trigger(challengeDefinitionID: definition.identifier)
+    } else {
+        await GKAccessPoint.shared.triggerForChallenges()
     }
-    present(vc, animated: true)
 }
 ```
 
-### Finding Challengeable Players
-
-```swift
-func loadChallengeableFriends() async throws -> [GKPlayer] {
-    try await GKLocalPlayer.local.loadChallengableFriends()
-}
-```
-
-### Selecting Players Who Can Earn an Achievement
-
-Filter players who haven't already completed an achievement:
-
-```swift
-func findEligiblePlayers(
-    for achievementID: String,
-    from players: [GKPlayer]
-) async throws -> [GKPlayer] {
-    let achievement = GKAchievement(identifier: achievementID)
-    return try await achievement.selectChallengeablePlayers(players)
-}
-```
-
-### Opening the Challenges View
-
-```swift
-GKAccessPoint.shared.triggerForChallenges { }
-```
+Keep achievement progress separate. In older code,
+`challengeComposeController(withMessage:players:completion:)` returns a
+nonoptional view controller, but iOS 26 deprecated it and
+`selectChallengeablePlayers(_:)`. Migrate the invitation flow to the
+configured challenge instead of building an achievement composer.
 
 ## Rule-Based Matchmaking
 
@@ -693,11 +595,12 @@ func loadFriends() async throws -> [GKPlayer] {
 ### Presenting Friend Request UI
 
 ```swift
-func sendFriendRequest(from viewController: UIViewController) async {
+@MainActor
+func sendFriendRequest(from viewController: UIViewController) throws {
     guard !GKLocalPlayer.local.isPresentingFriendRequestViewController else {
         return
     }
-    try? await GKLocalPlayer.local.presentFriendRequestCreator(
+    try GKLocalPlayer.local.presentFriendRequestCreator(
         from: viewController
     )
 }
@@ -733,16 +636,14 @@ func stopBrowsing() {
 
 ## SharePlay Integration
 
-Use GameKit's SharePlay bridge when a FaceTime or Messages SharePlay session
-should add players to a GameKit match. Keep full GroupActivities session design
-outside this GameKit reference.
+For custom UI, use [`startGroupActivity(playerHandler:)`](https://sosumi.ai/documentation/gamekit/gkmatchmaker/startgroupactivity(playerhandler:))
+to receive joining players. Add them to the match before gameplay.
+`stopGroupActivity()` ends the activity for the group.
 
 ```swift
-func startSharePlayMatch() {
+func startSharePlayMatch(onPlayerJoined: @escaping @Sendable (GKPlayer) -> Void) {
     GKMatchmaker.shared().startGroupActivity { player in
-        // A player from the FaceTime call joined.
-        // Connect them to the game session.
-        self.addSharePlayPlayer(player)
+        onPlayerJoined(player)
     }
 }
 
@@ -750,6 +651,3 @@ func stopSharePlayMatch() {
     GKMatchmaker.shared().stopGroupActivity()
 }
 ```
-
-This creates a group activity on behalf of the player. Combine with
-GroupActivities framework for full SharePlay integration in your game UI.

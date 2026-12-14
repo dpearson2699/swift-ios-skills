@@ -19,12 +19,12 @@
     },
     {
       "name": "Session observation",
-      "description": "Observes Activity.sessions() from a retained manager or model object rather than transient view state.",
+      "description": "Observes Activity.sessions() from a retained manager, model object, or long-lived root SwiftUI .task with equivalent lifetime.",
       "max_score": 10
     },
     {
       "name": "Join lifecycle",
-      "description": "Calls session.join(), stores cancellable Task<Void, Never> handles, and cleans up on invalidation or leave.",
+      "description": "Calls session.join(), manages task lifetime with stored cancellable Task<Void, Never> handles or a long-lived root SwiftUI .task with equivalent lifetime, and cleans up on invalidation or leave.",
       "max_score": 15
     },
     {

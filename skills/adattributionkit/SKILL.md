@@ -397,7 +397,7 @@ func handleUniversalLink(_ url: URL) {
 
 ## References
 
-- [references/adattributionkit-patterns.md](references/adattributionkit-patterns.md)
+- [Verify postbacks, sign impressions and test attribution or SKAdNetwork migration](references/adattributionkit-patterns.md)
   -- postback verification, server handling, testing, SKAdNetwork migration,
   alternative marketplaces, attribution rules configuration
 - [Apple: AdAttributionKit](https://sosumi.ai/documentation/adattributionkit)

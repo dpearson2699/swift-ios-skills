@@ -1,0 +1,26 @@
+{
+  "context": "Evaluates whether the agent routes tabular/pre-27 models to Core ML, iOS 27 custom neural models to Core AI, custom LLM sessions through CoreAILanguageModel/FoundationModels, and task quality checks to Evaluations.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Core ML for tabular and iOS 18",
+      "description": "Routes the Create ML tabular regressor to Core ML because it is non-neural and must run on deployment targets earlier than iOS 27.",
+      "max_score": 25
+    },
+    {
+      "name": "Core AI for neural upscaler",
+      "description": "Routes the iOS 27 custom PyTorch neural upscaler (`.aimodel` or `.aimodelc`) to Core AI.",
+      "max_score": 25
+    },
+    {
+      "name": "Foundation Models LLM bridge",
+      "description": "Explains that the 1.5B LLM can be exported with `coreai-models` and loaded via `CoreAILanguageModel` inside `LanguageModelSession` to support `@Generable` and `Tool` APIs.",
+      "max_score": 25
+    },
+    {
+      "name": "Evaluations vs numerical parity",
+      "description": "Routes task-quality comparison against `SystemLanguageModel.default` to Apple's `Evaluations` framework and distinguishes it from Core AI Debugger's numerical parity check against a reference run.",
+      "max_score": 25
+    }
+  ]
+}

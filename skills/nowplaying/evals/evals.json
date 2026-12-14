@@ -1,0 +1,43 @@
+{
+  "skill_name": "nowplaying",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Implement a local iOS 27 NowPlaying session for an audio player class using Swift 6.4. It plays music tracks with explicit flags, async artwork loading, play/pause/next/previous/seek commands, and proper AVAudioSession lifecycle and teardown.",
+      "expected_output": "An @Observable @MainActor MediaSessionRepresentable model wrapped in MediaSession, constructing MusicContent and mutating isExplicit post-init, providing Artwork with ArtworkRepresentation, MediaPlaybackSnapshot with elapsedTime and timestamp, MediaCommand factories with .enabled(_:), AVAudioSession .playback setup before requestToBecomeApplicationPrimary(), and clean session = nil plus notifyOthersOnDeactivation teardown.",
+      "files": [],
+      "assertions": [
+        "Conforms an @Observable @MainActor type to MediaSessionRepresentable with id, content, playbackSnapshot, and commands.",
+        "Initializes MusicContent with core parameters and assigns isExplicit as a mutable property rather than passing isExplicit to init.",
+        "Uses Artwork(id:) returning ArtworkRepresentation and MediaPlaybackSnapshot with state, elapsedTime, and timestamp.",
+        "Configures AVAudioSession (.playback) before calling requestToBecomeApplicationPrimary() and clears the retained MediaSession reference to nil on teardown.",
+        "Uses MediaCommand factory methods and .enabled(_:) without mixing in MPNowPlayingInfoCenter or MPRemoteCommandCenter."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Review this iOS 27 remote speaker control design. Our main app calls RemoteMediaSession.start(attributes:), updates playback from the background with a fresh track UUID in attributes.id, and calls requestToBecomeSystemPrimary() from a silent background task. Our extension Info.plist uses NSExtensionPointIdentifier, and our APNs server sends apns-push-type: alert to com.example.audio without collecting start or session push tokens from the app and extension. We also plan to ship this in our Mac Catalyst build. What is wrong and how should we fix it?",
+      "expected_output": "A review flagging the background requestToBecomeSystemPrimary() no-op, replacing NSExtensionPointIdentifier with EXAppExtensionAttributes / EXExtensionPointIdentifier = com.apple.nowplaying.remote-media, fixing APNs headers to apns-push-type: nowplaying and topic com.example.audio.push-type.nowplaying, verifying pushToStartTokenUpdates and per-session pushTokenUpdates, and confirming attributes.id stability across updates.",
+      "files": [],
+      "assertions": [
+        "States that requestToBecomeSystemPrimary() requires the app to be in the foreground and has no effect in the background.",
+        "Specifies EXAppExtensionAttributes with EXExtensionPointIdentifier set to com.apple.nowplaying.remote-media rather than NSExtensionPointIdentifier.",
+        "Corrects APNs headers to apns-push-type: nowplaying and apns-topic: com.example.audio.push-type.nowplaying with aps.event values start, update, and end.",
+        "Mentions observing RemoteMediaSession.pushToStartTokenUpdates in the app and pushTokenUpdates on RemoteMediaSessionRepresentable in the extension.",
+        "Notes that RemoteMediaSession is iOS/iPadOS 27+ only and that update(_:) requires matching attributes.id or throws RemoteMediaSessionError.invalidAttributes."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "We already publish Lock Screen controls using MPNowPlayingInfoCenter in our podcast app, play video episodes in AVPlayerViewController, and want our smart-speaker hardware to appear inside iOS's AirPlay and route picker so any third-party app can stream to it. Should we add NowPlaying.MediaSession alongside MPNowPlayingInfoCenter and AVPlayerViewController, and use NowPlaying.MediaDevice to register our speaker in the route picker?",
+      "expected_output": "Guidance rejecting both mistakes: never mix NowPlaying with MPNowPlayingInfoCenter/MPRemoteCommandCenter for local playback (migrate cleanly or keep one stack), and route hardware registration in the system media device picker to the MediaDevice framework (media-device-routing) because NowPlaying.MediaDevice only represents devices in an app's remote Now Playing session.",
+      "files": [],
+      "assertions": [
+        "Explicitly warns against mixing NowPlaying with MPNowPlayingInfoCenter or MPRemoteCommandCenter for local playback due to undefined behavior.",
+        "Distinguishes NowPlaying.MediaDevice (value type for RemoteMediaSessionRepresentable.devices) from the MediaDevice framework used to register hardware in the system route picker.",
+        "Routes third-party route-picker hardware discovery and streaming to MediaDevice / AVSystemRouting rather than trying to implement a route-picker extension with NowPlaying.",
+        "Notes that if AVPlayerViewController is used with NowPlaying, updatesNowPlayingInfoCenter should be disabled to avoid conflicting publishers."
+      ]
+    }
+  ]
+}

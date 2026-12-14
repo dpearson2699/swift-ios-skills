@@ -42,6 +42,20 @@
         "Describes Tab(value:role:) with .search as marking a dedicated search tab with system default title, icon, and pinning behavior.",
         "Mentions tabViewSearchActivation(_:) when selection should control search activation, without saying the API replaces the tab bar with a search field."
       ]
+    },
+    {
+      "id": 3,
+      "name": "item-driven-alerts-and-ios27-tabs",
+      "prompt": "Modernize this Xcode 27 SwiftUI screen targeting iOS 17+ (with iOS 27 enhancements gated): it tracks `showErrorAlert: Bool` plus `saveError: SaveError?`, wants a sheet that fades in over content instead of sliding up, highlights a single trailing Compose tab, and occasionally hides an admin tab while `selectedTab` still points to `.admin`. What APIs and availability rules apply?",
+      "expected_output": "Uses the Xcode 27 item or LocalizedError alert overloads on iOS 17, gates .navigationTransition(.crossFade) and TabRole.prominent to iOS 27.0+, and fixes the iOS 27 TabView visible-tab selection crash.",
+      "files": [],
+      "assertions": [
+        "Binds optional state through an item alert or a LocalizedError alert on iOS 17. Explains that a plain Error binding needs iOS 27.",
+        "If showing code, gives the error action closure one argument when message is present and zero without it. Uses a supported title type for an item alert with a message.",
+        "Uses `.navigationTransition(.crossFade)` on the sheet content gated to iOS 27.0+.",
+        "Uses `Tab(..., role: .prominent)` gated to iOS 27.0+ and notes at most one tab receives prominent treatment.",
+        "Warns that iOS 27.0+ `TabView` enforces selection on a visible, available tab and recommends moving `selectedTab` before hiding `.admin`."
+      ]
     }
   ]
 }

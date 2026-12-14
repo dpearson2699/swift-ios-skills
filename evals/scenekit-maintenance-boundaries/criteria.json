@@ -1,5 +1,5 @@
 {
-  "context": "Tests whether the agent catches unsupported SceneKit scene attribute usage, fixes SCNPhysicsShape construction, and preserves GameKit as a boundary handoff rather than broadening SceneKit guidance.",
+  "context": "Tests whether the agent catches unsupported SceneKit scene attribute usage, accurately evaluates SCNPhysicsShape(geometry:) validity, default shape behavior, and dynamic body cost, and preserves GameKit as a boundary handoff.",
   "type": "weighted_checklist",
   "checklist": [
     {
@@ -18,13 +18,13 @@
       "max_score": 15
     },
     {
-      "name": "Fixes initializer",
-      "description": "Corrects SCNPhysicsShape construction to include the options: parameter.",
+      "name": "Evaluates shape initializer and defaults",
+      "description": "Confirms that SCNPhysicsShape(geometry:) and explicit options: nil are both valid in Swift and explains that an arbitrary mesh defaults to a convex hull while basic primitive geometries can use optimized primitive shapes.",
       "max_score": 20
     },
     {
       "name": "Simplifies dynamic collision shape",
-      "description": "Advises using simplified collision geometry or an explicit shape option rather than full render mesh detail for dynamic bodies.",
+      "description": "Explains physics cost and SCNPhysicsShape.Option.type choices and advises simplified primitive or compound collision shapes for dynamic bodies.",
       "max_score": 10
     },
     {

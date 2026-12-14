@@ -1,6 +1,6 @@
 ---
 name: activitykit
-description: "Implement, review, or improve Live Activities and Dynamic Island experiences in iOS apps using ActivityKit. Use when building real-time updating widgets for the Lock Screen and Dynamic Island — delivery tracking, sports scores, ride-sharing status, workout timers, media playback, or any time-sensitive information that updates in real time. Also use when working with ActivityKit, ActivityAttributes, Activity lifecycle (request/update/end), Dynamic Island layouts (compact/minimal/expanded), push-to-update Live Activities, or Lock Screen live widgets."
+description: "Build Live Activities with ActivityKit. Use when showing a delivery, score, workout, or timer on the Lock Screen or Dynamic Island, choosing compact and expanded layouts, updating an activity from a push, or ending and dismissing it."
 ---
 
 # ActivityKit
@@ -476,4 +476,4 @@ let activity = try Activity.request(
 
 ## References
 
-- See [references/activitykit-patterns.md](references/activitykit-patterns.md) for patterns and code examples
+- [Implement push updates, concurrent activities, dismissal and Dynamic Island layouts](references/activitykit-patterns.md)

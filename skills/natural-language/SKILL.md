@@ -252,7 +252,7 @@ struct TranslatableView: View {
 
 ### Programmatic Translation
 
-Use `.translationTask()` for programmatic translations within a view context.
+Mark the `.translationTask` closure `@Sendable` in Swift 6. Use its session inside the task and update the view on `MainActor`. Call `invalidate()` to repeat the same language pair.
 
 ```swift
 struct TranslatingView: View {
@@ -263,19 +263,26 @@ struct TranslatingView: View {
     var body: some View {
         VStack {
             Text(translatedText)
+            if let translationErrorMessage { Text(translationErrorMessage) }
             Button("Translate") {
-                configuration = .init(source: Locale.Language(identifier: "en"),
-                                      target: Locale.Language(identifier: "es"))
+                if configuration == nil {
+                    configuration = .init(source: Locale.Language(identifier: "en"),
+                                          target: Locale.Language(identifier: "es"))
+                } else {
+                    configuration?.invalidate()
+                }
             }
         }
-        .translationTask(configuration) { session in
+        .translationTask(configuration) { @Sendable session in
             do {
                 let response = try await session.translate("Hello, world!")
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     translatedText = response.targetText
                     translationErrorMessage = nil
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 let message = error.localizedDescription
                 await MainActor.run {
                     translationErrorMessage = message
@@ -310,15 +317,30 @@ Translate multiple strings in a single session.
 ### Checking Language Availability
 
 ```swift
-let availability = LanguageAvailability()
-let status = await availability.status(
-    from: Locale.Language(identifier: "en"),
-    to: Locale.Language(identifier: "ja")
-)
-switch status {
-case .installed: break    // Ready to translate offline
-case .supported: break    // Needs download
-case .unsupported: break  // Language pair not available
+import Translation
+
+enum TranslationReadiness: Sendable {
+    case readyOffline
+    case needsDownload
+    case unavailable
+}
+
+func translationReadiness(
+    from source: Locale.Language,
+    to target: Locale.Language
+) async -> TranslationReadiness {
+    let availability = LanguageAvailability()
+    let status = await availability.status(from: source, to: target)
+    switch status {
+    case .installed:
+        return .readyOffline
+    case .supported:
+        return .needsDownload
+    case .unsupported:
+        return .unavailable
+    @unknown default:
+        return .unavailable
+    }
 }
 ```
 

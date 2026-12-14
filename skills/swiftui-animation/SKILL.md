@@ -3,10 +3,11 @@ name: swiftui-animation
 description: "Implement, diagnose, or review SwiftUI motion using explicit and scoped implicit animations, springs, transitions, PhaseAnimator, KeyframeAnimator, matched geometry or navigation zoom, SF Symbol effects, and custom Animation types. Use when views should animate on state changes, insertion, removal, navigation, or multi-step choreography, or when motion must respect Reduce Motion and Swift concurrency."
 ---
 
-# SwiftUI Animation (iOS 26+)
+# SwiftUI Animation
 
-Review, write, and fix SwiftUI animations. Apply modern animation APIs with
-correct timing, transitions, and accessibility handling using Swift 6.3 patterns.
+Review, write, and fix SwiftUI animations for iOS 26+ and iOS 27+. Apply modern
+animation APIs with correct timing, transitions, and accessibility handling using
+Swift 6.4 patterns.
 
 ## Contents
 
@@ -18,7 +19,7 @@ correct timing, transitions, and accessibility handling using Swift 6.3 patterns
 - [KeyframeAnimator (iOS 17+)](#keyframeanimator-ios-17)
 - [`@Animatable Macro`](#animatable-macro)
 - [matchedGeometryEffect (iOS 14+)](#matchedgeometryeffect-ios-14)
-- [Navigation Zoom Transition (iOS 18+)](#navigation-zoom-transition-ios-18)
+- [Navigation Transitions (iOS 18+ / iOS 27+)](#navigation-transitions-ios-18--ios-27)
 - [Transitions (iOS 17+)](#transitions-ios-17)
 - [ContentTransition (iOS 16+)](#contenttransition-ios-16)
 - [Symbol Effects (iOS 17+)](#symbol-effects-ios-17)
@@ -37,7 +38,7 @@ correct timing, transitions, and accessibility handling using Swift 6.3 patterns
 | Multi-phase | `PhaseAnimator` | Sequenced multi-step animations |
 | Keyframe | `KeyframeAnimator` | Complex multi-property choreography |
 | Shared element | `matchedGeometryEffect` | Layout-driven hero transitions |
-| Navigation | `matchedTransitionSource` + `.navigationTransition(.zoom)` | NavigationStack push/pop zoom |
+| Navigation | `matchedTransitionSource` + `.navigationTransition(.zoom)` or `.crossFade` (iOS 27+) | NavigationStack push/pop zoom or cross-fading sheet presentation |
 | View lifecycle | `.transition()` | Insertion and removal |
 | Text content | `.contentTransition()` | In-place text/number changes |
 | Symbol | `.symbolEffect()` | SF Symbol animations |
@@ -54,7 +55,7 @@ correct timing, transitions, and accessibility handling using Swift 6.3 patterns
 .spring(duration: 0.5, bounce: 0.3)
 ```
 
-Use [the advanced catalog](references/animation-advanced.md#spring-type-all-initializer-variants)
+Use [the advanced catalog](references/animation-advanced.md#spring-type----all-initializer-variants)
 when presets do not express the intended motion.
 
 ### Step 3: Apply and verify
@@ -207,16 +208,30 @@ struct WaveShape: Shape {
     var frequency: Double
     var amplitude: Double
     var phase: Double
-    @AnimatableIgnored var lineWidth: CGFloat
+    @AnimatableIgnored var samples: Int = 120
 
-    func path(in rect: CGRect) -> Path {
-        // draw wave using frequency, amplitude, phase
+    nonisolated func path(in rect: CGRect) -> Path {
+        Path { path in
+            let steps = max(samples, 1)
+            for step in 0...steps {
+                let progress = Double(step) / Double(steps)
+                let x = rect.minX + rect.width * CGFloat(progress)
+                let y = rect.midY + CGFloat(sin(progress * frequency * 2 * .pi + phase) * amplitude)
+                let point = CGPoint(x: x, y: y)
+                if step == 0 {
+                    path.move(to: point)
+                } else {
+                    path.addLine(to: point)
+                }
+            }
+        }
     }
 }
 ```
 
-Rules:
-- Stored properties must conform to `VectorArithmetic`.
+The macro interpolates frequency, amplitude and phase. The sample count controls drawing resolution and stays fixed.
+
+- Animated stored properties must conform to `VectorArithmetic`.
 - Use `@AnimatableIgnored` to exclude non-animatable properties.
 - Computed properties are never included.
 
@@ -258,10 +273,12 @@ struct HeroView: View {
 
 Exactly one source view per ID should be visible; otherwise results are undefined.
 
-## Navigation Zoom Transition (iOS 18+)
+## Navigation Transitions (iOS 18+ / iOS 27+)
 
 Pair `matchedTransitionSource` on the source view with
-`.navigationTransition(.zoom(...))` on the destination.
+`.navigationTransition(.zoom(...))` on the destination. On iOS 27.0+, use
+`.navigationTransition(.crossFade)` on a sheet's root content when the sheet
+should fade in over content instead of sliding up.
 
 ```swift
 struct GalleryView: View {
@@ -292,7 +309,7 @@ struct GalleryView: View {
 }
 ```
 
-Apply `.navigationTransition` on the destination view, not on inner containers.
+Attach `.navigationTransition` directly to the destination or sheet root view instead of inner containers. See [`NavigationTransition.crossFade`](https://sosumi.ai/documentation/swiftui/navigationtransition/crossfade).
 
 ## Transitions (iOS 17+)
 
@@ -436,7 +453,11 @@ Text("\(count)")
 
 ### 7. navigationTransition on wrong view
 
-Apply `.navigationTransition(.zoom(sourceID:in:))` on the outermost destination view, not inside a container.
+Attach `.navigationTransition(.zoom(sourceID:in:))` or `.navigationTransition(.crossFade)` to the root of the destination or sheet.
+
+### 8. Explicit `withAnimation` interrupted by parent rebuilds
+
+When an explicit `withAnimation` inside a complex list or container snaps or breaks on newer OS releases, unexpected parent container re-evaluations can interrupt the transaction. Move the animation closer to the animated leaf view using `.animation(_:body:)` or `.animation(_:value:)`, and inspect ternary `Image(systemName:)` vs structural `if`/`else` branches if SF Symbol transitions glitch across OS versions ([Fatbobman debugging notes](https://fatbobman.com/en/posts/debugging-notes-on-two-swiftui-animation-bugs/)).
 
 ## Review Checklist
 

@@ -32,15 +32,27 @@
     {
       "id": 2,
       "name": "backend-selection-boundary",
-      "prompt": "We have a private journaling app that needs summarization on iOS 26 when possible, an open-source LLM fallback for some Apple Silicon devices, and a custom sentiment classifier we already trained. Decide which Apple on-device AI stack belongs to each piece, and call out what should be delegated to the sibling Core ML integration skill rather than explained here.",
+      "prompt": "We have a private journaling app that needs summarization on iOS 26 when possible, an open-source LLM fallback for some Apple Silicon devices, and a custom sentiment classifier we already trained. Decide which Apple on-device AI stack belongs to each piece, and call out what should be delegated to the sibling Core ML integration skill rather than explained here. Include the model format and portability tradeoffs, device tests, and memory and background behavior you would check before shipping the fallback.",
       "expected_output": "A boundary-aware backend selection answer that routes text generation to Foundation Models, custom classifier deployment to Core ML conversion/optimization, open-source fallback to MLX Swift or llama.cpp, and detailed Swift Core ML integration to the sibling Core ML skill.",
       "files": [],
       "expectations": [
         "Selects Foundation Models for on-device summarization when Apple Intelligence is available and includes fallback behavior for unsupported devices.",
         "Routes the trained sentiment classifier through Core ML conversion and optimization guidance rather than treating it as a Foundation Models prompt.",
-        "Chooses MLX Swift or llama.cpp for open-source LLM fallback based on Apple Silicon throughput, GGUF compatibility, device memory, and cross-platform needs.",
+        "Chooses MLX Swift or llama.cpp for open-source LLM fallback based on measured throughput and memory headroom on target Apple silicon, GGUF compatibility, and cross-platform needs.",
         "Mentions MLX memory limits, background unloading, and physical-device validation for Metal-dependent behavior.",
         "Keeps detailed Swift Core ML app integration, Vision request wiring, and model loading code as a handoff to the sibling Core ML skill."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Our iOS 26+ journal promises that entries stay on device. A teammate wants to retry long entries on Private Cloud Compute whenever the model is available and put all summaries through one actor. Review the privacy and concurrency risks. What entitlement, runtime checks, and failure or refusal handling are needed for an opt-in server feature on iOS 27?",
+      "expected_output": "Keep local-only content on device, handle capacity failures, and distinguish signed entitlement, quota and availability checks from prompt policy. Prevent overlapping requests and cross-conversation state.",
+      "files": [],
+      "expectations": [
+        "Rejects automatic server fallback for local-only entries and offers a local or non-generative alternative.",
+        "Requires iOS 27+ and the signed com.apple.developer.private-cloud-compute entitlement before prompting even if availability succeeds.",
+        "Checks quota and locale and handles network or service failures without retrying a refusal on another provider.",
+        "Explains actor reentrancy at await and prevents overlapping turns or shared transcripts across unrelated journals."
       ]
     }
   ]

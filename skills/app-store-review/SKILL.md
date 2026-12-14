@@ -10,7 +10,7 @@ Catch App Store rejection risks before submission. Treat policy, SDK, privacy, e
 ## Contents
 
 - [Top Rejection Reasons and How to Avoid Them](#top-rejection-reasons-and-how-to-avoid-them)
-- [PrivacyInfo.xcprivacy -- Privacy Manifest Requirements](#privacyinfoxcprivacy-privacy-manifest-requirements)
+- [PrivacyInfo.xcprivacy -- Privacy Manifest Requirements](#privacyinfoxcprivacy----privacy-manifest-requirements)
 - [Data Use, Sharing, and Privacy Policy (Guideline 5.1.2)](#data-use-sharing-and-privacy-policy-guideline-512)
 - [In-App Purchase and StoreKit Rules (Guideline 3.1.1)](#in-app-purchase-and-storekit-rules-guideline-311)
 - [HIG Compliance Checklist](#hig-compliance-checklist)
@@ -34,8 +34,9 @@ For full submission readiness audits, separate blocking upload/review issues fro
 
 Escalate these as blockers before ordinary cleanup:
 
-- The archive misses the current Xcode or platform SDK upload floor
-- Unresolved privacy evidence mismatches; reconcile them with the [PrivacyInfo.xcprivacy requirements](#privacyinfoxcprivacy-privacy-manifest-requirements)
+- The archive misses the current Xcode, SDK or deployment target floor in [release requirements](references/review-checklists.md#current-release-requirements)
+- An app linked with SDK 27 lacks a launch screen, or fails to launch because it has no scene-based life cycle
+- Privacy declarations or observed behavior conflict with the [PrivacyInfo.xcprivacy requirements](#privacyinfoxcprivacy----privacy-manifest-requirements)
 - Payment paths that fail the [StoreKit rules](#in-app-purchase-and-storekit-rules-guideline-311)
 - Missing screenshot sets required by the current App Store Connect specification
 - Review access that fails the Guideline 2.1 completeness evidence below
@@ -98,29 +99,30 @@ If you do not track users across apps or websites, do not show the ATT prompt. A
 
 ### ATT Implementation
 
+Request authorization when the app is active and no other permission prompt
+is pending. Keep tracking disabled until the result is `.authorized`.
+
 ```swift
 import AppTrackingTransparency
 
 @MainActor
-func requestTrackingPermission() async {
-    let status = await ATTrackingManager.requestTrackingAuthorization()
-    switch status {
-    case .authorized:
-        // Enable tracking, initialize ad SDKs with tracking
-        break
-    case .denied, .restricted:
-        // Use non-personalized ads and disable cross-app/cross-website tracking
-        break
-    case .notDetermined:
-        // Should not happen after request, handle gracefully
-        break
-    @unknown default:
-        break
+func requestTrackingPermission(
+    showMoreInfo: (@Sendable () -> Void)?
+) async -> ATTrackingManager.AuthorizationStatus {
+    if #available(iOS 27.2, *) {
+        return await ATTrackingManager.requestTrackingAuthorization(
+            preferExpandedInterface: true,
+            additionalInformationAction: showMoreInfo
+        )
     }
+    return await ATTrackingManager.requestTrackingAuthorization()
 }
 ```
 
-**Timing:** Request ATT permission after the app is active and the user has context for why tracking is being requested. Do not show the prompt immediately on first launch or stack it with another system permission prompt.
+- The [iOS 27.2 release notes](https://sosumi.ai/documentation/ios-ipados-release-notes/ios-ipados-27_2-release-notes) require the expanded prompt in France, Germany, Italy, Poland and Romania. Recheck regional rules before release.
+- The system checks both device location and Apple Account region. Outside qualifying regions it uses the standard alert. Keep `NSUserTrackingUsageDescription` in all builds. The expanded sheet can use `NSUserTrackingMarkdownUsageDescription`.
+- A tap on Additional Information invokes the action and returns `.notDetermined`. Present the explanation, then request again when the person returns. A dismissal without a decision can also yield `.notDetermined`. Do not loop or treat it as consent.
+- After an EU user answers, the system prevents another prompt for a year. Test the [expanded interface](https://sosumi.ai/documentation/apptrackingtransparency/attrackingmanager/requesttrackingauthorization(preferexpandedinterface:additionalinformationaction:completionhandler:)) on a physical device with development, ad hoc or internal TestFlight builds. Simulator lacks the sheet. External TestFlight uses the regional rules.
 
 ## EU Digital Markets Act (DMA) Considerations
 
@@ -191,7 +193,7 @@ Quick-check before every submission (full version in [references/review-checklis
 
 - [ ] Guideline 2.1 completeness and review access pass [Blocking Submission Checks](#blocking-submission-checks)
 - [ ] App name and screenshots match the binary and current release requirements
-- [ ] Privacy evidence passes the [PrivacyInfo.xcprivacy requirements](#privacyinfoxcprivacy-privacy-manifest-requirements)
+- [ ] Privacy evidence passes the [PrivacyInfo.xcprivacy requirements](#privacyinfoxcprivacy----privacy-manifest-requirements)
 - [ ] Privacy policy URL set and accessible in-app
 - [ ] Payment paths pass the [StoreKit rules](#in-app-purchase-and-storekit-rules-guideline-311)
 - [ ] Dark Mode and Dynamic Type supported; standard navigation patterns
@@ -200,8 +202,8 @@ Quick-check before every submission (full version in [references/review-checklis
 
 ## References
 
-- Review checklists: [references/review-checklists.md](references/review-checklists.md)
-- Privacy manifest guide: [references/privacy-manifest.md](references/privacy-manifest.md)
+- [Check upload requirements, review criteria and phased releases](references/review-checklists.md)
+- [Map required reasons and audit privacy manifests for the app and its SDKs](references/privacy-manifest.md)
 - Apple App Review Guidelines: https://developer.apple.com/app-store/review/guidelines/
 - Apple upcoming SDK requirements: https://developer.apple.com/news/upcoming-requirements/
 - App Store Connect screenshot specifications: https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/

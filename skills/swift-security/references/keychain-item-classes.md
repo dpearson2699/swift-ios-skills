@@ -13,25 +13,25 @@ The keychain is an encrypted SQLite database optimized for small secrets. Each i
 ## Contents
 
 - [Composite Primary Keys by Class](#composite-primary-keys-by-class)
-- [kSecClassGenericPassword — App-Specific Secrets](#ksecclassgenericpassword-app-specific-secrets)
+- [kSecClassGenericPassword — App-Specific Secrets](#ksecclassgenericpassword--app-specific-secrets)
   - [The kSecAttrGeneric trap](#the-ksecattrgeneric-trap)
-- [kSecClassInternetPassword — AutoFill and Credential Sharing](#ksecclassinternetpassword-autofill-and-credential-sharing)
+- [kSecClassInternetPassword — AutoFill and Credential Sharing](#ksecclassinternetpassword--autofill-and-credential-sharing)
   - [How AutoFill Integration Works](#how-autofill-integration-works)
   - [Protocol and Authentication Constants](#protocol-and-authentication-constants)
   - [Credential Provider Extensions (iOS 12+)](#credential-provider-extensions-ios-12)
-- [kSecClassKey — Cryptographic Key Management](#ksecclasskey-cryptographic-key-management)
-  - [ApplicationTag vs ApplicationLabel — The Critical Distinction](#applicationtag-vs-applicationlabel-the-critical-distinction)
-  - [SecKeyCreateRandomKey — The Preferred API](#seckeycreaterandomkey-the-preferred-api)
+- [kSecClassKey — Cryptographic Key Management](#ksecclasskey--cryptographic-key-management)
+  - [ApplicationTag vs ApplicationLabel — The Critical Distinction](#applicationtag-vs-applicationlabel--the-critical-distinction)
+  - [SecKeyCreateRandomKey — The Preferred API](#seckeycreaterandomkey--the-preferred-api)
   - [CryptoKit Key Storage Mapping](#cryptokit-key-storage-mapping)
-- [kSecClassCertificate — DER-Encoded Certificate Storage](#ksecclasscertificate-der-encoded-certificate-storage)
-- [kSecClassIdentity — The Virtual Join](#ksecclassidentity-the-virtual-join)
+- [kSecClassCertificate — DER-Encoded Certificate Storage](#ksecclasscertificate--der-encoded-certificate-storage)
+- [kSecClassIdentity — The Virtual Join](#ksecclassidentity--the-virtual-join)
   - [Why SecItemAdd with kSecClassIdentity Fails](#why-secitemadd-with-ksecclassidentity-fails)
   - [Three Correct Approaches to Creating an Identity](#three-correct-approaches-to-creating-an-identity)
 - [Correctness Issues AI Generators Get Wrong](#correctness-issues-ai-generators-get-wrong)
   - [1. GenericPassword for Everything](#1-genericpassword-for-everything)
   - [2. Direct Identity Creation](#2-direct-identity-creation)
   - [3. Missing Key Type Attributes](#3-missing-key-type-attributes)
-  - [4. ApplicationTag / ApplicationLabel Confusion](#4-applicationtag-applicationlabel-confusion)
+  - [4. ApplicationTag / ApplicationLabel Confusion](#4-applicationtag--applicationlabel-confusion)
   - [5. No Duplicate Handling](#5-no-duplicate-handling)
   - [6. Missing kSecUseDataProtectionKeychain on macOS](#6-missing-ksecusedataprotectionkeychain-on-macos)
   - [7. Storing Large Blobs in Keychain](#7-storing-large-blobs-in-keychain)
@@ -421,7 +421,7 @@ When both `kSecReturnAttributes` and `kSecReturnData` are true with `kSecMatchLi
 | -------------------------------------------------------- | ------------------------------ | ------------------------------------------------- |
 | Add `kSecClassIdentity` via `SecItemAdd`                 | `errSecParam` (-50)            | Identities must be imported, not created directly |
 | Add `kSecClassKey` without `kSecAttrKeyType`             | `errSecParam` (-50)            | Crypto metadata is strictly required              |
-| Add item with identical composite primary key            | `errSecDuplicateItem` (-25299) | Requires add-or-update with `SecItemUpdate`       |
+| Add item with identical composite primary key            | `errSecDuplicateItem` (-25299) | Update only if replacement is intended       |
 | Sync `true` + `ThisDeviceOnly` accessibility             | `errSecParam` (-50)            | Contradictory constraints                         |
 | Use `kSecAttrApplicationTag` with `kSecClassCertificate` | `errSecParam` (-50)            | Tag is only valid for key items                   |
 | Query `kSecClassKey` without `kSecAttrKeyClass`          | May return wrong key class     | Ambiguous match across public/private/symmetric   |
@@ -430,48 +430,172 @@ When both `kSecReturnAttributes` and `kSecReturnData` are true with `kSecMatchLi
 
 ## Migration: GenericPassword to InternetPassword
 
-If your application currently stores web credentials as `kSecClassGenericPassword`, migrate to `kSecClassInternetPassword` to enable AutoFill:
+Use this only for a known, local generic password protected by
+`kSecAttrAccessible` alone. Credentials with custom `SecAccessControl`
+flags need a separate migration that recreates and verifies those
+constraints. Pause every writer, including extensions, until migration
+finishes. An actor serializes only its own calls.
+
+Match one source by service, account and [access group](https://sosumi.ai/documentation/security/ksecattraccessgroup).
+[Password reads](https://sosumi.ai/documentation/security/secitemcopymatching(_:_:))
+with `kSecReturnData` require a single match. Choose the complete
+[Internet password identity](https://sosumi.ai/documentation/security/ksecclassinternetpassword)
+before the add. The example uses the root path on HTTPS port 443 and
+an empty security domain. Use those same attributes for verification.
+Keep both items on conflicts or verification failure. A retry after
+interrupted cleanup needs a separate check of the existing destination
+before removing the source.
 
 ```swift
-// ✅ Migration pattern: GenericPassword → InternetPassword
-func migrateWebCredentials() throws {
-    // 1. Query existing GenericPassword items for web credentials
-    let oldQuery: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "www.example.com",
-        kSecReturnAttributes as String: true,
-        kSecReturnData as String: true,
-        kSecMatchLimit as String: kSecMatchLimitAll
-    ]
+import Foundation
+import Security
 
-    var items: CFTypeRef?
-    let fetchStatus = SecItemCopyMatching(oldQuery as CFDictionary, &items)
-    guard fetchStatus == errSecSuccess,
-          let results = items as? [[String: Any]] else { return }
+enum PasswordMigrationOutcome: Sendable {
+    case migrated
+    case sourceNotFound
+}
 
-    for item in results {
-        guard let account = item[kSecAttrAccount as String] as? String,
-              let data = item[kSecValueData as String] as? Data else { continue }
+enum PasswordMigrationError: Error, Sendable {
+    case invalidConfiguration
+    case keychainLocked
+    case malformedSourceItem
+    case destinationAlreadyExists
+    case verificationFailed
+    case sourceDeleteFailed(OSStatus)
+    case keychainError(OSStatus)
+}
 
-        // 2. Add as InternetPassword with proper attributes
-        let newQuery: [String: Any] = [
-            kSecClass as String: kSecClassInternetPassword,
-            kSecAttrServer as String: "www.example.com",
-            kSecAttrProtocol as String: kSecAttrProtocolHTTPS,
+actor WebCredentialMigration {
+    private let sourceService: String
+    private let destinationServer: String
+    private let account: String
+    private let accessGroup: String
+
+    init(
+        sourceService: String,
+        destinationServer: String,
+        account: String,
+        accessGroup: String
+    ) throws {
+        guard !sourceService.isEmpty,
+              !destinationServer.isEmpty,
+              !account.isEmpty,
+              !accessGroup.isEmpty else {
+            throw PasswordMigrationError.invalidConfiguration
+        }
+        self.sourceService = sourceService
+        self.destinationServer = destinationServer
+        self.account = account
+        self.accessGroup = accessGroup
+    }
+
+    func migrateSinglePassword() throws -> PasswordMigrationOutcome {
+        let sourceIdentity: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: sourceService,
             kSecAttrAccount as String: account,
-            kSecValueData as String: data,
+            kSecAttrAccessGroup as String: accessGroup,
+            kSecAttrSynchronizable as String: false,
             kSecUseDataProtectionKeychain as String: true
         ]
-        let addStatus = SecItemAdd(newQuery as CFDictionary, nil)
-        guard addStatus == errSecSuccess || addStatus == errSecDuplicateItem else { continue }
 
-        // 3. Delete old GenericPassword item
-        let deleteQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "www.example.com",
-            kSecAttrAccount as String: account
+        var readSourceQuery = sourceIdentity
+        readSourceQuery[kSecReturnAttributes as String] = true
+        readSourceQuery[kSecReturnData as String] = true
+        readSourceQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        var sourceItem: CFTypeRef?
+        let fetchStatus = SecItemCopyMatching(readSourceQuery as CFDictionary, &sourceItem)
+        switch fetchStatus {
+        case errSecItemNotFound:
+            return .sourceNotFound
+        case errSecInteractionNotAllowed:
+            throw PasswordMigrationError.keychainLocked
+        case errSecSuccess:
+            break
+        default:
+            throw PasswordMigrationError.keychainError(fetchStatus)
+        }
+
+        guard let sourceAttributes = sourceItem as? [String: Any],
+              let sourceData = sourceAttributes[kSecValueData as String] as? Data,
+              !sourceData.isEmpty,
+              let sourceAccessible = sourceAttributes[kSecAttrAccessible as String] as? String,
+              !sourceAccessible.isEmpty,
+              let sourceGroup = sourceAttributes[kSecAttrAccessGroup as String] as? String,
+              sourceGroup == accessGroup,
+              ((sourceAttributes[kSecAttrSynchronizable as String] as? Bool) ?? false) == false else {
+            throw PasswordMigrationError.malformedSourceItem
+        }
+
+        let destinationIdentity: [String: Any] = [
+            kSecClass as String: kSecClassInternetPassword,
+            kSecAttrServer as String: destinationServer,
+            kSecAttrProtocol as String: kSecAttrProtocolHTTPS,
+            kSecAttrPort as String: 443,
+            kSecAttrPath as String: "/",
+            kSecAttrSecurityDomain as String: "",
+            kSecAttrAuthenticationType as String: kSecAttrAuthenticationTypeDefault,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessGroup as String: accessGroup,
+            kSecAttrSynchronizable as String: false,
+            kSecUseDataProtectionKeychain as String: true
         ]
-        SecItemDelete(deleteQuery as CFDictionary)
+
+        var addDestinationQuery = destinationIdentity
+        addDestinationQuery[kSecValueData as String] = sourceData
+        addDestinationQuery[kSecAttrAccessible as String] = sourceAccessible
+
+        let addStatus = SecItemAdd(addDestinationQuery as CFDictionary, nil)
+        switch addStatus {
+        case errSecSuccess:
+            break
+        case errSecDuplicateItem:
+            throw PasswordMigrationError.destinationAlreadyExists
+        case errSecInteractionNotAllowed:
+            throw PasswordMigrationError.keychainLocked
+        default:
+            throw PasswordMigrationError.keychainError(addStatus)
+        }
+
+        var verifyQuery = destinationIdentity
+        verifyQuery[kSecReturnAttributes as String] = true
+        verifyQuery[kSecReturnData as String] = true
+        verifyQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        var verifiedItem: CFTypeRef?
+        let verifyStatus = SecItemCopyMatching(verifyQuery as CFDictionary, &verifiedItem)
+        switch verifyStatus {
+        case errSecSuccess:
+            break
+        case errSecInteractionNotAllowed:
+            throw PasswordMigrationError.keychainLocked
+        default:
+            throw PasswordMigrationError.keychainError(verifyStatus)
+        }
+
+        guard let verifiedAttributes = verifiedItem as? [String: Any],
+              let verifiedData = verifiedAttributes[kSecValueData as String] as? Data,
+              verifiedData == sourceData,
+              let verifiedServer = verifiedAttributes[kSecAttrServer as String] as? String,
+              verifiedServer == destinationServer,
+              let verifiedAccount = verifiedAttributes[kSecAttrAccount as String] as? String,
+              verifiedAccount == account,
+              let verifiedAccessible = verifiedAttributes[kSecAttrAccessible as String] as? String,
+              verifiedAccessible == sourceAccessible,
+              let verifiedGroup = verifiedAttributes[kSecAttrAccessGroup as String] as? String,
+              verifiedGroup == accessGroup,
+              ((verifiedAttributes[kSecAttrSynchronizable as String] as? Bool) ?? false) == false else {
+            throw PasswordMigrationError.verificationFailed
+        }
+
+        let deleteStatus = SecItemDelete(sourceIdentity as CFDictionary)
+        switch deleteStatus {
+        case errSecSuccess, errSecItemNotFound:
+            return .migrated
+        default:
+            throw PasswordMigrationError.sourceDeleteFailed(deleteStatus)
+        }
     }
 }
 ```

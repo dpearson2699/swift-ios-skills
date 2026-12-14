@@ -1,0 +1,1 @@
+Auditing FaceGroupAnalyzer IDs, clustering state, coordinate origin, and cleanup

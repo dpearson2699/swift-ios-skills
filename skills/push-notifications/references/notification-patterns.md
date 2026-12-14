@@ -28,36 +28,10 @@ struct MyApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var router = DeepLinkRouter.shared
 
-    init() {
-        // Set delegate as early as possible so no notifications are missed.
-        // App.init runs before application(_:didFinishLaunchingWithOptions:).
-        UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
-    }
-
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootView()
                 .environment(router)
-                .task { await setupNotifications() }
-        }
-    }
-
-    private func setupNotifications() async {
-        registerNotificationCategories()
-
-        let center = UNUserNotificationCenter.current()
-        let settings = await center.notificationSettings()
-
-        if settings.authorizationStatus == .notDetermined {
-            _ = try? await center.requestAuthorization(
-                options: [.alert, .sound, .badge]
-            )
-        }
-
-        // APNs registration is independent from alert authorization. If the
-        // user denies alerts, remote notifications can still arrive silently.
-        await MainActor.run {
-            UIApplication.shared.registerForRemoteNotifications()
         }
     }
 }
@@ -71,8 +45,9 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        // Delegate may also be set here if not set in App.init.
-        // Setting in App.init is preferred because it runs earlier.
+        UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
+        registerNotificationCategories()
+        application.registerForRemoteNotifications()
         return true
     }
 
@@ -81,7 +56,6 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
     ) {
         let token = deviceToken.map { String(format: "%02x", $0) }.joined()
-        print("APNs device token: \(token)")
 
         // Always send token to server -- tokens can change between launches.
         Task { @MainActor in
@@ -93,14 +67,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFailToRegisterForRemoteNotificationsWithError error: Error
     ) {
-        #if targetEnvironment(simulator)
-        // Simulator can simulate pushes with .apns files or simctl, but it
-        // does not register with APNs for a real device token.
-        print("Simulator: APNs device-token registration is unavailable.")
-        #else
         print("APNs registration failed: \(error.localizedDescription)")
-        // Log to your analytics/crash reporting service
-        #endif
     }
 
     // Silent push / background notification handler
@@ -115,106 +82,143 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 
 ## Full UNUserNotificationCenterDelegate
 
+Install the delegate before launch completes. Keep framework objects and
+`userInfo` inside the callback. Move only typed actions and routes across
+isolation boundaries. Supply `NavigationState`, `MessageService`,
+`WorkoutService` and `NotificationAnalytics` in the app. Authorize
+each action for the current account and make retries safe.
+
 ```swift
+import UserNotifications
+
 @MainActor
 final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationDelegate()
 
-    private override init() { super.init() }
+    private enum ActionPayload: Sendable {
+        case reply(chatId: String, text: String)
+        case like(messageId: String)
+        case markRead(chatId: String)
+        case startWorkout(workoutId: String)
+        case skipWorkout(workoutId: String)
+    }
 
-    /// Called when a notification arrives while the app is in the foreground.
-    /// Return which presentation options to use. Without this method,
-    /// foreground notifications are silently suppressed.
-    func userNotificationCenter(
+    private override init() {
+        super.init()
+    }
+
+    nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        let userInfo = notification.request.content.userInfo
-
-        // Example: suppress banner for the chat screen the user is already viewing
-        if let chatId = userInfo["chatId"] as? String,
-           NavigationState.shared.currentChatId == chatId {
-            // Still update badge/list but do not show a banner
-            return [.badge, .list, .sound]
-        }
-
-        return [.banner, .sound, .badge, .list]
+        let content = notification.request.content
+        let chatId = content.categoryIdentifier == "MESSAGE_CATEGORY"
+            ? content.userInfo["chatId"] as? String : nil
+        return await presentationOptions(forChatId: chatId)
     }
 
-    /// Called when the user taps the notification or a notification action button.
-    func userNotificationCenter(
+    nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let userInfo = response.notification.request.content.userInfo
-        let categoryIdentifier = response.notification.request.content.categoryIdentifier
+        let content = response.notification.request.content
+        let category = content.categoryIdentifier
 
         switch response.actionIdentifier {
         case UNNotificationDefaultActionIdentifier:
-            await routeNotificationTap(category: categoryIdentifier, userInfo: userInfo)
+            if let destination = Self.destination(category: category, userInfo: content.userInfo) {
+                await DeepLinkRouter.shared.navigate(to: destination)
+            }
 
         case UNNotificationDismissActionIdentifier:
-            // User swiped away the notification. Only fires if the category
-            // was created with .customDismissAction option.
-            break
+            let messageId = content.userInfo["messageId"] as? String
+            await recordDismissal(category: category, messageId: messageId)
 
         default:
-            // Custom action button
-            await handleAction(
-                response.actionIdentifier,
-                category: categoryIdentifier,
-                response: response,
-                userInfo: userInfo
-            )
+            if let action = Self.actionPayload(
+                actionIdentifier: response.actionIdentifier,
+                category: category,
+                response: response
+            ) {
+                await handleAction(action)
+            }
         }
     }
 
-    // MARK: - Routing
+    private func presentationOptions(forChatId chatId: String?) -> UNNotificationPresentationOptions {
+        if let chatId, NavigationState.shared.currentChatId == chatId {
+            return [.badge, .list, .sound]
+        }
+        return [.banner, .sound, .badge, .list]
+    }
 
-    private func routeNotificationTap(
+    private func recordDismissal(category: String, messageId: String?) async {
+        await NotificationAnalytics.shared.recordDismissal(
+            category: category,
+            messageId: messageId
+        )
+    }
+
+    private func handleAction(_ action: ActionPayload) async {
+        switch action {
+        case .reply(let chatId, let text):
+            await MessageService.shared.sendReply(text: text, chatId: chatId)
+        case .like(let messageId):
+            await MessageService.shared.likeMessage(id: messageId)
+        case .markRead(let chatId):
+            await MessageService.shared.markAsRead(chatId: chatId)
+        case .startWorkout(let workoutId):
+            DeepLinkRouter.shared.navigate(to: .workout(id: workoutId))
+        case .skipWorkout(let workoutId):
+            await WorkoutService.shared.skipWorkout(id: workoutId)
+        }
+    }
+
+    nonisolated private static func destination(
         category: String,
         userInfo: [AnyHashable: Any]
-    ) async {
+    ) -> AppDestination? {
         switch category {
         case "MESSAGE_CATEGORY":
-            guard let chatId = userInfo["chatId"] as? String else { return }
-            DeepLinkRouter.shared.navigate(to: .chat(id: chatId))
-
+            guard let chatId = userInfo["chatId"] as? String, !chatId.isEmpty else { return nil }
+            return .chat(id: chatId)
         case "WORKOUT_CATEGORY":
-            guard let workoutId = userInfo["workoutId"] as? String else { return }
-            DeepLinkRouter.shared.navigate(to: .workout(id: workoutId))
-
+            guard let workoutId = userInfo["workoutId"] as? String, !workoutId.isEmpty else { return nil }
+            return .workout(id: workoutId)
         default:
-            // Unknown category -- open the app to its default state
-            break
+            return nil
         }
     }
 
-    private func handleAction(
-        _ actionIdentifier: String,
+    nonisolated private static func actionPayload(
+        actionIdentifier: String,
         category: String,
-        response: UNNotificationResponse,
-        userInfo: [AnyHashable: Any]
-    ) async {
+        response: UNNotificationResponse
+    ) -> ActionPayload? {
+        let userInfo = response.notification.request.content.userInfo
         switch (category, actionIdentifier) {
         case ("MESSAGE_CATEGORY", "REPLY_ACTION"):
             guard let textResponse = response as? UNTextInputNotificationResponse,
-                  let chatId = userInfo["chatId"] as? String else { return }
-            await MessageService.shared.sendReply(
-                text: textResponse.userText,
-                chatId: chatId
-            )
-
+                  let chatId = userInfo["chatId"] as? String, !chatId.isEmpty else {
+                return nil
+            }
+            let text = textResponse.userText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            return .reply(chatId: chatId, text: text)
         case ("MESSAGE_CATEGORY", "LIKE_ACTION"):
-            guard let messageId = userInfo["messageId"] as? String else { return }
-            await MessageService.shared.likeMessage(id: messageId)
-
+            guard let messageId = userInfo["messageId"] as? String, !messageId.isEmpty else { return nil }
+            return .like(messageId: messageId)
         case ("MESSAGE_CATEGORY", "MARK_READ_ACTION"):
-            guard let chatId = userInfo["chatId"] as? String else { return }
-            await MessageService.shared.markAsRead(chatId: chatId)
-
+            guard let chatId = userInfo["chatId"] as? String, !chatId.isEmpty else { return nil }
+            return .markRead(chatId: chatId)
+        case ("WORKOUT_CATEGORY", "START_WORKOUT_ACTION"):
+            guard let workoutId = userInfo["workoutId"] as? String, !workoutId.isEmpty else { return nil }
+            return .startWorkout(workoutId: workoutId)
+        case ("WORKOUT_CATEGORY", "SKIP_WORKOUT_ACTION"):
+            guard let workoutId = userInfo["workoutId"] as? String, !workoutId.isEmpty else { return nil }
+            return .skipWorkout(workoutId: workoutId)
         default:
-            break
+            return nil
         }
     }
 }
@@ -222,9 +226,27 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
 
 ## Deep Link Router
 
-An `@Observable` router that bridges notification taps to SwiftUI navigation. The router holds a pending destination that the view layer observes and consumes.
+Use the same router for incoming taps and the SwiftUI root. This single
+window example consumes the most recent pending route, including one
+received before the view appeared. For multiple windows, select the
+destination scene before mutating its path.
 
 ```swift
+import Observation
+import SwiftUI
+
+enum AppTab: Hashable {
+    case home
+    case chat
+}
+
+enum AppDestination: Hashable, Sendable {
+    case chat(id: String)
+    case workout(id: String)
+    case profile(userId: String)
+    case settings
+}
+
 @Observable
 @MainActor
 final class DeepLinkRouter {
@@ -237,40 +259,32 @@ final class DeepLinkRouter {
     }
 }
 
-enum AppDestination: Hashable {
-    case chat(id: String)
-    case workout(id: String)
-    case profile(userId: String)
-    case settings
-}
-
-// In the root view:
 struct RootView: View {
     @Environment(DeepLinkRouter.self) private var router
-    @State private var selectedTab: Tab = .home
+    @State private var selectedTab: AppTab = .home
     @State private var homePath = NavigationPath()
     @State private var chatPath = NavigationPath()
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            Tab("Home", systemImage: "house", value: .home) {
+            Tab("Home", systemImage: "house", value: AppTab.home) {
                 NavigationStack(path: $homePath) {
                     HomeView()
-                        .navigationDestination(for: AppDestination.self) { dest in
-                            destinationView(for: dest)
+                        .navigationDestination(for: AppDestination.self) { destination in
+                            destinationView(for: destination)
                         }
                 }
             }
-            Tab("Chat", systemImage: "message", value: .chat) {
+            Tab("Chat", systemImage: "message", value: AppTab.chat) {
                 NavigationStack(path: $chatPath) {
                     ChatListView()
-                        .navigationDestination(for: AppDestination.self) { dest in
-                            destinationView(for: dest)
+                        .navigationDestination(for: AppDestination.self) { destination in
+                            destinationView(for: destination)
                         }
                 }
             }
         }
-        .onChange(of: router.pendingDestination) { _, destination in
+        .onChange(of: router.pendingDestination, initial: true) { _, destination in
             guard let destination else { return }
             handleDeepLink(destination)
             router.pendingDestination = nil
@@ -283,11 +297,7 @@ struct RootView: View {
             selectedTab = .chat
             chatPath = NavigationPath()
             chatPath.append(destination)
-        case .workout:
-            selectedTab = .home
-            homePath = NavigationPath()
-            homePath.append(destination)
-        case .profile, .settings:
+        case .workout, .profile, .settings:
             selectedTab = .home
             homePath = NavigationPath()
             homePath.append(destination)
@@ -484,17 +494,21 @@ final class TokenService {
 
 ## Category Registration
 
-Register categories at app launch, before any notification arrives. Calling `setNotificationCategories` replaces the entire set, so register all categories in one call.
+Register all categories together at launch. `setNotificationCategories` replaces the entire set. Use `hiddenPreviewsBodyPlaceholder` for text shown when previews are hidden.
 
 ```swift
 func registerNotificationCategories() {
-    // Message category
     let replyAction = UNTextInputNotificationAction(
         identifier: "REPLY_ACTION",
         title: "Reply",
         options: [],
         textInputButtonTitle: "Send",
         textInputPlaceholder: "Type a reply..."
+    )
+    let likeAction = UNNotificationAction(
+        identifier: "LIKE_ACTION",
+        title: "Like",
+        options: []
     )
     let markReadAction = UNNotificationAction(
         identifier: "MARK_READ_ACTION",
@@ -503,13 +517,12 @@ func registerNotificationCategories() {
     )
     let messageCategory = UNNotificationCategory(
         identifier: "MESSAGE_CATEGORY",
-        actions: [replyAction, markReadAction],
+        actions: [replyAction, likeAction, markReadAction],
         intentIdentifiers: [],
-        categorySummaryFormat: "%u more messages from %@",
+        hiddenPreviewsBodyPlaceholder: String(localized: "%u new messages"),
         options: [.customDismissAction]
     )
 
-    // Workout category
     let startAction = UNNotificationAction(
         identifier: "START_WORKOUT_ACTION",
         title: "Start",
@@ -538,10 +551,15 @@ func registerNotificationCategories() {
 
 ### Simulator Limitations
 
-- **Remote notifications cannot be received** via APNs on the simulator.
-- **Drag-and-drop `.apns` files** onto the simulator to simulate remote notifications.
-- **Local notifications** work normally on the simulator.
-- `didFailToRegisterForRemoteNotificationsWithError` always fires on the simulator.
+- For local presentation tests, drop a `.apns` file onto Simulator or use
+  `simctl push`. Neither tests the network, entitlement, token or APNs provider.
+- [Apple added sandbox registration in Xcode 14](https://sosumi.ai/documentation/xcode-release-notes/xcode-14-release-notes)
+  for iOS 16 Simulator on macOS 13 on Apple silicon or T2 Macs. A supported
+  simulator receives a sandbox token specific to the simulator and host.
+  Send it to `api.sandbox.push.apple.com` through the provider.
+- For a failed registration check the host, runtime, signing and connectivity.
+  Test service extensions with an actual remote push. Verify release behavior,
+  background delivery and hardware-specific features on a physical device.
 
 ### Simulating Remote Notifications
 

@@ -1,13 +1,13 @@
 ---
 name: realitykit
-description: "Build iOS augmented reality and 3D experiences with RealityKit and ARKit. Use when adding RealityView content, loading entities or USDZ models, anchoring objects to planes or world positions, distinguishing entity hit tests from ARKit real-world raycasts, handling AR camera availability, world tracking, scene updates, or RealityKit entity gestures and interactions."
+description: "Build iOS augmented reality and 3D experiences with RealityKit and ARKit. Use when rendering RealityView scenes, loading entities or USDZ models, anchoring to planes or world positions, running entity hit tests or ARKit raycasts, handling world tracking and entity gestures, or building iOS 27+ Compute Graph GPU simulations. Use usdkit for OpenUSD authoring and USDZ packaging."
 ---
 
 # RealityKit
 
 Build AR experiences on iOS using RealityKit for rendering and ARKit for world
 tracking. Covers `RealityView`, entity management, raycasting, scene
-understanding, and gesture-based interactions. Targets Swift 6.3 / iOS 26+.
+understanding, and gesture-based interactions. Targets Swift 6.4 / iOS 26+ (with iOS 27+ Compute Graph integration in [references/compute-graph.md](references/compute-graph.md)).
 
 ## Contents
 
@@ -67,7 +67,7 @@ import RealityKit
 
 struct ARExperienceView: View {
     var body: some View {
-        RealityView { (content: RealityViewCameraContent) in
+        RealityView { content in
             if !ARWorldTrackingConfiguration.isSupported {
                 content.camera = .virtual
             }
@@ -233,7 +233,11 @@ shape and `InputTargetComponent` for input targeting.
 
 ### Drag Gesture on Entities
 
+On iOS, [unproject the drag location](https://sosumi.ai/documentation/realitykit/entitytargetvalue/unproject(_:to:)) into scene coordinates and set the position in that same space. Ignore a failed projection. Use a plane raycast if placement must stay on a detected surface.
+
 ```swift
+import SwiftUI
+import RealityKit
 struct DraggableARView: View {
     var body: some View {
         RealityView { content in
@@ -253,13 +257,8 @@ struct DraggableARView: View {
             DragGesture()
                 .targetedToAnyEntity()
                 .onChanged { value in
-                    let entity = value.entity
-                    guard let parent = entity.parent else { return }
-                    entity.position = value.convert(
-                        value.location3D,
-                        from: .local,
-                        to: parent
-                    )
+                    guard let point = value.unproject(\.location, to: .scene) else { return }
+                    value.entity.setPosition(point, relativeTo: nil)
                 }
         )
     }
@@ -274,6 +273,16 @@ Subscribe to `SceneEvents.Update` for continuous scene work rather than driving
 RealityKit with a SwiftUI timer. Keep the subscription alive and use
 `event.deltaTime`; see [Entity Animations](references/realitykit-patterns.md#entity-animations).
 
+### GPU Particle and Compute Simulations (iOS 27+)
+
+For programmable GPU particle effects or custom node-graph simulations beyond
+`ParticleEmitterComponent`, import both `RealityKit` and `ComputeGraph`, load a
+`ComputeGraphResource(contentsOf:bundle:)` asynchronously, and attach
+`ComputeGraphComponent(resource:)` to an entity. Load
+[references/compute-graph.md](references/compute-graph.md) for
+`ComputeGraphComponent`, `ComputeGraphRuntimeComponent`, shared uniforms, and
+standalone Metal `ComputeGraphSimulation` pipelines.
+
 ### Platform Boundaries
 
 On visionOS, ARKit provides a different API surface with `ARKitSession`,
@@ -286,9 +295,13 @@ For iOS architecture or migration notes, gate AR with
 `RealityViewCameraContent`, and build scenes from `Entity`/`ModelEntity` placed
 with `AnchorEntity`.
 
-**Handoffs:** `CollisionComponent` + `InputTargetComponent` handle RealityKit
-interaction; `AccessibilityComponent` handles entity accessibility metadata;
-detailed SwiftUI gestures and VoiceOver/Switch Control policy belong to siblings.
+Handle RealityKit interaction with `CollisionComponent` and
+`InputTargetComponent`, and attach entity accessibility metadata with
+`AccessibilityComponent`, while leaving detailed SwiftUI gestures and
+VoiceOver/Switch Control policy to sibling skills. For OpenUSD scene authoring,
+layer composition, variants, USDZ packaging, or bridging a live `USDStage` via
+`USDStageComponent`, use the sibling `usdkit` skill, keeping `realitykit` for
+static USDZ loading, AR tracking, anchoring, and rendering.
 
 Treat existing `SCNView`/`SCNNode` work as either a separate SceneKit path or an
 explicit migration to RealityKit, not a mixed scene graph.
@@ -415,6 +428,7 @@ struct ARContainerView: View {
 ## References
 
 - Read [references/realitykit-patterns.md](references/realitykit-patterns.md) for physics, animations, lighting, ECS, accessibility, and performance patterns.
+- Read [references/compute-graph.md](references/compute-graph.md) for iOS 27+ `ComputeGraph` GPU particle/compute simulations (`ComputeGraphComponent`, `ComputeGraphResource`, `ComputeGraphRuntimeComponent`, and standalone Metal `ComputeGraphSimulation`).
 - [RealityKit framework](https://sosumi.ai/documentation/realitykit)
 - [RealityView](https://sosumi.ai/documentation/realitykit/realityview)
 - [RealityViewCameraContent](https://sosumi.ai/documentation/realitykit/realityviewcameracontent)
@@ -422,6 +436,9 @@ struct ARContainerView: View {
 - [Entity](https://sosumi.ai/documentation/realitykit/entity)
 - [ModelEntity](https://sosumi.ai/documentation/realitykit/modelentity)
 - [AnchorEntity](https://sosumi.ai/documentation/realitykit/anchorentity)
+- [Compute Graph](https://sosumi.ai/documentation/computegraph)
+- [ComputeGraphComponent](https://sosumi.ai/documentation/realitykit/computegraphcomponent)
+- [ComputeGraphResource](https://sosumi.ai/documentation/realitykit/computegraphresource)
 - [ARKit framework](https://sosumi.ai/documentation/arkit)
 - [ARKit in iOS](https://sosumi.ai/documentation/arkit/arkit-in-ios)
 - [Verifying Device Support and User Permission](https://sosumi.ai/documentation/arkit/verifying-device-support-and-user-permission)

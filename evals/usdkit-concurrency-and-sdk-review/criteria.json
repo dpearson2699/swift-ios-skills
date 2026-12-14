@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent catches non-Sendable USDKit handles, missing EditTarget(layer:) initializer in iOS 27.2, deprecated Int subscripts, dropped ObservationToken, and visionOS-only coordinateSpace.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Non-Sendable actor isolation",
+      "description": "Flags passing `USDStage` or `USDPrim` into `Task.detached` because `USDStage`, `USDLayer`, and `USDPrim` are explicitly non-`Sendable` and must stay confined to one actor, passing only `Sendable` values (`URL`, `USDLayer.Path`, `USDToken`, or exported `Data`) across actor boundaries.",
+      "max_score": 25
+    },
+    {
+      "name": "No EditTarget(layer:) initializer",
+      "description": "Flags `USDStage.EditTarget(layer:)` as unavailable in the iOS 27.2 SDK and recommends `sessionLayer` in `USDStage.open(_:sessionLayer:options:)`, `variantSet.withEditTarget`, or direct `USDLayer` authoring.",
+      "max_score": 20
+    },
+    {
+      "name": "Deprecated Int subscript",
+      "description": "Flags `Int` (and `UInt`) attribute subscripts as deprecated in `USDKit` and replaces them with fixed-width integer types (`Int32` or `Int64`).",
+      "max_score": 15
+    },
+    {
+      "name": "Retained ObservationToken",
+      "description": "Flags discarding the `USDStage.ObservationToken` returned by `addObserver`, noting that releasing it immediately unregisters the observer.",
+      "max_score": 20
+    },
+    {
+      "name": "visionOS-only coordinateSpace",
+      "description": "Flags `USDStageComponent.coordinateSpace(on:at:timeCode:)` as visionOS 27.0+ only and unavailable on iOS.",
+      "max_score": 20
+    }
+  ]
+}

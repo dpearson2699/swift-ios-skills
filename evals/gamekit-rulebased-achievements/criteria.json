@@ -33,8 +33,8 @@
       "max_score": 15
     },
     {
-      "name": "Challenge compose return shape",
-      "description": "Treats `challengeComposeController(withMessage:players:completion:)` as returning a view controller to present, not an optional to unwrap.",
+      "name": "Challenge migration and return type",
+      "description": "Uses GKChallengeDefinition and GKAccessPoint for iOS 26+ challenges. Identifies the legacy challengeComposeController(withMessage:players:completion:) as deprecated with a nonoptional return value.",
       "max_score": 10
     }
   ]

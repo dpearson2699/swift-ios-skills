@@ -1,0 +1,36 @@
+{
+  "context": "Evaluates whether the agent implements a local NowPlaying MediaSession with @Observable @MainActor conformance, MusicContent post-init mutations, async Artwork, event-driven MediaPlaybackSnapshot, enabled MediaCommand states, and clean audio lifecycle.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Observable MainActor representable",
+      "description": "Conforms an `@Observable @MainActor` type to `MediaSessionRepresentable` and strongly retains the `MediaSession` instance until deactivation.",
+      "max_score": 20
+    },
+    {
+      "name": "MusicContent metadata setup",
+      "description": "Constructs `MusicContent` with core initializer arguments and assigns mutable properties such as `isExplicit` or `genre` after initialization rather than passing them to `init`.",
+      "max_score": 15
+    },
+    {
+      "name": "Async artwork and snapshot",
+      "description": "Loads artwork on demand with `Artwork(id:artworkProvider:)` returning `ArtworkRepresentation` and provides `MediaPlaybackSnapshot` with `state`, `elapsedTime`, and `timestamp` at state or seek boundaries without a 1-second polling timer.",
+      "max_score": 20
+    },
+    {
+      "name": "Commands and enabled states",
+      "description": "Declares `MediaCommand` actions (including play, pause, next, previous, and seek) and chains `.enabled(_:)` for conditional queue controls.",
+      "max_score": 15
+    },
+    {
+      "name": "Audio session and teardown",
+      "description": "Enables `UIBackgroundModes` `audio` and configures `AVAudioSession` `.playback` before requesting primary status via `requestToBecomeApplicationPrimary()`, and clears the `MediaSession` reference (`nil`) on teardown.",
+      "max_score": 15
+    },
+    {
+      "name": "Single Now Playing stack",
+      "description": "Uses `NowPlaying` exclusively on the local playback path without mixing in `MPNowPlayingInfoCenter` or `MPRemoteCommandCenter`.",
+      "max_score": 15
+    }
+  ]
+}

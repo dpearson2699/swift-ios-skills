@@ -27,7 +27,7 @@ ensuring only one execution context accesses the protected value at a time.
 ```swift
 import Synchronization
 
-class ImageCache: Sendable {
+final class ImageCache: Sendable {
     let storage = Mutex<[String: UIImage]>([:])
 
     func image(forKey key: String) -> UIImage? {

@@ -269,61 +269,125 @@ The extension's `Info.plist` must declare which notification categories it handl
 
 ### View Controller Implementation
 
+Isolate the UIKit controller's conformance to the main actor. Load and
+prepare images off the main actor. Use a client configured in the
+extension's process for authenticated, bounded requests. When it cannot
+handle the action locally, forward it before starting work. Once a
+request starts, avoid replaying it in the host app on an uncertain result.
+
 ```swift
 import UIKit
 import UserNotifications
 import UserNotificationsUI
 
-class NotificationViewController: UIViewController, UNNotificationContentExtension {
-    @IBOutlet weak var titleLabel: UILabel!
-    @IBOutlet weak var bodyLabel: UILabel!
-    @IBOutlet weak var imageView: UIImageView!
+protocol ExtensionMessageClient: Sendable {
+    func sendReply(text: String, chatId: String) async throws
+    func likeMessage(id: String) async throws
+}
+
+final class NotificationViewController: UIViewController, @MainActor UNNotificationContentExtension {
+    @IBOutlet private weak var titleLabel: UILabel?
+    @IBOutlet private weak var bodyLabel: UILabel?
+    @IBOutlet private weak var statusLabel: UILabel?
+    @IBOutlet private weak var imageView: UIImageView?
+
+    var messageClient: (any ExtensionMessageClient)?
+    private var imageLoadTask: Task<Void, Never>?
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        imageLoadTask?.cancel()
+        imageLoadTask = nil
+    }
 
     func didReceive(_ notification: UNNotification) {
         let content = notification.request.content
-        titleLabel.text = content.title
-        bodyLabel.text = content.body
+        titleLabel?.text = content.title
+        bodyLabel?.text = content.body
+        statusLabel?.text = nil
 
-        // Display the first attachment
-        if let attachment = content.attachments.first,
-           attachment.url.startAccessingSecurityScopedResource() {
-            defer { attachment.url.stopAccessingSecurityScopedResource() }
-            if let data = try? Data(contentsOf: attachment.url) {
-                imageView.image = UIImage(data: data)
-            }
+        imageLoadTask?.cancel()
+        imageView?.image = nil
+
+        guard let attachmentURL = content.attachments.first?.url else { return }
+        imageLoadTask = Task { [weak self] in
+            let image = await Self.loadAttachmentImage(from: attachmentURL)
+            guard !Task.isCancelled else { return }
+            self?.imageView?.image = image
         }
     }
 
-    /// Called when the user taps a notification action while the content
-    /// extension is visible.
     func didReceive(
         _ response: UNNotificationResponse,
         completionHandler completion: @escaping (UNNotificationContentExtensionResponseOption) -> Void
     ) {
+        let content = response.notification.request.content
+        guard content.categoryIdentifier == "MESSAGE_CATEGORY" else {
+            completion(.dismissAndForwardAction)
+            return
+        }
+        let userInfo = content.userInfo
+        let chatId = userInfo["chatId"] as? String
+        let messageId = userInfo["messageId"] as? String
+        let replyText = (response as? UNTextInputNotificationResponse)?.userText
+
         switch response.actionIdentifier {
-        case "LIKE_ACTION":
-            // Update UI to show "liked" state
-            animateLikeConfirmation()
-            // Dismiss after a short delay
-            Task {
-                try? await Task.sleep(for: .seconds(0.5))
-                completion(.dismiss)
+        case "REPLY_ACTION":
+            guard let replyText else {
+                completion(.dismissAndForwardAction)
+                return
+            }
+            let trimmedReply = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedReply.isEmpty else {
+                completion(.doNotDismiss)
+                return
+            }
+            guard let chatId, !chatId.isEmpty, let messageClient else {
+                completion(.dismissAndForwardAction)
+                return
+            }
+            statusLabel?.text = "Sending reply..."
+            Task { [weak self] in
+                do {
+                    try await messageClient.sendReply(text: trimmedReply, chatId: chatId)
+                    self?.statusLabel?.text = "Reply sent"
+                    completion(.dismiss)
+                } catch {
+                    self?.statusLabel?.text = "Could not send reply"
+                    completion(.doNotDismiss)
+                }
             }
 
-        case "REPLY_ACTION":
-            if let textResponse = response as? UNTextInputNotificationResponse {
-                // Handle reply inline without opening the app
-                showReplySentConfirmation(text: textResponse.userText)
-                Task {
-                    try? await Task.sleep(for: .seconds(1.0))
+        case "LIKE_ACTION":
+            guard let messageId, !messageId.isEmpty, let messageClient else {
+                completion(.dismissAndForwardAction)
+                return
+            }
+            Task { [weak self] in
+                do {
+                    try await messageClient.likeMessage(id: messageId)
+                    self?.statusLabel?.text = "Liked"
                     completion(.dismiss)
+                } catch {
+                    self?.statusLabel?.text = "Could not like message"
+                    completion(.doNotDismiss)
                 }
             }
 
         default:
-            // Forward to the app's notification delegate
             completion(.dismissAndForwardAction)
         }
+    }
+
+    @concurrent
+    private static func loadAttachmentImage(from url: URL) async -> UIImage? {
+        guard url.startAccessingSecurityScopedResource() else { return nil }
+        defer { url.stopAccessingSecurityScopedResource() }
+        guard let data = try? Data(contentsOf: url),
+              let image = UIImage(data: data) else {
+            return nil
+        }
+        return image.preparingForDisplay() ?? image
     }
 }
 ```
@@ -338,18 +402,39 @@ class NotificationViewController: UIViewController, UNNotificationContentExtensi
 
 ### Media Playback in Notifications
 
-The content extension can play audio or video. Implement `mediaPlayPauseButtonType` and `mediaPlayPauseButtonFrame` for a system-provided play/pause button.
+The content extension can play audio or video. Implement `mediaPlayPauseButtonType` and `mediaPlayPauseButtonFrame` on a `@MainActor UNNotificationContentExtension` controller for a system-provided play/pause button, and release security-scoped attachment access when replacing media or disappearing.
 
 ```swift
-class MediaNotificationViewController: UIViewController, UNNotificationContentExtension {
-    var player: AVPlayer?
+import AVFoundation
+import UIKit
+import UserNotifications
+import UserNotificationsUI
 
-    override var mediaPlayPauseButtonType: UNNotificationContentExtensionMediaPlayPauseButtonType {
-        return .overlay  // .none, .default, .overlay
+final class MediaNotificationViewController: UIViewController, @MainActor UNNotificationContentExtension {
+    private var player: AVPlayer?
+    private var playerLayer: AVPlayerLayer?
+    private var activeAttachmentURL: URL?
+
+    var mediaPlayPauseButtonType: UNNotificationContentExtensionMediaPlayPauseButtonType {
+        .overlay
     }
 
-    override var mediaPlayPauseButtonFrame: CGRect {
-        return CGRect(x: 0, y: 0, width: view.bounds.width, height: view.bounds.height)
+    var mediaPlayPauseButtonFrame: CGRect {
+        view.bounds
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        playerLayer?.frame = view.bounds
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        stopMedia()
+    }
+
+    isolated deinit {
+        stopMedia()
     }
 
     func mediaPlay() {
@@ -361,35 +446,73 @@ class MediaNotificationViewController: UIViewController, UNNotificationContentEx
     }
 
     func didReceive(_ notification: UNNotification) {
-        guard let attachment = notification.request.content.attachments.first,
-              attachment.url.startAccessingSecurityScopedResource() else { return }
+        stopMedia()
 
-        let playerItem = AVPlayerItem(url: attachment.url)
-        player = AVPlayer(playerItem: playerItem)
+        guard let url = notification.request.content.attachments.first?.url,
+              url.startAccessingSecurityScopedResource() else {
+            return
+        }
+        activeAttachmentURL = url
 
+        let player = AVPlayer(playerItem: AVPlayerItem(url: url))
         let playerLayer = AVPlayerLayer(player: player)
         playerLayer.frame = view.bounds
         view.layer.addSublayer(playerLayer)
+
+        self.player = player
+        self.playerLayer = playerLayer
+    }
+
+    private func stopMedia() {
+        player?.pause()
+        player = nil
+        playerLayer?.removeFromSuperlayer()
+        playerLayer = nil
+        if let activeAttachmentURL {
+            activeAttachmentURL.stopAccessingSecurityScopedResource()
+            self.activeAttachmentURL = nil
+        }
     }
 }
 ```
 
 ### Interactive Custom UI
 
-With `UNNotificationExtensionUserInteractionEnabled` set to `true`, the content extension supports gesture recognizers, buttons, and other interactive elements.
+With `UNNotificationExtensionUserInteractionEnabled` set to `true`, the content extension supports gesture recognizers, buttons, and other interactive elements. Inject your extension-side `RatingClient` so star selection reverts when submission fails.
 
 ```swift
-class InteractiveNotificationViewController: UIViewController, UNNotificationContentExtension {
+import UIKit
+import UserNotifications
+import UserNotificationsUI
+
+protocol RatingClient: Sendable {
+    func submitRating(_ rating: Int, forItemId itemId: String) async throws
+}
+
+final class InteractiveNotificationViewController: UIViewController, @MainActor UNNotificationContentExtension {
+    var ratingClient: (any RatingClient)?
     private var ratingStars: [UIButton] = []
     private var selectedRating = 0
+    private var itemId: String?
+    private var submitTask: Task<Void, Never>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         setupRatingUI()
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        submitTask?.cancel()
+        submitTask = nil
+    }
+
     func didReceive(_ notification: UNNotification) {
-        // Configure with notification content
+        submitTask?.cancel()
+        submitTask = nil
+        itemId = notification.request.content.userInfo["itemId"] as? String
+        updateStarSelection(0)
+        ratingStars.forEach { $0.isEnabled = itemId != nil && ratingClient != nil }
     }
 
     private func setupRatingUI() {
@@ -399,10 +522,10 @@ class InteractiveNotificationViewController: UIViewController, UNNotificationCon
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
 
-        for i in 1...5 {
+        for index in 1...5 {
             let button = UIButton(type: .system)
             button.setImage(UIImage(systemName: "star"), for: .normal)
-            button.tag = i
+            button.tag = index
             button.addTarget(self, action: #selector(starTapped(_:)), for: .touchUpInside)
             stack.addArrangedSubview(button)
             ratingStars.append(button)
@@ -414,15 +537,31 @@ class InteractiveNotificationViewController: UIViewController, UNNotificationCon
         ])
     }
 
-    @objc private func starTapped(_ sender: UIButton) {
-        selectedRating = sender.tag
+    private func updateStarSelection(_ rating: Int) {
+        selectedRating = rating
         for (index, button) in ratingStars.enumerated() {
             let imageName = index < selectedRating ? "star.fill" : "star"
             button.setImage(UIImage(systemName: imageName), for: .normal)
         }
-        // Send rating to server
-        Task {
-            await submitRating(selectedRating)
+    }
+
+    @objc private func starTapped(_ sender: UIButton) {
+        guard submitTask == nil, let itemId, !itemId.isEmpty, let ratingClient else { return }
+        let previousRating = selectedRating
+        let rating = sender.tag
+        updateStarSelection(rating)
+
+        ratingStars.forEach { $0.isEnabled = false }
+        submitTask = Task { [weak self] in
+            do {
+                try await ratingClient.submitRating(rating, forItemId: itemId)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.updateStarSelection(previousRating)
+            }
+            guard !Task.isCancelled else { return }
+            self?.submitTask = nil
+            self?.ratingStars.forEach { $0.isEnabled = true }
         }
     }
 }

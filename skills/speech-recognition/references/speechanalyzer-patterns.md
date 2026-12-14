@@ -21,7 +21,7 @@ Before building UI around it, check both device and locale support:
 
 ```swift
 guard SpeechTranscriber.isAvailable,
-      let locale = SpeechTranscriber.supportedLocale(equivalentTo: Locale.current)
+      let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current)
 else {
     // Disable the feature or try DictationTranscriber for compatible devices/locales.
     return
@@ -64,13 +64,18 @@ release unused reservations with `AssetInventory.release(reservedLocale:)`.
 
 ## Transcribing Files
 
-For files, let the analyzer convert the file to a compatible format and finish
-the session after the file is consumed.
+Read the first audio track with the iOS 27 asset provider. To select another track use `provider(from:track:compatibleWith:)`. Use `AVAudioFile` on iOS 26. This example uses the final-only transcription preset.
 
 ```swift
+import AVFoundation
+import Speech
+
+enum TranscriptionError: Error { case unsupportedLocale }
+
 func transcribeFile(at url: URL, locale: Locale) async throws -> AttributedString {
-    guard let supportedLocale = SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
-        throw SpeechError.unsupportedLocale
+    guard SpeechTranscriber.isAvailable,
+          let supportedLocale = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
+        throw TranscriptionError.unsupportedLocale
     }
 
     let transcriber = SpeechTranscriber(
@@ -90,42 +95,66 @@ func transcribeFile(at url: URL, locale: Locale) async throws -> AttributedStrin
         text.append(result.text)
     }
 
-    let file = try AVAudioFile(forReading: url)
-    let lastSampleTime = try await analyzer.analyzeSequence(from: file)
-    if let lastSampleTime {
-        try await analyzer.finalizeAndFinish(through: lastSampleTime)
-    } else {
-        try analyzer.cancelAndFinishNow()
+    do {
+        let lastSampleTime: CMTime?
+        if #available(iOS 27, *) {
+            let provider = try await AssetInputSequenceProvider.provider(
+                from: AVURLAsset(url: url), compatibleWith: [transcriber]
+            )
+            lastSampleTime = try await analyzer.analyzeSequence(provider.analyzerInputs)
+        } else {
+            let file = try AVAudioFile(forReading: url)
+            lastSampleTime = try await analyzer.analyzeSequence(from: file)
+        }
+        if let lastSampleTime {
+            try await analyzer.finalizeAndFinish(through: lastSampleTime)
+        } else {
+            await analyzer.cancelAndFinishNow()
+        }
+        return try await transcript
+    } catch {
+        await analyzer.cancelAndFinishNow()
+        throw error
     }
-
-    return try await transcript
 }
 ```
 
 ## Live Audio
 
-For live audio, create an `AsyncStream<AnalyzerInput>`, convert microphone
-buffers to the analyzer-compatible format, yield them, and consume results in a
-separate task.
+On iOS 27+, authorize the microphone first. Create the provider for the
+selected capture device and the same modules as the analyzer. Start a
+separate task to read `transcriber.results` before sending audio.
 
 ```swift
-let transcriber = SpeechTranscriber(
-    locale: locale,
-    preset: .timeIndexedProgressiveTranscription
-)
-let analyzer = SpeechAnalyzer(modules: [transcriber])
-let audioFormat = await SpeechAnalyzer.bestAvailableAudioFormat(
-    compatibleWith: [transcriber]
-)
-let (inputSequence, inputBuilder) = AsyncStream.makeStream(of: AnalyzerInput.self)
-
-// In the audio-engine tap, convert each AVAudioPCMBuffer to audioFormat first.
-inputBuilder.yield(AnalyzerInput(buffer: convertedBuffer))
+@available(iOS 27, *)
+nonisolated func prepareCapture(
+    device: sending AVCaptureDevice,
+    transcriber: SpeechTranscriber,
+    analyzer: SpeechAnalyzer
+) async throws -> CaptureInputSequenceProvider {
+    let provider = try await CaptureInputSequenceProvider.providerWithSession(
+        from: device, compatibleWith: [transcriber]
+    )
+    try await analyzer.start(inputSequence: provider.analyzerInputs)
+    return provider
+}
 ```
 
-Use `AVAudioConverter` or an existing project audio pipeline for the conversion.
-Do not feed arbitrary input-node formats directly unless they already match a
-compatible analyzer format.
+Manage `provider.captureSession` on a serial, non-main executor. Call
+`startRunning()` to begin capture and `stopRunning()` to stop it.
+The provider configures the default audio session on iOS. To keep an
+existing session use `provider(from:in:compatibleWith:)`. Stopping capture
+alone need not end the input sequence. Release the output, session and
+provider before waiting for end-of-input, or finalize at a known audio time.
+
+For an existing engine on iOS 27+, create `try await AnalyzerInputConverter.converter(compatibleWith: [transcriber])`.
+Yield every element returned by `try converter.convert(buffer, at: audioTime)`
+and then by `try converter.flush()` before finishing the input stream.
+
+On iOS 26, get `await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])`.
+Handle a missing format. Convert microphone buffers with `AVAudioConverter`,
+yield `AnalyzerInput(buffer: convertedBuffer)` into an `AsyncStream`,
+and explicitly finish the analyzer once input ends.
 
 ## Handling Results
 

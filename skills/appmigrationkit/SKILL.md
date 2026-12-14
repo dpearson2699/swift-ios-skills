@@ -1,23 +1,15 @@
 ---
 name: appmigrationkit
-description: "Transfer app data to or from other platforms using AppMigrationKit. Use when implementing system-orchestrated one-time migration between iOS and Android or another platform, building an AppMigrationExtension, packaging transportable resources with ResourcesArchiver, importing resources on the destination device, reporting import progress, handling migration errors and app group cleanup, checking MigrationStatus, or testing migration code with AppMigrationTester."
+description: "Transfer app data between iOS and other platforms using AppMigrationKit. Use when implementing system-orchestrated cross-platform migration, building an AppMigrationExtension, archiving and importing resources with ResourcesArchiver, tracking progress and MigrationStatus, cleaning up App Group staging, or testing migrations with AppMigrationTester."
 ---
 
 # AppMigrationKit
 
-One-time cross-platform data transfer for app resources. Enables apps to
-export data to or import data from another platform (for example, Android)
-during device setup or onboarding. AppMigrationKit APIs are iOS 26.0+ /
-iPadOS 26.0+; the data-container entitlement is iOS 26.1+ / iPadOS 26.1+ /
-Mac Catalyst 26.1+. Swift 6.3.
-
-> **Beta-sensitive.** AppMigrationKit is new in iOS 26 and may change before GM.
-> Re-check current Apple documentation before relying on specific API details.
-
-AppMigrationKit uses an app extension model. The system orchestrates the
-transfer between devices. The app provides an extension conforming to export
-and import protocols, and the system calls that extension at the appropriate
-time. The app itself never manages the network connection between devices.
+Use AppMigrationKit for a one-time transfer between an iPhone or iPad and a
+non-Apple platform such as Android. The system manages the connection and
+invokes your extension during device setup. The containing app reports the
+result during onboarding. Keep transfers between Apple devices on the
+system's existing migration path.
 
 ## Contents
 
@@ -62,6 +54,15 @@ Key types:
 
 ## Setup and Entitlements
 
+### Availability and Platform Scope
+
+Apple lists the framework and its required data-container entitlement from
+iOS and iPadOS 26.1. Individual symbols such as `MigrationStatus` and the
+migration protocols are available in the SDK from 26.0.
+
+AppMigrationKit ignores Mac Catalyst calls. It also has no functionality
+in iOS apps running on Apple silicon Macs or visionOS.
+
 ### Entitlement
 
 The app extension requires the `com.apple.developer.app-migration.data-container-access`
@@ -77,15 +78,18 @@ identifier of the containing app:
 
 No other values are valid. This entitlement grants the extension read access
 to the containing app's data container during export and write access during
-import. The entitlement itself is available on iOS 26.1+, iPadOS 26.1+,
-and Mac Catalyst 26.1+, even though the core AppMigrationKit APIs are
-available on iOS 26.0+ and iPadOS 26.0+.
+import.
 
 ### Extension Target
 
-Add a new App Extension target to the Xcode project. The extension conforms
-to one or more of the migration protocols (`ResourcesExportingWithOptions`,
-`ResourcesExporting`, `ResourcesImporting`).
+Set the App Migration Extension deployment target to iOS 26.1 or later.
+Embed it only in iPhone and iPad builds. Conform to `ResourcesImporting`,
+`ResourcesExporting` or `ResourcesExportingWithOptions` as needed.
+
+In shared code, guard status checks with
+`#if os(iOS) && !targetEnvironment(macCatalyst) && canImport(AppMigrationKit)`
+and `if #available(iOS 26.1, *)`. Keep ordinary onboarding available on earlier
+releases and unsupported platforms.
 
 ## App Migration Extension
 
@@ -218,20 +222,16 @@ app installation but before the app is launchable.
 
 ```swift
 struct MyMigrationExtension: ResourcesImporting {
+    private let importProgress = Progress(totalUnitCount: 1)
+
+    var resourcesImportProgress: Progress { importProgress }
+
     func importResources(
         at importedDataURL: URL,
         request: ResourcesImportRequest
     ) async throws {
-        let sourceVersion = request.sourceVersion
-        let sourceApp = request.sourceAppIdentifier
-
-        // sourceApp.platform        -- e.g., .android
-        // sourceApp.bundleIdentifier -- source app's bundle ID
-        // sourceApp.storeIdentifier  -- e.g., .googlePlay
-
-        // Copy imported files into the app container
+        importProgress.completedUnitCount = 0
         let docsDir = appContainer.documentsDirectory
-
         let userData = importedDataURL.appending(path: "user_data.json")
         if FileManager.default.fileExists(atPath: userData.path()) {
             try FileManager.default.copyItem(
@@ -239,6 +239,7 @@ struct MyMigrationExtension: ResourcesImporting {
                 to: docsDir.appending(path: "user_data.json")
             )
         }
+        importProgress.completedUnitCount = importProgress.totalUnitCount
     }
 }
 ```
@@ -284,7 +285,9 @@ launch:
 
 ```swift
 import AppMigrationKit
+import UIKit
 
+@MainActor
 func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -293,11 +296,12 @@ func application(
         switch status {
         case .success:
             showMigrationSuccessUI()
-            MigrationStatus.clearImportStatus()
         case .failure(let error):
             showMigrationFailureUI(error: error)
-            MigrationStatus.clearImportStatus()
+        @unknown default:
+            break
         }
+        MigrationStatus.clearImportStatus()
     }
     return true
 }
@@ -306,7 +310,7 @@ func application(
 - `MigrationStatus.importStatus` is `nil` if no migration occurred.
 - Call `clearImportStatus()` after handling the result to prevent showing
   the notification on subsequent launches.
-- The enum has two cases: `.success` and `.failure(any Error)`.
+- Handle `.success`, `.failure(any Error)` and any future status before clearing it.
 
 ## Progress Tracking
 
@@ -367,7 +371,7 @@ import AppMigrationKit
 `DeviceToDeviceExportProperties` on the result exposes `uncompressedBytes`,
 `compressedBytes` (nil if not compressible), `sizeEstimate`, and `version`.
 
-See [references/appmigrationkit-patterns.md](references/appmigrationkit-patterns.md) for additional test patterns.
+For migration tests, use the [round-trip, versioning and import recovery recipes](references/appmigrationkit-patterns.md).
 
 ## Common Mistakes
 

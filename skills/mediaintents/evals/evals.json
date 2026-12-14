@@ -1,0 +1,43 @@
+{
+  "skill_name": "mediaintents",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Integrate our iOS 27 podcast app with Siri voice search and playback using MediaIntents and App Intents. Users should be able to say specific episode names, ask to 'play something' vaguely, or hand off a podcast URL, and start playback or queue next.",
+      "expected_output": "An implementation adopting the audio playback use-case group: @AppEntity(schema: .audio.podcastShow) and .audio.podcastEpisode entities, a @UnionValue enum scoped only to supported podcast types, an IntentValueQuery accepting AudioSearch handling .searchQuery, .unspecified (recommendations), and .url, plus @AppIntent(schema: .audio.playAudio) conforming to AudioPlaybackIntent and handling playbackAttributes and queueLocation.",
+      "files": [],
+      "assertions": [
+        "Implements both halves of the audio playback use-case group: an IntentValueQuery taking AudioSearch and an @AppIntent(schema: .audio.playAudio) intent.",
+        "Handles all three AudioSearch.Criteria cases (.searchQuery, .unspecified, and .url), returning recommendations or recent episodes for .unspecified instead of an empty list.",
+        "Defines podcast entities with @AppEntity(schema: .audio.podcastShow) and/or .audio.podcastEpisode and scopes @UnionValue to only the podcast cases the app supports.",
+        "Uses AudioPlaybackIntent rather than deprecated AudioStartingIntent and supports PlaybackAttributes and QueueInsertionLocation (.next/.tail) parameters.",
+        "Uses the iOS 27 audio schema for playback and avoids the deprecated AudioSearch(criteria:spotlightSearchResults:) initializer."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Review this iOS 27.2 media intents plan: our audiobook and video app implements @AppIntent(schema: .books.playAudiobook) without an IntentValueQuery, conforms PlayAudioIntent to AudioStartingIntent, and adds a VideoSearch IntentValueQuery targeting iOS 27.0. What must change? We compile the same audio schemas into watchOS 27.2 and tvOS 27.2 targets. Is that supported?",
+      "expected_output": "A review flagging every API/availability error: replace deprecated .books.playAudiobook with .audio.playAudio + .audio.audiobook, require the paired IntentValueQuery taking AudioSearch for the playback use-case group, replace deprecated AudioStartingIntent with AudioPlaybackIntent, and note that VideoSearch requires iOS 27.3+ (unavailable in iOS 27.0–27.2).",
+      "files": [],
+      "assertions": [
+        "Flags .books.playAudiobook as deprecated in iOS 27 and recommends @AppIntent(schema: .audio.playAudio) with @AppEntity(schema: .audio.audiobook).",
+        "Flags missing IntentValueQuery as breaking the audio playback use-case group (which triggers an Xcode build warning).",
+        "Flags AudioStartingIntent as deprecated and recommends AudioPlaybackIntent.",
+        "States that VideoSearch requires an SDK declaring the symbol and can only run on iOS 27.3+.",
+        "Notes that App Intents .audio schemas are unavailable on watchOS and tvOS."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "We want Siri to play songs from our app and handle follow-ups like adding the currently playing song to the library, show custom interactive Lock Screen playback controls with artwork, and let users configure a Home Screen widget for their favorite playlist. Which pieces belong in MediaIntents versus sibling frameworks, and how does the currently playing track connect Lock Screen playback back to Siri?",
+      "expected_output": "A boundary-aware architecture separating Siri voice search/playback (MediaIntents AudioSearch + .audio.playAudio), Lock Screen playback metadata and transport controls (NowPlaying MediaSession + appEntityIdentifiers bridge), and configurable Home Screen widgets (App Intents WidgetConfigurationIntent + WidgetKit), without implementing widgets or Lock Screen sessions inside MediaIntents.",
+      "files": [],
+      "assertions": [
+        "Assigns Siri voice search and playback initiation to MediaIntents (AudioSearch + IntentValueQuery + .audio.playAudio).",
+        "Routes Lock Screen metadata, artwork, and transport controls to the NowPlaying framework and mentions linking them via MediaContentRepresentable.appEntityIdentifiers.",
+        "Routes the configurable Home Screen widget to App Intents WidgetConfigurationIntent and WidgetKit rather than MediaIntents.",
+        "Keeps MediaIntents focused on the audio search/playback use-case group without duplicating general WidgetKit or NowPlaying implementation guides."
+      ]
+    }
+  ]
+}

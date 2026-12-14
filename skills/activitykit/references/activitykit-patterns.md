@@ -30,6 +30,7 @@ outer struct; dynamic properties go in `ContentState`.
 
 ```swift
 import ActivityKit
+import Foundation
 
 struct RideAttributes: ActivityAttributes {
     // Static -- set at creation, immutable for the activity lifetime
@@ -62,8 +63,9 @@ enum RideStatus: String, Codable, Hashable {
 
 extension RideAttributes.ContentState {
     var etaRange: ClosedRange<Date> {
-        Date(timeIntervalSince1970: TimeInterval(etaStartSeconds))...
-            Date(timeIntervalSince1970: TimeInterval(etaEndSeconds))
+        let start = Date(timeIntervalSince1970: TimeInterval(etaStartSeconds))
+        let end = Date(timeIntervalSince1970: TimeInterval(max(etaStartSeconds, etaEndSeconds)))
+        return start...end
     }
 }
 ```
@@ -904,9 +906,9 @@ extension RideAttributes {
 
 ### On Device
 
-Test push-to-update by sending payloads through APNs using a tool like `curl`
-or a push notification testing app. The Simulator does not support APNs, so
-push-to-update must be tested on a physical device.
+Verify Live Activity push-to-update on a physical device with an ActivityKit
+push token and the `liveactivity` push type. A local `simctl push` test cannot
+verify this protocol, even when the simulator supports sandbox APNs.
 
 ```bash
 # Example curl command for APNs push update (HTTP/2)

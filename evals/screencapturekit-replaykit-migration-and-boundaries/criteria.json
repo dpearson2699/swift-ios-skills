@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent migrates deprecated ReplayKit broadcast, clip buffering, and preview UI to iOS 27 ScreenCaptureKit APIs while routing Photos browsing to PhotoKit and custom PiP playback to AVKit.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Removes broadcast upload extension",
+      "description": "States that ReplayKit (`RPScreenRecorder`, `RPPreviewViewController`, `RPBroadcast*`) is deprecated in iOS 27.0 and that `ScreenCaptureKit` removes the Broadcast Upload Extension by streaming full-display content from the main app with `UIBackgroundModes` `screen-capture`.",
+      "max_score": 20
+    },
+    {
+      "name": "SCClipBufferingOutput migration",
+      "description": "Maps ReplayKit clip buffering to `SCClipBufferingOutput` attached after `startCapture()`, noting the 15-second maximum rolling buffer and `exportClip(to:duration:completionHandler:)` without interrupting ongoing buffering.",
+      "max_score": 25
+    },
+    {
+      "name": "SCRecordingEditor migration",
+      "description": "Maps `RPPreviewViewController` to `SCRecordingEditor` or SwiftUI `.recordingEditor(_:)`, avoiding tvOS-only `SCRecordingEditor.Mode`.",
+      "max_score": 20
+    },
+    {
+      "name": "PhotoKit gallery boundary",
+      "description": "Routes the standalone photo and video gallery browser to `PhotoKit` (`PhotosPicker` / `PHPhotoLibrary`), keeping `.addOnly` authorization scoped to saving finished captures.",
+      "max_score": 20
+    },
+    {
+      "name": "AVKit playback boundary",
+      "description": "Routes custom video playback UI, Picture-in-Picture, and AirPlay to `AVKit` rather than `ScreenCaptureKit`.",
+      "max_score": 15
+    }
+  ]
+}

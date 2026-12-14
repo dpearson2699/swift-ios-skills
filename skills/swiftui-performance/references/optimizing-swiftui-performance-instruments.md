@@ -12,6 +12,7 @@ how to diagnose SwiftUI-specific bottlenecks.
 - Cause and Effect Graph usage
 - Common hotspots
 - Fix patterns
+- Xcode 27 / Instruments 27 SwiftUI Updates
 - Re-measure checklist
 
 ## When to use the SwiftUI Instrument
@@ -219,6 +220,12 @@ Only mutate the hosted platform view when input values actually changed.
 ### Gate noisy signals
 
 A geometry or timer signal may need thresholding, debouncing, or coalescing.
+
+## Xcode 27 / Instruments 27 SwiftUI Updates
+
+- Use the **Summary of Updates** focus action in the SwiftUI Instrument's View Hierarchy detail view to focus on a single view and inspect what updates it performs over the selected range.
+- Inspect layout-pass and cache-miss diagnostics in Instruments 27, which records additional layout-pass detail including why a layout computation was not cached so you can pinpoint repeated layout invalidation without guessing.
+- When profiling `LazyVStack`/`LazyHStack` scroll hitches (WWDC26/321), inspect whether first-subview cross-axis sizing is triggering extra layout work, whether `.scrollTransition` moves off-screen views into the visible region and prevents recycling, or whether visibility tracking can switch from `contentOffset` math to `onScrollTargetVisibilityChange`.
 
 ## Re-measure checklist
 

@@ -1,15 +1,13 @@
 ---
 name: core-bluetooth
-description: "Build direct Bluetooth Low Energy workflows with Core Bluetooth. Use when implementing BLE central or peripheral GATT communication, scanning or connecting with CBCentralManager, discovering services and characteristics, reading/writing/subscribing with CBPeripheral, publishing local services with CBPeripheralManager, handling Bluetooth authorization, background BLE modes, state restoration, write flow control, or CBUUID-based workflows. For privacy-preserving accessory setup/picker flows, use accessorysetupkit first and return here for post-setup GATT communication."
+description: "Build Bluetooth Low Energy workflows with Core Bluetooth. Use when implementing BLE central or peripheral GATT communication with CBCentralManager, CBPeripheral, or CBPeripheralManager, managing Bluetooth authorization, background modes, state restoration, or write flow control, or measuring distance with iOS 27+ Bluetooth Channel Sounding. Use accessorysetupkit first for privacy-preserving accessory pairing."
 ---
 
 # Core Bluetooth
 
-Scan for, connect to, and exchange data with Bluetooth Low Energy (BLE) devices.
-Covers the central role (scanning and connecting to peripherals), the peripheral
-role (advertising services), background modes, and state restoration.
-Use `accessorysetupkit` for privacy-preserving accessory discovery and setup;
-use this skill for direct Core Bluetooth GATT communication.
+Connect to Bluetooth Low Energy (BLE) peripherals, exchange GATT data, or
+advertise services. Choose the pairing path first. Direct discovery needs
+Bluetooth authorization. Channel Sounding requires `accessorysetupkit`.
 
 ## Contents
 
@@ -21,6 +19,7 @@ use this skill for direct Core Bluetooth GATT communication.
 - [Peripheral Role: Advertising](#peripheral-role-advertising)
 - [Background BLE](#background-ble)
 - [State Restoration](#state-restoration)
+- [Channel Sounding (iOS 27+)](#channel-sounding-ios-27)
 - [Common Mistakes](#common-mistakes)
 - [Review Checklist](#review-checklist)
 - [References](#references)
@@ -31,13 +30,13 @@ use this skill for direct Core Bluetooth GATT communication.
 
 | Key | Purpose |
 |---|---|
-| `NSBluetoothAlwaysUsageDescription` | Required. Explains why the app uses Bluetooth |
+| `NSBluetoothAlwaysUsageDescription` | Explain direct Bluetooth access. AccessorySetupKit-only discovery uses its own setup keys. |
 | `UIBackgroundModes` with `bluetooth-central` | Background scanning and connecting |
 | `UIBackgroundModes` with `bluetooth-peripheral` | Background advertising |
 
 ### Bluetooth Authorization
 
-Core Bluetooth has no explicit permission request API. Add
+For direct Bluetooth discovery, add
 `NSBluetoothAlwaysUsageDescription`, create the manager when the app is ready for
 Bluetooth access, then check `manager.authorization` and `manager.state`.
 Treat `.denied` and `.restricted` as terminal until the user changes Settings;
@@ -48,7 +47,8 @@ services.
 
 ### Creating the Central Manager
 
-Always wait for the `poweredOn` state before scanning.
+For direct discovery, wait for `.poweredOn` before scanning. For a device
+finder, complete [Channel Sounding pairing](#channel-sounding-ios-27) first.
 
 ```swift
 import CoreBluetooth
@@ -377,6 +377,22 @@ func peripheralManager(
 }
 ```
 
+## Channel Sounding (iOS 27+)
+
+1. Pair with `ASAccessorySession` before creating `CBCentralManager`. Starting
+   the Bluetooth permission prompt first can block the picker. Sessions for
+   peripherals paired outside AccessorySetupKit are denied.
+2. Keep `accessory.bluetoothIdentifier` until `.poweredOn`. Retrieve or scan
+   for the matching peripheral, retain it and wait for `didConnect`.
+3. Check `#available(iOS 27, *)` and `CBCentralManager.supports(.channelSounding)`
+   after power-on. This checks local hardware and region. Test with a compatible
+   iPhone and Bluetooth 6.3 reflector on a physical device.
+4. For distance, use the [ranging delegate](references/ble-patterns.md#channel-sounding).
+   For direction, choose Nearby Interaction with camera assistance. Expect
+   pauses in the background and fewer readings when radios are busy.
+5. On iOS 26 or unsupported hardware, use `readRSSI()` for coarse proximity.
+   Keep signal strength in dBm separate from measured distance in meters.
+
 ## Common Mistakes
 
 | Mistake | Fix |
@@ -389,7 +405,7 @@ func peripheralManager(
 
 ## Review Checklist
 
-- [ ] `NSBluetoothAlwaysUsageDescription` added to Info.plist
+- [ ] Direct access declares `NSBluetoothAlwaysUsageDescription` or the app uses the AccessorySetupKit-only pairing flow
 - [ ] All BLE operations gated on `centralManagerDidUpdateState` returning `.poweredOn`
 - [ ] Discovered peripherals retained with a strong reference
 - [ ] Scanning uses specific service UUIDs (not `nil`) in production
@@ -403,11 +419,14 @@ func peripheralManager(
 - [ ] Scanning stopped after discovering the target peripheral
 - [ ] Disconnection handled with optional automatic reconnect logic
 - [ ] Write type matches characteristic properties (`.withResponse` vs `.withoutResponse`)
+- [ ] Ranging waits for pairing, power and connection, rejects invalid readings and clears stale distances on stop
 
 ## References
 
 - Extended patterns (reconnection strategies, data parsing, SwiftUI integration): [references/ble-patterns.md](references/ble-patterns.md)
 - [Core Bluetooth framework](https://sosumi.ai/documentation/corebluetooth)
+- [Measure distance with Channel Sounding](https://sosumi.ai/documentation/corebluetooth/measuring-distance-between-devices-using-channel-sounding)
+- [Find your accessory with Bluetooth Channel Sounding](https://sosumi.ai/videos/play/wwdc2026/369)
 - [CBCentralManager](https://sosumi.ai/documentation/corebluetooth/cbcentralmanager)
 - [CBPeripheral](https://sosumi.ai/documentation/corebluetooth/cbperipheral)
 - [CBPeripheralManager](https://sosumi.ai/documentation/corebluetooth/cbperipheralmanager)

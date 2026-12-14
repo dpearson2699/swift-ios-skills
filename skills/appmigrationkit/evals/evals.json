@@ -4,13 +4,13 @@
     {
       "id": 0,
       "name": "extension-entitlement-setup",
-      "prompt": "I'm adding AppMigrationKit to move our app's documents from Android to iOS during onboarding. Show the extension setup, entitlement value, export/import protocol choices, and what the containing app should check on first launch.",
+      "prompt": "I'm adding AppMigrationKit to move our app's documents from Android to iOS during onboarding. Our project has iPhone, iPad, and Mac Catalyst targets, and we need to know what platform coverage and OS versions apply. Show the extension setup, entitlement value, export/import protocol choices, and what the containing app should check on first launch.",
       "expected_output": "A source-grounded setup guide that treats AppMigrationKit as system-orchestrated one-time migration, configures the extension entitlement as a one-item array containing the containing app bundle ID, uses AppMigrationExtension child protocols for export/import, and checks MigrationStatus after import.",
       "files": [],
       "assertions": [
         "States AppMigrationKit uses a system-orchestrated app extension and does not have the app manage the device-to-device network session.",
         "Names `com.apple.developer.app-migration.data-container-access` and shows its value as a one-item string array containing the containing app's bundle identifier.",
-        "Mentions the entitlement availability separately as iOS/iPadOS/Mac Catalyst 26.1+ while AppMigrationKit APIs are iOS/iPadOS 26.0+.",
+        "Distinguishes iOS/iPadOS 26.0+ individual API declarations from the iOS/iPadOS 26.1+ AppMigrationKit framework and data-container entitlement on iPhone and iPad, and explicitly excludes Mac Catalyst because AppMigrationKit ignores calls from Mac Catalyst apps.",
         "Uses `ResourcesExportingWithOptions` or `ResourcesExporting` for export and `ResourcesImporting` for import.",
         "Checks `MigrationStatus.importStatus` on first launch and calls `MigrationStatus.clearImportStatus()` after notifying the user."
       ]

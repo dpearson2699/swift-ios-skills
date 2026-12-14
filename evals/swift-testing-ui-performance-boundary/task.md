@@ -2,7 +2,7 @@
 
 ## Problem/Feature Description
 
-A team is planning tests for a SwiftUI checkout flow. They need to unit-test a price calculator, verify async coupon events, snapshot the checkout screen in dark mode and large Dynamic Type, measure parser performance, and automate the login-to-checkout UI path.
+A team working in Xcode 27.2 is planning tests for a SwiftUI checkout flow. They need to unit-test a price calculator, verify async coupon events, snapshot the checkout screen in dark mode and large Dynamic Type, measure parser performance, and automate the login-to-checkout UI path. They also want to know which newer Xcode release adds a supported Swift Testing UI runner.
 
 ## Output Specification
 

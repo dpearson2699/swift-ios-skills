@@ -15,66 +15,76 @@ Overflow reference for the `musickit` skill. Contains advanced patterns that exc
 
 ### Music Player Manager with `@Observable`
 
+Request Music authorization from a user action. Inject one manager into the authorized screen. Run `await manager.observeSubscription()` in the screen’s `.task` so SwiftUI cancels the subscription loop when the screen disappears. Use `ApplicationMusicPlayer.shared` at each async call site.
+
 ```swift
 import MusicKit
-import MediaPlayer
+import Observation
 
 @Observable
 @MainActor
 final class MusicPlayerManager {
-    let player = ApplicationMusicPlayer.shared
+    private(set) var hasSubscription = false
+    private(set) var errorMessage: String?
 
-    var currentSong: Song?
-    var isPlaying = false
-    var playbackTime: TimeInterval = 0
-    var queue: [Song] = []
-    var hasSubscription = false
-
-    func setup() async {
-        // Check authorization
-        let status = await MusicAuthorization.request()
-        guard status == .authorized else { return }
-
-        // Check subscription
-        if let subscription = try? await MusicSubscription.current {
-            hasSubscription = subscription.canPlayCatalogContent
+    func observeSubscription() async {
+        guard MusicAuthorization.currentStatus == .authorized else {
+            hasSubscription = false
+            return
         }
 
-        // Observe subscription changes
-        Task {
+        do {
+            let current = try await MusicSubscription.current
+            try Task.checkCancellation()
+            hasSubscription = current.canPlayCatalogContent
             for await subscription in MusicSubscription.subscriptionUpdates {
+                guard !Task.isCancelled else { return }
                 hasSubscription = subscription.canPlayCatalogContent
             }
+        } catch {
+            guard !Task.isCancelled else { return }
+            hasSubscription = false
+            errorMessage = error.localizedDescription
         }
     }
 
-    func play(_ song: Song) async throws {
+    func play(_ song: Song) async {
         guard hasSubscription else { return }
-        player.queue = [song]
-        try await player.play()
-        currentSong = song
-        isPlaying = true
+        ApplicationMusicPlayer.shared.queue = [song]
+        await resume()
     }
 
-    func togglePlayPause() {
-        if player.state.playbackStatus == .playing {
-            player.pause()
-            isPlaying = false
+    func togglePlayPause() async {
+        if ApplicationMusicPlayer.shared.state.playbackStatus == .playing {
+            ApplicationMusicPlayer.shared.pause()
         } else {
-            Task {
-                try? await player.play()
-                isPlaying = true
-            }
+            await resume()
         }
     }
 
     func skip() async {
-        try? await player.skipToNextEntry()
+        do {
+            try await ApplicationMusicPlayer.shared.skipToNextEntry()
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func resume() async {
+        do {
+            try await ApplicationMusicPlayer.shared.play()
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }
 ```
 
 ### SwiftUI Player View
+
+Observe MusicKit’s playback state directly. Supply the current queue from the parent and refresh the supplied reference when replacing the queue.
 
 ```swift
 import SwiftUI
@@ -82,42 +92,28 @@ import MusicKit
 
 struct MiniPlayerView: View {
     @Environment(MusicPlayerManager.self) private var manager
+    @ObservedObject var queue: MusicPlayer.Queue
+    @ObservedObject private var playback = ApplicationMusicPlayer.shared.state
 
     var body: some View {
-        HStack {
-            if let song = manager.currentSong {
-                if let artwork = song.artwork {
-                    ArtworkImage(artwork, width: 44, height: 44)
-                        .clipShape(.rect(cornerRadius: 6))
-                }
-
-                VStack(alignment: .leading) {
-                    Text(song.title)
-                        .font(.subheadline)
-                        .lineLimit(1)
-                    Text(song.artistName)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Button {
-                    manager.togglePlayPause()
-                } label: {
-                    Image(systemName: manager.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.title2)
-                }
-
-                Button {
-                    Task { await manager.skip() }
-                } label: {
-                    Image(systemName: "forward.fill")
+        VStack {
+            if let entry = queue.currentEntry {
+                HStack {
+                    if let artwork = entry.artwork {
+                        ArtworkImage(artwork, width: 44, height: 44)
+                    }
+                    Text(entry.title)
+                    Spacer()
+                    Button(playback.playbackStatus == .playing ? "Pause" : "Play") {
+                        Task { await manager.togglePlayPause() }
+                    }
+                    Button("Next") {
+                        Task { await manager.skip() }
+                    }
                 }
             }
+            if let message = manager.errorMessage { Text(message) }
         }
-        .padding(.horizontal)
-        .frame(height: 60)
     }
 }
 ```
@@ -134,7 +130,7 @@ struct MusicSearchView: View {
         NavigationStack {
             List(results) { song in
                 Button {
-                    Task { try? await manager.play(song) }
+                    Task { await manager.play(song) }
                 } label: {
                     HStack {
                         if let artwork = song.artwork {
@@ -151,9 +147,7 @@ struct MusicSearchView: View {
                 }
             }
             .searchable(text: $searchText, prompt: "Search Apple Music")
-            .onChange(of: searchText) {
-                Task { await search() }
-            }
+            .task(id: searchText) { await search() }
             .navigationTitle("Search")
         }
     }
@@ -165,8 +159,12 @@ struct MusicSearchView: View {
         }
         var request = MusicCatalogSearchRequest(term: searchText, types: [Song.self])
         request.limit = 25
-        if let response = try? await request.response() {
+        do {
+            let response = try await request.response()
+            try Task.checkCancellation()
             results = response.songs
+        } catch {
+            if !Task.isCancelled { results = [] }
         }
     }
 }
@@ -204,24 +202,35 @@ func fetchSongsByGenre(_ genre: Genre) async throws -> MusicItemCollection<Song>
 
 Library writes require MusicKit authorization and an enabled iCloud Music Library.
 Check `MusicSubscription.current.hasCloudLibraryEnabled` before adding items or
-modifying playlists.
+modifying playlists, and throw an explicit error when either precondition fails.
 
 ### Adding to Library
 
 ```swift
-func addToLibrary(_ song: Song) async throws {
-    guard MusicAuthorization.currentStatus == .authorized else { return }
-    let subscription = try await MusicSubscription.current
-    guard subscription.hasCloudLibraryEnabled else { return }
+enum MusicLibraryWriteError: Error {
+    case notAuthorized(MusicAuthorization.Status)
+    case cloudLibraryDisabled
+    case playlistWriteFailed(playlist: Playlist, addedCount: Int, underlyingError: any Error)
+}
 
+func requireCloudLibraryWriteAccess() async throws {
+    let status = MusicAuthorization.currentStatus
+    guard status == .authorized else {
+        throw MusicLibraryWriteError.notAuthorized(status)
+    }
+    let subscription = try await MusicSubscription.current
+    guard subscription.hasCloudLibraryEnabled else {
+        throw MusicLibraryWriteError.cloudLibraryDisabled
+    }
+}
+
+func addToLibrary(_ song: Song) async throws {
+    try await requireCloudLibraryWriteAccess()
     try await MusicLibrary.shared.add(song)
 }
 
 func addAlbumToLibrary(_ album: Album) async throws {
-    guard MusicAuthorization.currentStatus == .authorized else { return }
-    let subscription = try await MusicSubscription.current
-    guard subscription.hasCloudLibraryEnabled else { return }
-
+    try await requireCloudLibraryWriteAccess()
     try await MusicLibrary.shared.add(album)
 }
 ```
@@ -245,7 +254,7 @@ func fetchLibrarySongs() async throws -> MusicItemCollection<Song> {
 ```swift
 func fetchPlaylists() async throws -> MusicItemCollection<Playlist> {
     var request = MusicLibraryRequest<Playlist>()
-    request.sort(by: \.lastModifiedDate, ascending: false)
+    request.sort(by: \.lastPlayedDate, ascending: false)
     let response = try await request.response()
     return response.items
 }
@@ -253,20 +262,35 @@ func fetchPlaylists() async throws -> MusicItemCollection<Playlist> {
 
 ### Adding Tracks to a Playlist
 
-```swift
-func addToPlaylist(_ playlist: Playlist, songs: [Song]) async throws {
-    guard MusicAuthorization.currentStatus == .authorized else { return }
-    let subscription = try await MusicSubscription.current
-    guard subscription.hasCloudLibraryEnabled else { return }
+Append one song at a time with [`add(_:to:)`](https://sosumi.ai/documentation/musickit/musiclibrary/add(_:to:)). Each call returns the updated playlist. If a later call fails or the task is cancelled, reconcile the confirmed additions before retrying. The error includes the count, the last returned playlist and the underlying cause.
 
-    try await MusicLibrary.shared.add(songs, to: playlist)
+```swift
+@discardableResult
+func addToPlaylist(_ playlist: Playlist, songs: [Song]) async throws -> Playlist {
+    try await requireCloudLibraryWriteAccess()
+
+    var updated = playlist
+    for (addedCount, song) in songs.enumerated() {
+        do {
+            try Task.checkCancellation()
+            updated = try await MusicLibrary.shared.add(song, to: updated)
+        } catch {
+            throw MusicLibraryWriteError.playlistWriteFailed(
+                playlist: updated,
+                addedCount: addedCount,
+                underlyingError: error
+            )
+        }
+    }
+    return updated
 }
 ```
 
 ## Now Playing Session
 
-Use `MPNowPlayingSession` when your app manages multiple simultaneous audio
-sessions (e.g., picture-in-picture video plus background music).
+For multiple custom players on iOS 27+, retain a `MediaSession` per player and
+call `requestToBecomeApplicationPrimary()` on the selected one (see `nowplaying`).
+Use this `MPNowPlayingSession` example on the iOS 26 path only.
 
 ```swift
 import MediaPlayer
@@ -330,33 +354,16 @@ Add `audio` to `UIBackgroundModes` in Info.plist:
 
 ### Handling Interruptions
 
-```swift
-func observeInterruptions() {
-    NotificationCenter.default.addObserver(
-        forName: AVAudioSession.interruptionNotification,
-        object: AVAudioSession.sharedInstance(),
-        queue: .main
-    ) { notification in
-        guard let typeValue = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-              let type = AVAudioSession.InterruptionType(rawValue: typeValue) else {
-            return
-        }
+For a custom audio session on iOS 27+, observe [deactivation](https://sosumi.ai/documentation/avfaudio/avaudiosession/didbecomeinactivenotification).
+Read `AVAudioSession.DeactivationContext` from `deactivationContextKey`.
+Pause on a system deactivation and retain the user’s playback intent separately.
+On a [resumption recommendation](https://sosumi.ai/documentation/avfaudio/avaudiosession/resumptionrecommendationnotification),
+read `AVAudioSession.ResumptionContext` from `resumptionContextKey`. Resume
+only for `.shouldResume` if the user still wants the same item playing.
 
-        switch type {
-        case .began:
-            // Pause UI, save state
-            break
-        case .ended:
-            let options = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
-            if let options, AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) {
-                // Resume playback
-            }
-        @unknown default:
-            break
-        }
-    }
-}
-```
+On iOS 26, use `AVAudioSession.interruptionNotification`. Pause on `.began`
+and apply the same intent check on `.ended` with `.shouldResume`. Remove the
+observers when the player stops owning the session.
 
 ### Route Change Handling
 

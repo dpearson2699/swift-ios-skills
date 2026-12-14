@@ -1,0 +1,45 @@
+{
+  "skill_name": "suggestedactions",
+  "evals": [
+    {
+      "id": 0,
+      "name": "inline-message-setup-entitlement-and-layout",
+      "prompt": "Review this SwiftUI messaging row for iOS 27: we added `SuggestedActionsView` without any entitlement, pass `UUID()` as the `SuggestedActionsMessage` id inside `body`, send the entire 500-message thread in `previousMessages`, and reserve a 44pt fixed-height frame beneath every bubble so the view doesn't jump. What should we change? How can we prepare suggestions before a row scrolls into view?",
+      "expected_output": "A concrete correction that adds the com.apple.developer.suggested-actions entitlement, uses a stable message identifier, caps previousMessages with previousMessagesLimit, removes the 44pt placeholder frame because SuggestedActionsView has zero size when empty, and suggests pre-warming with generate(message:previousMessages:).",
+      "files": [],
+      "assertions": [
+        "Requires adding the `com.apple.developer.suggested-actions` Boolean entitlement to the app target.",
+        "Replaces per-render `UUID()` with the message's stable persistent `id` so caching and view identity work.",
+        "Bounds `previousMessages` using `SuggestedActionsMessage.previousMessagesLimit` instead of passing the entire thread.",
+        "Removes the 44pt fixed-height frame, explaining that `SuggestedActionsView` has zero size when no actions apply and animates inline when actions become available.",
+        "Recommends pre-warming with `SuggestedActionsView.generate(message:previousMessages:)` using the same message `id` to avoid a loading delay."
+      ]
+    },
+    {
+      "id": 1,
+      "name": "privacy-and-context-construction",
+      "prompt": "Our security team is reviewing Suggested Actions in our encrypted chat app on iOS 27 and asks (1) whether SuggestedActions uploads message text to Apple servers, (2) what participant fields we must pass and whether or how much previous conversation context to include, and (3) whether we can inject our app's custom 'Split Bill' button into `SuggestedActionsView`.",
+      "expected_output": "A source-grounded answer stating that SuggestedActions analyzes content on-device without sending it to Apple servers, showing exact Participant(name:handle:isUser:) and SuggestedActionsMessage construction with thread-local context, and clarifying that SuggestedActionsView only presents system-detected actions without custom action registration.",
+      "files": [],
+      "assertions": [
+        "States that Suggested Actions analyzes message content on-device and does not send message content to Apple servers.",
+        "Specifies `SuggestedActionsMessage.Participant(name:handle:isUser:)` with accurate `isUser` flags and only bounded same-conversation context up to `previousMessagesLimit`.",
+        "Clarifies that `SuggestedActionsView` displays system-detected actions (such as Calendar, Reminders, and Maps) and does not provide an API to register custom app buttons inside it.",
+        "Recommends building custom actions like 'Split Bill' with standard app SwiftUI UI or custom on-device logic (`apple-on-device-ai`) instead of inventing a SuggestedActions API."
+      ]
+    },
+    {
+      "id": 2,
+      "name": "messaging-sibling-boundary-app-intents",
+      "prompt": "We are building an iOS 27 chat app and want two features: (a) inline quick chips below received messages to add mentioned meetings to Calendar or open addresses in Maps, and (b) letting users say 'Siri, send a message to Maya in our app' and find messages in Spotlight. Which framework and skill owns each part?",
+      "expected_output": "A clear boundary split assigning inline in-app message chips to SuggestedActions (`suggestedactions`) and Siri/Spotlight messaging schemas and entity indexing to App Intents (`app-intents`).",
+      "files": [],
+      "assertions": [
+        "Assigns inline Calendar/Maps quick action chips inside the chat transcript to `SuggestedActions` (`SuggestedActionsView` and `com.apple.developer.suggested-actions`).",
+        "Routes Siri message sending (`.messages` schema domain) and Spotlight message search (`IndexedEntity`) to the `app-intents` skill.",
+        "Does not conflate `SuggestedActionsView` with App Intents view annotations (`.appEntityIdentifier`) or `SnippetIntent`.",
+        "Does not expand into a full App Intents `.messages` schema implementation."
+      ]
+    }
+  ]
+}

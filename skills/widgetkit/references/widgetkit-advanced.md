@@ -166,7 +166,7 @@ Boolean value. The system fills `value` with the new toggle state.
 
 ```swift
 struct ToggleFlashlightIntent: SetValueIntent {
-    static var title: LocalizedStringResource = "Toggle Flashlight"
+    static let title: LocalizedStringResource = "Toggle Flashlight"
 
     @Parameter(title: "On")
     var value: Bool

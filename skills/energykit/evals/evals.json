@@ -4,7 +4,7 @@
     {
       "id": 1,
       "name": "ev-guidance-load-events",
-      "prompt": "Review this EnergyKit EV charging integration. It enables the capability, fetches ElectricityGuidance for an EnergyVenue, builds a charging schedule, then submits one ElectricVehicleLoadEvent at the end of the session with `GuidanceState(wasFollowingGuidance: true, guidanceToken: UUID())`. Give corrected Swift-level guidance without turning this into a HomeKit or BackgroundTasks tutorial.",
+      "prompt": "Review this EnergyKit EV charging integration. It fetches ElectricityGuidance for an EnergyVenue, builds a charging schedule, then submits one ElectricVehicleLoadEvent at the end of the session with `GuidanceState(wasFollowingGuidance: true, guidanceToken: UUID())`. What should we check in the target setup and change in Swift? Keep the review focused on EnergyKit without turning it into a HomeKit or BackgroundTasks tutorial.",
       "expected_output": "A concise review that preserves the EnergyKit boundary, uses the real guidance token, and explains the load event lifecycle and cadence for EV charging.",
       "files": [],
       "assertions": [
@@ -39,6 +39,35 @@
         "Handles unsupported regions and unavailable or restricted venues instead of claiming EnergyKit works anywhere.",
         "States that EnergyKit insights depend on submitted EnergyKit load events and cannot be replaced by MetricKit power metrics.",
         "For HVAC, recommends separate load events for heating/cooling stage transitions rather than only fixed timer samples or a final summary."
+      ]
+    },
+    {
+      "id": 4,
+      "name": "ev-load-status-submission-retries",
+      "prompt": "Review this iOS 27.2 EV fleet-charging submission flow across multiple depot venues and dispatcher iPads. The uploader places `ElectricVehicleLoadEvent` and `ElectricVehicleStatusEvent` values into one `[any ElectricalLoadEventProtocol]` array for `venue.submitEvents(_:)`, which fails to compile. When a flush fails or hits `EnergyKitError.rateLimitExceeded`, it retries immediately by rebuilding new event instances with `Date.now` and fresh identifiers. New readings arrive while a submission is suspended. If the dispatcher switches depots, pending events go to the newly selected venue. A second iPad sometimes submits readings for guidance fetched by the first and hits `EnergyKitError.invalidLoadEvent`. Explain each bug and how to fix batching, retry identity and backoff, venue and device ownership, and queue ordering.",
+      "expected_output": "A concise EnergyKit review for iOS 27.2 that separates load and status event batches by concrete type, preserves original timestamps and identities across retries, binds queued submissions to their originating venue and requesting device, keeps event order intact across async suspension and failure, and uses bounded backoff for rate limits.",
+      "files": [],
+      "assertions": [
+        "Explains that `EnergyVenue.submitEvents(_:)` requires a concrete `ElectricalLoadEventProtocol` element type so `[any ElectricalLoadEventProtocol]` cannot compile, and submits `[ElectricVehicleLoadEvent]` and `[ElectricVehicleStatusEvent]` in separate typed batches.",
+        "Retains the originally constructed event values across retries so the original measurement `timestamp`, event `id`, and active session identity (`session.id` or `sessionIdentifier`) stay unchanged until delivery succeeds.",
+        "Keeps pending events bound to their originating `EnergyVenue` (matching `venueID` and guidance token) across venue switches and requires the same device and app that fetched `ElectricityGuidance` to submit the corresponding events to avoid `EnergyKitError.invalidLoadEvent`.",
+        "Preserves chronological and `.begin`, `.active`, `.end` session order across async suspension and failures by serializing or guarding overlapping flushes and removing only events confirmed by a successful `submitEvents(_:)` call while keeping newer or failed items queued.",
+        "Retries `EnergyKitError.rateLimitExceeded` with bounded backoff and a retry cap while treating validation errors such as `EnergyKitError.invalidLoadEvent` as non-retryable."
+      ]
+    },
+    {
+      "id": 5,
+      "name": "ev-measurement-units-crash",
+      "prompt": "Our EnergyKit EV charger app supports iOS 26.0+ with an iOS 27+ branch for performance metrics and status snapshots. Vendor telemetry delivers instantaneous power in kilowatts and energy in kilowatt-hours. The app crashes with a fatal error during event construction before reaching submitEvents, even on a .begin event built with 0 kW and 0 kWh. For an active sample reporting 7 kW power, 3.5 kWh cumulative session energy, and 55% battery charge, plus an iOS 27 idle status snapshot at 43% battery charge, 25 kWh stored battery energy, and an 80% charging target, explain why the crash occurs and show how to convert, validate, and construct these events. Cover precision, validation across successive readings and the beginning and end of the session. Keep both deployment paths safe.",
+      "expected_output": "Explains that EnergyKit EV load and status initializers trap on .kilowatts and .kilowattHours even at zero before submission, converts power to .milliwatts and energy to .EnergyKit.milliwattHours across both iOS 26 and iOS 27 branches, converts the numeric examples to 7_000_000 mW, 3_500_000 mWh, and 25_000_000 mWh, rounds only cumulative load mWh, validates finite non-negative measurements, non-decreasing cumulative load energy, and 0...100 state and target charge percentages, and distinguishes cumulative load energy from current battery energy on status events.",
+      "files": [],
+      "assertions": [
+        "Explains that load measurements with kilowatts or kilowatt-hours and status events with kilowatt-hours can trap during construction, even for zero, before the submission error handler runs.",
+        "Uses UnitPower.milliwatts and UnitEnergy.EnergyKit.milliwattHours for loads on iOS 26 and 27. Keeps deviceID on iOS 26 and gates device, performance metrics and status events at iOS 27.",
+        "Converts telemetry measurements before construction and gives accurate converted values for the numeric example (7 kW to 7_000_000 mW, 3.5 kWh to 3_500_000 mWh, and 25 kWh to 25_000_000 mWh).",
+        "Rounds cumulative ElectricVehicleLoadEvent energy in mWh to the nearest integer while preserving unrounded power in mW and unrounded status battery energy in mWh.",
+        "Validates finite non-negative power and energy, rejects decreasing cumulative load energy, enforces zero power on .begin and .end with zero energy on .begin and final cumulative total on .end, and constrains both stateOfCharge and ChargingTarget stateOfCharge to 0...100.",
+        "Distinguishes ElectricVehicleLoadEvent cumulative session energy from ElectricVehicleStatusEvent current battery energy at the status timestamp."
       ]
     }
   ]

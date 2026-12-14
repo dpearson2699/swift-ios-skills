@@ -18,7 +18,7 @@ For capability reviews, explicitly cover:
 
 - Size basis: deployment target, physical versus digital invocation, reliable-internet expectation, App Thinning Size Report, and demo-link/App Clip Code constraints.
 - Download fit: large bundled media, ML models, catalogs, or required pre-task downloads should move to streaming/server-backed content, post-task assets, or the full app.
-- UX fit: reject marketing-only, ad-heavy, web-view-heavy, install-gated, or launch-blocking App Clip designs.
+- Keep the task usable immediately. Exclude ads, splash screens and forced installs. Use a website for a primarily web-based flow.
 - CloudKit boundary: App Clips can read the public database on iOS 16+ with `CloudKit-Anonymous`; do not plan public writes, iCloud Documents, key-value storage, private/shared containers, full CloudKit sync, or durable offline state in the App Clip.
 - Live Activities boundary: App Clip-only widget extension, Live Activities only, App Clip Extension capability, and exact raw entitlement key `com.apple.developer.on-demand-install-capable`; hand implementation details to ActivityKit/WidgetKit.
 - Unsupported runtime features: name App Intents, Background Tasks, background URL sessions, custom URL schemes, in-app purchases, durable persistent local state, SKAdNetwork, and App Tracking Transparency when relevant.
@@ -27,19 +27,20 @@ For capability reviews, explicitly cover:
 
 ## Size Limits
 
-App Clip binaries must stay within strict uncompressed size limits, measured with the App Thinning Size Report:
+Check each thinned variant’s uncompressed size in `App Thinning Size Report.txt`. Archive the app and export a development or ad hoc build with app thinning enabled.
 
-| Deployment / Invocation Support | Maximum Uncompressed Size |
+| Supported systems | Ordinary size budget |
 |---|---|
 | iOS 15 and earlier | 10 MB |
-| iOS 16 and earlier | 15 MB |
-| iOS 17 and later | 100 MB |
+| iOS 16 | 15 MB |
+| iOS 17 through 27.2 with physical invocations | 15 MB |
+| iOS 27.3 and later | 25 MB |
 
-The larger iOS 17+ limit is for digital invocations where a reliable internet connection is likely, when the App Clip does not support physical invocations and does not support iOS 16 or earlier. Physical invocation or iOS 16 support uses a smaller budget. App Store Connect demo links can use the larger limit while supporting NFC tags and QR codes for testing; demo App Clip Codes require the short demo link. Apple has changed App Clip size policy over time, so re-check the current App Store Connect and App Clip documentation before making release-blocking decisions.
+[App Store Connect](https://developer.apple.com/help/app-store-connect/reference/app-uploads/maximum-build-file-sizes/) lists 15 MB from iOS 16 onward for ordinary launches. [WWDC23 at 1:33](https://sosumi.ai/videos/play/wwdc2023/10178) confirms the physical launch limit. The [framework guide](https://sosumi.ai/documentation/appclip/choosing-the-right-functionality-for-your-app-clip) skips iOS 17 through 27.2 and lists 25 MB from iOS 27.3, currently a release candidate. Confirm App Store Connect accepts that size before relying on it. Budget for the oldest supported release.
 
-**Measure size:** Archive the app → Distribute → Export as Ad Hoc/Development with App Thinning → check `App Thinning Size Report.txt`.
+**Digital invocations.** The 100 MB allowance requires iOS 17 or later as the minimum deployment target, exclusively digital launches and a setting where reliable internet access is likely. QR codes, NFC tags and App Clip Codes are physical invocations.
 
-For feasibility reviews, name the size basis explicitly: deployment target, physical versus digital invocation, reliable-internet expectation, and whether demo links or App Clip Codes are in scope.
+**Demo links.** An App Store Connect demo link allows 100 MB and physical invocations for a genuine demo of a reviewed app that’s live on the App Store. App Clip Codes require the short demo link. Demo links take no URL parameters. Use a default or custom invocation URL to identify a venue.
 
 ## Background Assets
 
@@ -52,6 +53,9 @@ Display an overlay recommending the full app from within the App Clip.
 ### SwiftUI
 
 ```swift
+import StoreKit
+import SwiftUI
+
 struct OrderCompleteView: View {
     @State private var showOverlay = false
 
@@ -126,5 +130,5 @@ In feasibility reviews, explicitly name restricted or unsupported App Clip runti
 - [ ] App Group data is non-secret; keychain and Sign in with Apple handoff follow the documented one-way and credential-state checks.
 - [ ] Ephemeral notification permission and relaunch routing handle disabled access and missing invocation URLs.
 - [ ] Location confirmation keys are on the App Clip target only.
-- [ ] The design completes a focused task and rejects marketing-only, ad-heavy, web-view-heavy, or install-gated flows.
+- [ ] People can complete the task without ads or a required installation.
 - [ ] Local Experiences and `_XCAppClipURL` invocation tests pass.

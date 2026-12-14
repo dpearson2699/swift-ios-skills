@@ -17,12 +17,7 @@ unless the user asks for implementation detail.
 
 ## Core Data + SwiftData Coexistence
 
-Apple's current coexistence sample is documented as iOS 27 / Xcode 27 beta.
-Use it as source-grounded migration guidance, not as an unconditional iOS 26
-platform guarantee. For shipping work on earlier SDKs, verify the exact
-deployment target and test against copies of real stores.
-
-Docs: [Adopting SwiftData for a Core Data app](https://sosumi.ai/documentation/coredata/adopting-swiftdata-for-a-core-data-app)
+Apple's coexistence sample ([Adopting SwiftData for a Core Data app](https://sosumi.ai/documentation/coredata/adopting-swiftdata-for-a-core-data-app)) targets iOS 27.0+ / Xcode 27.0+. For shipping work on iOS 26 or earlier deployment targets, verify the exact deployment target and test coexistence thoroughly against copies of real stores.
 
 ### Using the Same Underlying Store
 
@@ -115,8 +110,7 @@ struct MyApp: App {
 
 - **Do not write to the same entity from both stacks simultaneously.** Pick
   one stack per entity for writes to avoid conflicts.
-- Enable persistent history tracking on the Core Data side when using Apple's
-  beta coexistence pattern; SwiftData history can then detect relevant changes.
+- Enable `NSPersistentHistoryTrackingKey` on the Core Data store description so SwiftData history (`fetchHistory(_:)` or iOS 27.0+ `HistoryObserver`) can detect relevant changes from the Core Data stack.
 - Test thoroughly -- schema mismatches between the `.xcdatamodeld` and
   `@Model` cause crashes.
 
@@ -193,22 +187,19 @@ class Tag {
 | UUID | UUID |
 | URI | URL |
 | Decimal | Decimal |
-| Transformable | Compatible `Codable` value type; `Schema.CompositeAttribute` is iOS 17+, while `@Attribute(.codable)` is iOS 27 beta |
+| Transformable | Compatible `Codable` value type (`Schema.CompositeAttribute` on iOS 17+, or `@Attribute(.codable)` on iOS 27.0+) |
 | To-one relationship | Optional reference to `@Model` |
 | To-many relationship | Array of `@Model` |
 
 ### Step 2: Schema Versioning Considerations
 
-If the Core Data store has existing data, SwiftData must be able to open it.
-Use `VersionedSchema` and `SchemaMigrationPlan` for non-trivial changes.
+Confirm that the first schema opens a copy of the existing store. Use
+`VersionedSchema` and `SchemaMigrationPlan` for the subsequent changes.
+Matching Swift property names alone does not establish store compatibility.
 
 ```swift
-// If the SwiftData model exactly matches the Core Data schema,
-// no migration is needed -- SwiftData opens the store directly.
-
-// For schema differences, define versioned schemas:
 enum SchemaV1: VersionedSchema {
-    static var versionIdentifier = Schema.Version(1, 0, 0)
+    static let versionIdentifier = Schema.Version(1, 0, 0)
     static var models: [any PersistentModel.Type] { [Article.self, Author.self] }
 
     @Model class Article {
@@ -230,7 +221,7 @@ enum SchemaV1: VersionedSchema {
 }
 
 enum SchemaV2: VersionedSchema {
-    static var versionIdentifier = Schema.Version(2, 0, 0)
+    static let versionIdentifier = Schema.Version(2, 0, 0)
     static var models: [any PersistentModel.Type] { [Article.self, Author.self, Tag.self] }
 
     @Model class Article {

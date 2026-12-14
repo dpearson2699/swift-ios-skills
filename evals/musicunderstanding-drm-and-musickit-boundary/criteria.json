@@ -1,0 +1,26 @@
+{
+  "context": "Evaluates whether the agent separates MusicKit from MusicUnderstanding, flags FairPlay DRM rejection via hasProtectedContent, identifies valid non-DRM inputs, and clarifies independent permission requirements.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "MusicKit responsibility boundary",
+      "description": "Assigns Apple Music catalog search, subscription gating, and `ApplicationMusicPlayer` playback to `MusicKit`.",
+      "max_score": 25
+    },
+    {
+      "name": "FairPlay DRM rejection",
+      "description": "States clearly that `MusicUnderstanding` cannot decode DRM-protected or FairPlay Apple Music catalog tracks and fails with `MusicUnderstandingError.hasProtectedContent`.",
+      "max_score": 35
+    },
+    {
+      "name": "Valid non-DRM input paths",
+      "description": "Clarifies that `MusicUnderstanding` operates only on non-DRM `AVAsset` files (such as user-imported audio) or app-owned `AVReadOnlyAudioPCMBuffer` streams.",
+      "max_score": 20
+    },
+    {
+      "name": "Independent permissions",
+      "description": "Clarifies that `MusicUnderstanding` is independent of `MusicKit` and requires no MusicKit App Service, Apple Music subscription, or `NSAppleMusicUsageDescription` of its own.",
+      "max_score": 20
+    }
+  ]
+}

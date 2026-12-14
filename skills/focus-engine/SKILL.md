@@ -1,6 +1,6 @@
 ---
 name: focus-engine
-description: "Implements keyboard, directional, and scene-level focus behavior across SwiftUI and UIKit. Use when managing @FocusState, defaultFocus, focused values, focusable interactions, focus sections, tvOS geometric focus and Siri Remote navigation, watchOS Digital Crown input, visionOS connected-device focus versus gaze hover/input targets, macOS key view loop and Full Keyboard Access, focus restoration after presentation changes, custom focus routing with UIFocusGuide, or debugging focus with UIFocusDebugger."
+description: "Implement keyboard, directional, and scene-level focus behavior across SwiftUI and UIKit. Use when managing @FocusState, defaultFocus, focused values, focus sections, or focus restoration after presentations, customizing routing with UIFocusGuide, supporting tvOS Siri Remote, watchOS Digital Crown, macOS Full Keyboard Access, or visionOS focus, or debugging with UIFocusDebugger."
 ---
 
 # Focus Engine
@@ -243,6 +243,6 @@ final class DashboardViewController: UIViewController {
 
 ## References
 
-- Detailed patterns: [references/focus-patterns.md](references/focus-patterns.md)
-- Multi-platform focus (tvOS, watchOS, visionOS, macOS): [references/multi-platform-focus.md](references/multi-platform-focus.md)
-- Focus debugging and anti-patterns: [references/focus-debugging.md](references/focus-debugging.md)
+- [Restore focus after presentation or bridge UIKit focus guides](references/focus-patterns.md)
+- [Adapt focus to remotes, the Digital Crown, visionOS and macOS keyboards](references/multi-platform-focus.md)
+- [Trace unexpected focus changes with SwiftUI and LLDB](references/focus-debugging.md)

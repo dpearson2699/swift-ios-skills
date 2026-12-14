@@ -1,8 +1,6 @@
 # Core ML Swift Integration Reference
 
-Complete implementation patterns for loading, configuring, and running Core ML
-models in Swift. All patterns target iOS 26+ with Swift 6.3, backward-compatible
-to iOS 14 unless noted.
+Use these Swift 6.4 patterns on iOS 26 and 27. Substitute your model’s feature names, dimensions and preprocessing. The image examples assume an upright 224 × 224 RGB image and a `classLabel` string output.
 
 ## Contents
 - Actor-Based Model Loading and Caching
@@ -17,156 +15,120 @@ to iOS 14 unless noted.
 - Vision + Core ML Pipelines
 - NaturalLanguage Integration
 - MLComputePlan Detailed Usage (iOS 17.4+)
-- Background Loading and Memory Management
-- Error Handling Patterns
+- Background Model Loading and App Lifecycle
+- Error Handling
 - Testing Patterns
+- Memory Management Best Practices
 
 ## Actor-Based Model Loading and Caching
 
-Use an actor to manage model lifecycle, prevent concurrent loading, and cache
-compiled models persistently.
+Use one manager per compiled model version and compute configuration. Compile a downloaded model once and move the output to a stable URL before constructing the manager. Retain that manager across requests.
+
+Store an in-flight task before the first suspension. A second caller then joins the same load even if the actor accepts it during the wait. Clear only a failed task that still owns the cache entry. Cancelling one caller should leave a load shared with other callers intact.
+
+`ImageClassifier` owns the non-`Sendable` `MLModel`. The actor’s synchronous method serializes prediction and returns a string. The [pixel buffer helper](#cvpixelbuffer-from-cgimage) below scales to the model’s full input rectangle.
 
 ```swift
 import CoreML
+import CoreGraphics
 
-actor ModelManager {
-    private var loadedModels: [String: MLModel] = [:]
-    private let cacheDirectory: URL
+actor ImageClassifier {
+    private let model: MLModel
 
-    init() {
-        let appSupport = FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask
-        ).first!
-        cacheDirectory = appSupport.appendingPathComponent("CompiledModels", isDirectory: true)
-        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+    init(model: sending MLModel) {
+        self.model = model
     }
 
-    func model(named name: String, configuration: MLModelConfiguration = .init()) async throws -> MLModel {
-        if let cached = loadedModels[name] {
-            return cached
+    func classify(_ image: CGImage) throws -> String {
+        try Task.checkCancellation()
+        let buffer = try createPixelBuffer(from: image, width: 224, height: 224)
+        let input = try MLDictionaryFeatureProvider(dictionary: [
+            "image": MLFeatureValue(pixelBuffer: buffer)
+        ])
+        let output = try model.prediction(from: input)
+        guard let label = output.featureValue(for: "classLabel")?.stringValue else {
+            throw CocoaError(.coderInvalidValue)
         }
-
-        let compiledURL = try await compiledModelURL(for: name)
-        let model = try await MLModel.load(contentsOf: compiledURL, configuration: configuration)
-        loadedModels[name] = model
-        return model
-    }
-
-    func unloadModel(named name: String) {
-        loadedModels.removeValue(forKey: name)
-    }
-
-    func unloadAll() {
-        loadedModels.removeAll()
-    }
-
-    private func compiledModelURL(for name: String) async throws -> URL {
-        // Check for pre-compiled model in cache
-        let cachedURL = cacheDirectory.appendingPathComponent("\(name).mlmodelc")
-        if FileManager.default.fileExists(atPath: cachedURL.path) {
-            return cachedURL
-        }
-
-        // Check for pre-compiled model in bundle
-        if let bundledCompiledURL = Bundle.main.url(forResource: name, withExtension: "mlmodelc") {
-            return bundledCompiledURL
-        }
-
-        // Compile from .mlpackage and cache
-        guard let packageURL = Bundle.main.url(forResource: name, withExtension: "mlpackage") else {
-            throw ModelManagerError.modelNotFound(name)
-        }
-        let tempCompiledURL = try await MLModel.compileModel(at: packageURL)
-
-        // Move compiled model to persistent cache
-        if FileManager.default.fileExists(atPath: cachedURL.path) {
-            try FileManager.default.removeItem(at: cachedURL)
-        }
-        try FileManager.default.moveItem(at: tempCompiledURL, to: cachedURL)
-        return cachedURL
+        return label
     }
 }
 
-enum ModelManagerError: Error {
-    case modelNotFound(String)
-    case predictionFailed(String)
+actor ModelManager {
+    private let compiledURL: URL
+    private let computeUnits: MLComputeUnits
+    private var cached: Task<ImageClassifier, Error>?
+
+    init(compiledURL: URL, computeUnits: MLComputeUnits = .all) {
+        self.compiledURL = compiledURL
+        self.computeUnits = computeUnits
+    }
+
+    func classifier() async throws -> ImageClassifier {
+        if let cached { return try await cached.value }
+
+        let load = Task { [compiledURL, computeUnits] in
+            let config = MLModelConfiguration()
+            config.computeUnits = computeUnits
+            let model = try await MLModel.load(contentsOf: compiledURL, configuration: config)
+            return ImageClassifier(model: model)
+        }
+        cached = load
+        do {
+            return try await load.value
+        } catch {
+            if cached == load { cached = nil }
+            throw error
+        }
+    }
+
+    func evict() {
+        cached = nil
+    }
 }
 ```
 
 ### Usage with SwiftUI
 
+Inject the retained manager into the view model. Use a view’s `.task(id:)` to cancel superseded requests and check cancellation before displaying a result.
+
 ```swift
+import Observation
+
 @MainActor
 @Observable
 final class ClassifierViewModel {
-    var classLabel: String = ""
-    var confidence: Double = 0
-    var isLoading = false
-    var errorMessage: String?
+    private let manager: ModelManager
+    private(set) var label: String?
 
-    private let modelManager = ModelManager()
+    init(manager: ModelManager) {
+        self.manager = manager
+    }
 
-    func classify(image: CGImage) async {
-        isLoading = true
-        defer { isLoading = false }
-
-        do {
-            let config = MLModelConfiguration()
-            config.computeUnits = .all
-
-            let model = try await modelManager.model(named: "ImageClassifier", configuration: config)
-
-            let pixelBuffer = try createPixelBuffer(from: image, width: 224, height: 224)
-            let input = try MLDictionaryFeatureProvider(dictionary: [
-                "image": MLFeatureValue(pixelBuffer: pixelBuffer),
-            ])
-            let output = try model.prediction(from: input)
-
-            classLabel = output.featureValue(for: "classLabel")?.stringValue ?? "Unknown"
-            confidence = output.featureValue(for: "classLabelProbs")?
-                .dictionaryValue[classLabel]?
-                .doubleValue ?? 0
-        } catch {
-            errorMessage = "Classification failed: \(error.localizedDescription)"
-        }
+    func classify(_ image: CGImage) async throws {
+        let classifier = try await manager.classifier()
+        let result = try await classifier.classify(image)
+        try Task.checkCancellation()
+        label = result
     }
 }
 ```
 
 ## Auto-Generated Class Usage
 
-When you add a `.mlmodel` or `.mlpackage` to your Xcode project, Xcode
-generates a Swift class with typed inputs and outputs.
+With a model in the app target, pass the generated classifier into the worker and reuse it. This synchronous variant assumes generated types in a target with nonisolated defaults and runs on the model’s serial executor. Use `classifier.model` when a Vision container needs the underlying `MLModel`.
 
 ```swift
 import CoreML
 
-// Xcode generates: MyImageClassifier, MyImageClassifierInput, MyImageClassifierOutput
-
-// Synchronous prediction with generated types
-func classifyWithGeneratedClass(pixelBuffer: CVPixelBuffer) throws -> (label: String, confidence: Double) {
-    let config = MLModelConfiguration()
-    config.computeUnits = .all
-
-    let classifier = try MyImageClassifier(configuration: config)
-    let input = MyImageClassifierInput(image: pixelBuffer)
+func classifyWithGeneratedClass(
+    _ image: CVPixelBuffer,
+    classifier: MyImageClassifier
+) throws -> (label: String, confidence: Double) {
+    let input = MyImageClassifierInput(image: image)
     let output = try classifier.prediction(input: input)
-
-    let topLabel = output.classLabel
-    let topConfidence = output.classLabelProbs[topLabel] ?? 0
-    return (topLabel, topConfidence)
+    let label = output.classLabel
+    return (label, output.classLabelProbs[label] ?? 0)
 }
-```
-
-### Accessing the Underlying MLModel
-
-```swift
-// Get the underlying MLModel from a generated class
-let classifier = try MyImageClassifier(configuration: config)
-let mlModel = classifier.model
-
-// Useful for Vision integration
-let vnModel = try VNCoreMLModel(for: mlModel)
 ```
 
 ## Manual MLFeatureProvider
@@ -176,7 +138,7 @@ Implement `MLFeatureProvider` when you need custom input construction.
 ```swift
 import CoreML
 
-final class CustomImageInput: MLFeatureProvider {
+nonisolated final class CustomImageInput: MLFeatureProvider {
     let image: CVPixelBuffer
     let confidenceThreshold: Double
 
@@ -200,59 +162,42 @@ final class CustomImageInput: MLFeatureProvider {
         self.confidenceThreshold = confidenceThreshold
     }
 }
-
-// Usage
-let input = CustomImageInput(image: pixelBuffer, confidenceThreshold: 0.7)
-let output = try model.prediction(from: input)
 ```
+
+Supply `CustomImageInput` to `model.prediction(from:)` when the model declares both `image` and `confidence_threshold`.
 
 ## Prediction in Async Workflows
 
-`MLModel.prediction(...)` is synchronous. Use Swift concurrency to keep loading,
-preprocessing, and caller coordination off the main actor, then call prediction
-without `await`.
-
-### Single Prediction from an Actor
+Use iOS 17+ async `prediction(from:options:)` for inputs arriving over time. The default options allow `try await model.prediction(from: input)`. A single consumer keeps one prediction in flight. For a live preview, construct the stream with `bufferingPolicy: .bufferingNewest(1)` to discard obsolete frames. For a recording that requires every frame, make the producer wait for capacity.
 
 ```swift
-actor PredictionService {
-    private let model: MLModel
+import CoreML
+import CoreGraphics
 
-    init(model: MLModel) {
-        self.model = model
-    }
-
-    func predict(input: any MLFeatureProvider) async throws -> any MLFeatureProvider {
-        try model.prediction(from: input)
-    }
-}
-```
-
-### Streaming Predictions
-
-```swift
-func classifyFrames(_ frames: AsyncStream<CVPixelBuffer>) async throws -> AsyncThrowingStream<String, Error> {
-    let model = try await ModelManager().model(named: "Classifier")
-
-    return AsyncThrowingStream { continuation in
-        Task {
-            do {
-                for await frame in frames {
-                    let input = try MLDictionaryFeatureProvider(dictionary: [
-                        "image": MLFeatureValue(pixelBuffer: frame),
-                    ])
-                    let output = try model.prediction(from: input)
-                    let label = output.featureValue(for: "classLabel")?.stringValue ?? "unknown"
-                    continuation.yield(label)
-                }
-                continuation.finish()
-            } catch {
-                continuation.finish(throwing: error)
-            }
+@concurrent
+func classifyStream(
+    _ frames: AsyncStream<CGImage>,
+    compiledURL: URL,
+    report: @Sendable (String) async -> Void
+) async throws {
+    let model = try await MLModel.load(contentsOf: compiledURL)
+    for await frame in frames {
+        try Task.checkCancellation()
+        let buffer = try createPixelBuffer(from: frame, width: 224, height: 224)
+        let input = try MLDictionaryFeatureProvider(dictionary: [
+            "image": MLFeatureValue(pixelBuffer: buffer)
+        ])
+        let output = try await model.prediction(from: input)
+        try Task.checkCancellation()
+        guard let label = output.featureValue(for: "classLabel")?.stringValue else {
+            throw CocoaError(.coderInvalidValue)
         }
+        await report(label)
     }
 }
 ```
+
+Async stateless predictions support concurrency on one instance. Swift 6 still checks transfers of the model and feature providers across isolation boundaries. Keep them within their owner, cap outstanding work and measure peak memory. Check cancellation before publishing results because prediction may finish after the task is cancelled.
 
 ## MLBatchProvider for Batch Inference
 
@@ -273,14 +218,14 @@ func batchClassify(images: [CVPixelBuffer], model: MLModel) throws -> [(label: S
         let features = batchOutput.features(at: i)
         let label = features.featureValue(for: "classLabel")?.stringValue ?? "unknown"
         let probs = features.featureValue(for: "classLabelProbs")?.dictionaryValue ?? [:]
-        let confidence = (probs[label] as? NSNumber)?.doubleValue ?? 0
+        let confidence = probs[label]?.doubleValue ?? 0
         results.append((label, confidence))
     }
     return results
 }
 ```
 
-Batch prediction has two valid API labels:
+Choose the batch overload based on whether you need explicit prediction options.
 
 ```swift
 // No explicit prediction options
@@ -291,83 +236,61 @@ let options = MLPredictionOptions()
 let outputWithOptions = try model.predictions(from: batchInputs, options: options)
 ```
 
-Do not write `predictions(from:)` for the no-options batch path; the `from:`
-label belongs to the overload that also takes `options:`.
+The `from:` label requires an `options:` argument. Use `fromBatch:` when omitting options.
 
 ## Stateful Predictions with MLState (iOS 18+)
 
-`MLState` enables models that maintain internal state across predictions. This is
-essential for sequence models (text generation, audio classification, time-series)
-where each prediction depends on previous context.
+Retain one state per independent audio sequence. Feed frames from one ordered producer. The synchronous actor method keeps the state isolated throughout prediction. An actor method that suspends during prediction can admit another call on the same state.
 
 ```swift
 import CoreML
 
-/// Audio classification that accumulates context over time
+nonisolated enum ClassifierError: Error {
+    case noActiveSession
+}
+
 actor AudioClassifier {
     private let model: MLModel
     private var state: MLState?
 
-    init(model: MLModel) {
+    init(model: sending MLModel) {
         self.model = model
     }
 
-    /// Start a new classification session
     func beginSession() {
         state = model.makeState()
     }
 
-    /// Classify the next audio frame using accumulated state
-    func classify(audioFeatures: MLMultiArray) async throws -> String {
+    func classify(audioFeatures: MLShapedArray<Float>) throws -> String {
         guard let state else {
             throw ClassifierError.noActiveSession
         }
-
         let input = try MLDictionaryFeatureProvider(dictionary: [
-            "audio_features": MLFeatureValue(multiArray: audioFeatures)
+            "audio_features": MLFeatureValue(multiArray: MLMultiArray(audioFeatures)),
         ])
-
         let output = try model.prediction(from: input, using: state)
         return output.featureValue(for: "label")?.stringValue ?? "unknown"
     }
 
-    /// End the session and release state
     func endSession() {
         state = nil
     }
 }
-
-enum ClassifierError: Error {
-    case noActiveSession
-}
 ```
 
-### Key Rules for MLState
-
-- **Serialized use:** `MLState` is `Sendable`, but predictions that use the same
-  state must be serialized. `Sendable` permits transfer across concurrency
-  domains; it does not permit concurrent predictions on one state. Do not read or
-  write state buffers while a prediction is in flight.
-- **Async options overload:** Use the synchronous `prediction(from:using:)`
-  overload for simple serialized loops. If you need `MLPredictionOptions`, iOS
-  18+ also provides async `prediction(from:using:options:)`; keep one in-flight
-  prediction per state.
-- **Independent streams:** Call `model.makeState()` per stream when processing
-  multiple concurrent sequences (e.g., multiple audio channels).
-- **Resettable:** Create a new state to reset accumulated context. There is no
-  explicit reset method -- just discard the old state and create fresh.
-- **Memory:** State holds model-specific internal buffers. Release it when the
-  session ends to free memory.
+For an async pipeline use `try await model.prediction(from: input, using: state)` in a single ordered loop. Both overloads require exclusive access to the same `MLState`. Even though it conforms to `Sendable`, wait for prediction to finish before reading or writing its buffers. End a session to release its state and call `makeState()` again for a new sequence.
 
 ## Image Preprocessing
 
 ### CVPixelBuffer from CGImage
 
+This conversion stretches the full image to the requested size. Use the training pipeline’s crop or letterbox step first if it preserves aspect ratio.
+
 ```swift
 import CoreVideo
 import CoreGraphics
 
-func createPixelBuffer(from cgImage: CGImage, width: Int, height: Int) throws -> CVPixelBuffer {
+nonisolated func createPixelBuffer(from cgImage: CGImage, width: Int, height: Int) throws -> CVPixelBuffer {
     let attrs: [CFString: Any] = [
         kCVPixelBufferCGImageCompatibilityKey: true,
         kCVPixelBufferCGBitmapContextCompatibilityKey: true,
@@ -385,7 +308,9 @@ func createPixelBuffer(from cgImage: CGImage, width: Int, height: Int) throws ->
         throw ImageError.pixelBufferCreationFailed
     }
 
-    CVPixelBufferLockBaseAddress(buffer, [])
+    guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else {
+        throw ImageError.bufferLockFailed
+    }
     defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
 
     guard let context = CGContext(
@@ -405,6 +330,7 @@ func createPixelBuffer(from cgImage: CGImage, width: Int, height: Int) throws ->
 }
 
 enum ImageError: Error {
+    case bufferLockFailed
     case pixelBufferCreationFailed
     case contextCreationFailed
 }
@@ -415,25 +341,17 @@ created with `kCVPixelFormatType_32BGRA`.
 
 ## MLMultiArray Creation and Manipulation
 
+Use a shaped array with the expected scalar type. Indexing through `MLMultiArray` respects the model’s strides. Check a dynamically supplied array’s `dataType` before constructing a typed `MLShapedArray` from it.
+
 ```swift
 import CoreML
 
-let array = try MLMultiArray(shape: [1, 3, 224, 224], dataType: .float32)
-for i in 0..<array.count { array[i] = NSNumber(value: Float.random(in: 0...1)) }
-
-let values: [Float] = [1.0, 2.0, 3.0, 4.0, 5.0]
-let mlArray = try MLMultiArray(values)
-
-// Access elements
-let element = array[[0, 0, 112, 112] as [NSNumber]].floatValue
-
-// Convert to Swift array
-func toFloatArray(_ multiArray: MLMultiArray) -> [Float] {
-    let pointer = multiArray.dataPointer.assumingMemoryBound(to: Float.self)
-    return Array(UnsafeBufferPointer(start: pointer, count: multiArray.count))
-}
-
+let values: [Float] = [1, 2, 3, 4, 5, 6]
+let shaped = MLShapedArray(scalars: values, shape: [1, 2, 3])
+let array = MLMultiArray(shaped)
+let last = array[[0, 1, 2] as [NSNumber]].floatValue
 let featureValue = MLFeatureValue(multiArray: array)
+let recovered = MLShapedArray<Float>(array).scalars
 ```
 
 ## MLTensor Advanced Operations (iOS 18+)
@@ -460,7 +378,7 @@ let softmaxed = tensor1D.softmax(alongAxis: -1)
 
 // Interop with MLShapedArray / MLMultiArray
 let shaped = await tensor1D.shapedArray(of: Float.self) // MLShapedArray<Float>
-let multiArray = try MLMultiArray(shaped)
+let multiArray = MLMultiArray(shaped)
 let shapedAgain = MLShapedArray<Float>(multiArray)
 
 // Concatenation
@@ -480,115 +398,59 @@ func normalize(_ tensor: MLTensor, mean: [Float], std: [Float]) -> MLTensor {
 
 ### Modern API (iOS 18+)
 
+Prepare a request once for a classifier. Pass correctly oriented images or supply their orientation to Vision. A detector or image-to-image model may return different observation types.
+
 ```swift
-import Vision
 import CoreML
+import Vision
 
-@MainActor
-@Observable
-final class ObjectDetectionViewModel {
-    var detections: [Detection] = []
-    var isProcessing = false
-
-    struct Detection: Identifiable {
-        let id = UUID()
-        let label: String
-        let confidence: Float
-        let boundingBox: CGRect
-    }
-
-    func detect(in image: CGImage) async {
-        isProcessing = true
-        defer { isProcessing = false }
-
-        do {
-            let config = MLModelConfiguration()
-            config.computeUnits = .all
-
-            let detector = try MyObjectDetector(configuration: config)
-            let request = CoreMLRequest(model: .init(detector.model))
-
-            let results = try await request.perform(on: image)
-            detections = results.compactMap { observation in
-                guard let object = observation as? RecognizedObjectObservation,
-                      let topLabel = object.labels.first else { return nil }
-                return Detection(
-                    label: topLabel.identifier,
-                    confidence: topLabel.confidence,
-                    boundingBox: object.boundingBox
-                )
-            }
-        } catch {
-            detections = []
-        }
-    }
+func makeRequest(at compiledURL: URL) async throws -> CoreMLRequest {
+    let model = try await MLModel.load(contentsOf: compiledURL)
+    let container = try CoreMLModelContainer(model: model)
+    return CoreMLRequest(model: container)
 }
-```
 
-```swift
-func classifyImage(_ image: CGImage) async throws -> [(label: String, confidence: Float)] {
-    let classifier = try MyImageClassifier(configuration: .init())
-    let request = CoreMLRequest(model: .init(classifier.model))
-
+func classifyImage(
+    _ image: CGImage,
+    with request: CoreMLRequest
+) async throws -> [ClassificationObservation] {
     let results = try await request.perform(on: image)
-    return results.compactMap { observation in
-        guard let classification = observation as? ClassificationObservation else { return nil }
-        return (classification.identifier, classification.confidence)
-    }
+    return results.compactMap { $0 as? ClassificationObservation }
 }
 ```
 
-### Legacy API (Pre-iOS 18)
+### Legacy API
+
+For an existing `VNCoreMLRequest` pipeline, return value types to the UI. This one-shot adapter creates the model and request on the worker. For a stream, keep both with the same serial worker across frames.
 
 ```swift
 import Vision
-import CoreML
 
-func detectLegacy(in image: CGImage) async throws -> [VNRecognizedObjectObservation] {
-    let config = MLModelConfiguration()
-    config.computeUnits = .all
-
-    let detector = try MyObjectDetector(configuration: config)
-    let vnModel = try VNCoreMLModel(for: detector.model)
-
-    let request = VNCoreMLRequest(model: vnModel)
-    request.imageCropAndScaleOption = .scaleFill
-
-    let handler = VNImageRequestHandler(cgImage: image)
-    return try await Task.detached {
-        try handler.perform([request])
-        return request.results as? [VNRecognizedObjectObservation] ?? []
-    }.value
-}
-```
-
-```swift
-func classifyImageLegacy(_ image: CGImage) async throws -> [(label: String, confidence: Float)] {
-    let classifier = try MyImageClassifier(configuration: .init())
-    let vnModel = try VNCoreMLModel(for: classifier.model)
-    let request = VNCoreMLRequest(model: vnModel)
+@concurrent
+func classifyLegacy(
+    _ image: CGImage,
+    compiledURL: URL
+) async throws -> [(label: String, confidence: Float)] {
+    let model = try await MLModel.load(contentsOf: compiledURL)
+    let request = VNCoreMLRequest(model: try VNCoreMLModel(for: model))
     request.imageCropAndScaleOption = .centerCrop
-
-    let handler = VNImageRequestHandler(cgImage: image)
-    return try await Task.detached {
-        try handler.perform([request])
-        guard let results = request.results as? [VNClassificationObservation] else { return [] }
-        return results.prefix(5).map { ($0.identifier, $0.confidence) }
-    }.value
+    try VNImageRequestHandler(cgImage: image).perform([request])
+    let labels = request.results as? [VNClassificationObservation] ?? []
+    return labels.map { ($0.identifier, $0.confidence) }
 }
 ```
 
 ## NaturalLanguage Integration
 
-Use `NLModel` to load Core ML models trained for NLP tasks.
+Load `NLModel` once from the compiled URL for a supported NLP classifier, then pass it to the prediction code.
 
 ```swift
 import NaturalLanguage
 
-func analyzeSentiment(text: String) throws -> (label: String, confidence: Double)? {
-    let modelURL = Bundle.main.url(forResource: "SentimentClassifier", withExtension: "mlmodelc")!
-    let nlModel = try NLModel(contentsOf: modelURL)
-
+func analyzeSentiment(
+    text: String,
+    using nlModel: NLModel
+) -> (label: String, confidence: Double)? {
     guard let label = nlModel.predictedLabel(for: text) else { return nil }
     let hypotheses = nlModel.predictedLabelHypotheses(for: text, maximumCount: 1)
     let confidence = hypotheses[label] ?? 0
@@ -626,90 +488,17 @@ func profileModel(at url: URL) async throws {
 
 ### Interpreting MLComputePlan Results
 
-| Device | Meaning | Action |
-|---|---|---|
-| Neural Engine | Best efficiency and speed for supported ops | Ideal -- no changes needed |
-| GPU | Runs on Metal GPU | Good for large matrix ops |
-| CPU | Fallback for unsupported operations | Investigate if many ops fall here |
-
-If many critical operations fall back to CPU, try `.cpuAndGPU` compute units,
-check for unsupported ANE operations, or re-convert with a different deployment target.
+The plan describes preferred devices and estimated relative costs. Profile the actual workload with Instruments. For expensive CPU operations, inspect operator support and data transfers before changing the model or restricting compute units.
 
 ## Background Model Loading and App Lifecycle
 
-Manage model loading and memory across app lifecycle transitions.
+Call `await manager.evict()` when the feature is idle or a memory warning arrives and no active task needs the cache. It drops the cached reference. A caller retaining a classifier can finish its work. Avoid evicting during a load because the next request could start a duplicate load.
 
-```swift
-@MainActor
-@Observable
-final class AppModelState {
-    var isModelReady = false
-    private let modelManager = ModelManager()
-
-    func warmup() async {
-        do {
-            let config = MLModelConfiguration()
-            config.computeUnits = .all
-            _ = try await modelManager.model(named: "MainClassifier", configuration: config)
-            isModelReady = true
-        } catch {
-            isModelReady = false
-        }
-    }
-
-    func handleBackground() async {
-        await modelManager.unloadAll()
-        isModelReady = false
-    }
-}
-
-// SwiftUI integration
-@main
-struct MyApp: App {
-    @State private var modelState = AppModelState()
-    @Environment(\.scenePhase) private var scenePhase
-
-    var body: some Scene {
-        WindowGroup {
-            ContentView()
-                .environment(modelState)
-                .task { await modelState.warmup() }
-                .onChange(of: scenePhase) { _, newPhase in
-                    Task {
-                        if newPhase == .background {
-                            await modelState.handleBackground()
-                        } else if newPhase == .active {
-                            await modelState.warmup()
-                        }
-                    }
-                }
-        }
-    }
-}
-```
+Keep models needed by authorized background work until the task completes or expires. On expiration, cancel inference, discard late output, finish cleanup and report completion once. Restore an evicted model on demand.
 
 ## Error Handling
 
-```swift
-import CoreML
-
-func loadAndPredict(modelName: String, input: any MLFeatureProvider) async -> (any MLFeatureProvider)? {
-    let config = MLModelConfiguration()
-    config.computeUnits = .all
-
-    do {
-        guard let url = Bundle.main.url(forResource: modelName, withExtension: "mlmodelc") else {
-            print("Model \(modelName) not found in bundle")
-            return nil
-        }
-        let model = try await MLModel.load(contentsOf: url, configuration: config)
-        return try model.prediction(from: input)
-    } catch {
-        print("Model error: \(error)")
-        return nil
-    }
-}
-```
+Treat cancellation separately from model failure. On a load error, check file integrity, deployment target and storage before retrying. Reject malformed input and report the failed feature without logging sensitive model inputs.
 
 ### Common Error Types
 
@@ -718,7 +507,7 @@ func loadAndPredict(modelName: String, input: any MLFeatureProvider) async -> (a
 | `MLModel` file not found | Wrong bundle path or missing target membership | Verify file is in correct target |
 | Compilation failure | Corrupted `.mlpackage` or unsupported ops | Re-export from coremltools |
 | Input shape mismatch | Wrong image dimensions or tensor shape | Match model's expected input shape |
-| Out of memory | Model too large for device | Use smaller model or `.cpuOnly` compute |
+| Out of memory | Model too large for device | Reduce in-flight buffers, batch size or model size |
 | Compute unit fallback | Ops unsupported on requested device | Use `.all` or check `MLComputePlan` |
 
 For MLTensor preprocessing, keep examples to source-confirmed operations. Do not
@@ -728,73 +517,40 @@ API and availability.
 
 ## Testing Patterns
 
+Add `Pets.mlpackage` and a fixed, upright `dog.png` fixture to the test target. Xcode compiles the model to `Pets.mlmodelc`. The expected output here is the label `dog`. Replace it with a known label for your fixture.
+
 ```swift
 import Testing
-import CoreML
+import ImageIO
+import Foundation
 
-struct ModelLoadingTests {
-    @Test func loadModelSucceeds() async throws {
-        let config = MLModelConfiguration()
-        config.computeUnits = .cpuOnly // CPU for test stability
-        let model = try MyImageClassifier(configuration: config)
-        #expect(model.model.modelDescription.inputDescriptionsByName.count > 0)
-    }
+private final class ModelFixture {}
 
-    @Test func predictionReturnsValidOutput() async throws {
-        let config = MLModelConfiguration()
-        config.computeUnits = .cpuOnly
-
-        let model = try MyImageClassifier(configuration: config)
-        let input = try createTestInput(width: 224, height: 224)
-        let output = try model.prediction(input: input)
-
-        #expect(!output.classLabel.isEmpty)
-        #expect(output.classLabelProbs.values.allSatisfy { $0 >= 0 && $0 <= 1 })
-    }
-
-    @Test func predictionLatencyUnderThreshold() async throws {
-        let config = MLModelConfiguration()
-        config.computeUnits = .all
-
-        let model = try MyImageClassifier(configuration: config)
-        let input = try createTestInput(width: 224, height: 224)
-
-        _ = try model.prediction(input: input) // Warm up
-
-        let start = ContinuousClock.now
-        for _ in 0..<10 {
-            _ = try model.prediction(input: input)
-        }
-        let avgMs = (ContinuousClock.now - start) / 10
-
-        #expect(avgMs < .milliseconds(50), "Average prediction time \(avgMs) exceeds 50ms")
-    }
-}
-
-private func createTestPixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
-    var pixelBuffer: CVPixelBuffer?
-    let status = CVPixelBufferCreate(
-        kCFAllocatorDefault, width, height,
-        kCVPixelFormatType_32ARGB, nil, &pixelBuffer
-    )
-    guard status == kCVReturnSuccess, let buffer = pixelBuffer else {
-        throw ImageError.pixelBufferCreationFailed
-    }
-    return buffer
+@Test func classifyReferenceImage() async throws {
+    let bundle = Bundle(for: ModelFixture.self)
+    let url = try #require(bundle.url(forResource: "Pets", withExtension: "mlmodelc"))
+    let photo = try #require(bundle.url(forResource: "dog", withExtension: "png"))
+    let source = try #require(CGImageSourceCreateWithURL(photo as CFURL, nil))
+    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    let manager = ModelManager(compiledURL: url, computeUnits: .cpuOnly)
+    let classifier = try await manager.classifier()
+    let label = try await classifier.classify(image)
+    #expect(label == "dog")
 }
 ```
 
+Use the same fixtures to compare batch order, labels and numeric tolerances across compute configurations. Record cold load, warm prediction latency and peak memory on supported hardware. Set performance budgets from the app’s workload.
+
 ## Memory Management Best Practices
 
-1. **Unload on background.** Unload models when `scenePhase == .background`
-   and reload on return to foreground. iOS reclaims memory aggressively.
-2. **Choose compute units by context.** Use `.all` by default. Consider
-   `.cpuOnly` only when profiling or app policy shows accelerator contention,
-   thermal state, energy budget, deterministic testing, or a legitimate
-   background execution constraint makes CPU the right tradeoff.
-   Do not claim GPU or Neural Engine are categorically unavailable for every
-   background-adjacent task; background behavior depends on app mode, suspension,
-   system policy, thermal state, energy, and contention.
+1. **Release idle models.** When the scene enters the background, unload
+   models that no active task needs. Reload on demand.
+2. **Choose compute units by context.** Prefer `.all` for foreground work.
+   On iOS 27+, background Neural Engine inference requires
+   `com.apple.developer.background-tasks.continued-processing.inference`.
+   The entitlement does not grant background runtime. If the app cannot
+   use accelerators for a permitted background task, profile `.cpuOnly`
+   or defer the prediction until the foreground.
 3. **Prefer compiled models.** `.mlmodelc` loads faster and uses less transient
    memory than compiling `.mlpackage` at runtime. If a model is downloaded as
    `.mlmodel` or `.mlpackage`, compile once with `MLModel.compileModel(at:)`,
@@ -804,7 +560,8 @@ private func createTestPixelBuffer(width: Int, height: Int) throws -> CVPixelBuf
 4. **Validate on physical devices.** Measure model load, first prediction,
    repeated predictions, background/foreground transitions, and low-memory
    behavior on the lowest-memory supported device.
-5. **Share model instances.** Use an actor (like `ModelManager` above) to
-   ensure only one instance of each model exists.
+5. **Bound concurrency.** Serialize synchronous calls on a shared model or
+   use separate instances on independent worker queues. Limit concurrent
+   async inputs even when the model supports them.
 6. **Release batch providers promptly.** Large `MLArrayBatchProvider` instances
    hold references to all input data.

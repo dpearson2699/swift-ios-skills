@@ -2,7 +2,7 @@
 
 > Scope: Access-group design and entitlement correctness for sharing keychain items across app targets, extensions, and devices.
 
-Keychain access groups are the sole mechanism for sharing credentials between apps and extensions on Apple platforms. Correct configuration requires exact Team ID prefixes, per-target entitlements, and explicit `kSecAttrAccessGroup` usage in code — three requirements that most AI-generated code gets wrong. This reference covers access group mechanics, the two entitlement systems, correct and incorrect Swift patterns, macOS-specific requirements, iCloud sync, platform edge cases, and debugging strategies. All guidance reflects current Apple-platform behavior in the iOS 26 and macOS 26 SDK generation.
+Choose a shared Keychain access group only for targets that need the same credential. Check the entitled value in each signed build, including extensions. Keep independent sessions in private groups.
 
 **Authoritative sources:** Apple "Sharing Access to Keychain Items Among a Collection of Apps" documentation, TN3137 "On Mac Keychain APIs and Implementations," Apple Platform Security Guide (iCloud Keychain syncing), Quinn "The Eskimo!" DTS forum posts "SecItem: Fundamentals" and "SecItem: Pitfalls and Best Practices" (updated May 2025), Configuring Keychain Sharing documentation.
 
@@ -29,8 +29,8 @@ Keychain access groups are the sole mechanism for sharing credentials between ap
   - [Cross-platform macOS support with `kSecUseDataProtectionKeychain`](#cross-platform-macos-support-with-ksecusedataprotectionkeychain)
 - [Migrating Items Between Access Groups](#migrating-items-between-access-groups)
 - [Lifecycle Edge Cases](#lifecycle-edge-cases)
-  - [Keychain items persist after app uninstall](#keychain-items-persist-after-app-uninstall)
-  - [App transfers between teams break keychain access](#app-transfers-between-teams-break-keychain-access)
+  - [Uninstall lifetime and missing launch markers](#uninstall-lifetime-and-missing-launch-markers)
+  - [App transfers between teams](#app-transfers-between-teams)
   - [Cross-developer sharing is impossible via access groups](#cross-developer-sharing-is-impossible-via-access-groups)
 - [Platform-Specific Patterns](#platform-specific-patterns)
   - [watchOS](#watchos)
@@ -56,7 +56,7 @@ The system constructs a virtual array of access groups for each app by concatena
 2. **Application identifier** — automatically generated as `TeamID.BundleID` (e.g., `SKMME9E2Y8.com.example.MyApp`)
 3. **App groups** from the `com.apple.security.application-groups` entitlement (iOS 8+)
 
-**The first item in this concatenated list becomes the default access group.** When `SecItemAdd` is called without specifying `kSecAttrAccessGroup`, the item lands in that default group. When `SecItemCopyMatching` is called without specifying a group, the search spans **all** groups the app belongs to. This ordering means a keychain access group can be the default (it appears first), but an app group can never be the default because the application identifier always precedes it.
+**The first item in this concatenated list becomes the default access group.** When `SecItemAdd` is called without specifying `kSecAttrAccessGroup`, the item lands in that default group. When `SecItemCopyMatching`, `SecItemUpdate`, or `SecItemDelete` is called without specifying a group, the query spans **all** groups the app belongs to. This ordering means a keychain access group can be the default (it appears first), but an app group can never be the default because the application identifier always precedes it.
 
 Example for an app with one keychain group and one app group:
 
@@ -234,6 +234,7 @@ let status = SecItemAdd(syncQuery as CFDictionary, nil)
 - When querying for synchronizable items, include `kSecAttrSynchronizable: true` or `kSecAttrSynchronizableAny` — otherwise the search excludes them.
 - The user must have iCloud Keychain enabled and be signed into the same Apple ID on all target devices.
 - Synchronization is orthogonal to on-device sharing: an item can be both in a shared access group and synchronizable across devices.
+- Updating or deleting an item with `kSecAttrSynchronizable` set to `true` or `kSecAttrSynchronizableAny` affects all copies across devices signed into the same iCloud account. Scope local sign-out deletes with `kSecAttrSynchronizable` set to `false` plus exact `kSecClass`, `kSecAttrService`, `kSecAttrAccount`, and `kSecAttrAccessGroup`.
 
 ```swift
 // ✅ Query that finds both sync and non-sync items
@@ -323,45 +324,35 @@ Apple's TN3137 states the file-based keychain is **"on the road to deprecation."
 
 ## Migrating Items Between Access Groups
 
-`kSecAttrAccessGroup` is **immutable** for an existing keychain item — it cannot be changed via `SecItemUpdate`. Migration requires a read-add-delete sequence:
-
-1. **Read**: Retrieve the complete item from its original access group via `SecItemCopyMatching`.
-2. **Add**: Call `SecItemAdd` with the new `kSecAttrAccessGroup`.
-3. **Delete**: Only after `SecItemAdd` returns `errSecSuccess`, delete the original item via `SecItemDelete`.
-
-If the add operation fails, the original item remains untouched, preventing data loss. This pattern is safe because it never deletes until the new copy is confirmed.
+When both groups are authorized, pause concurrent writers and read the
+exact source item. Create the destination with the intended protection
+policy and group. Read back the bytes and attributes before retiring the
+source. Preserve both on a conflict. Check the result of every operation,
+including deletion. See [retryable migration](migration-legacy-stores.md#retryable-migration).
 
 ---
 
 ## Lifecycle Edge Cases
 
-### Keychain items persist after app uninstall
+### Uninstall lifetime and missing launch markers
 
-This behavior is undocumented but has been consistent since iOS's early days. Apple attempted to delete keychain items on app removal in iOS 10.3 beta but rolled it back before release due to compatibility issues. Quinn "The Eskimo!" has warned this behavior **could change without notice**. If shared keychain items exist between App A and App B, deleting App A leaves all shared items intact for App B. Even deleting all apps in a shared group does not remove orphaned items — only a factory reset clears them reliably.
+A previous credential might survive app removal. A missing preference
+cannot tell you whether a reinstall occurred or who owns that credential.
+Keep session-dependent SDKs signed out while the app checks protected data,
+account identity and session validity.
 
-A common workaround for detecting fresh installs (since `UserDefaults` _are_ wiped on uninstall):
+An exact sign-out delete still affects all apps that use the same item.
+Choose a private access group for independent sessions. For the local
+query, status handling and unlock behavior, see
+[startup and reinstall](migration-legacy-stores.md#startup-and-reinstall).
 
-```swift
-func clearKeychainOnFreshInstall() {
-    let hasLaunchedBefore = UserDefaults.standard.bool(forKey: "hasLaunchedBefore")
-    if !hasLaunchedBefore {
-        // Scope deletion to specific service/group to avoid nuking shared items
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.example.authService"
-        ]
-        SecItemDelete(query as CFDictionary)
-        UserDefaults.standard.set(true, forKey: "hasLaunchedBefore")
-    }
-}
-```
+### App transfers between teams
 
-> For the complete versioned migration approach and fresh-install detection pattern, see `migration-legacy-stores.md` § First-Launch Keychain Cleanup.
-> Key point: The pattern above handles the basic sharing-context case; the canonical file covers multi-version migration coordination, safe deletion ordering, and CI implications.
-
-### App transfers between teams break keychain access
-
-Items are tied to the original Team ID. If an app is transferred to another developer account, keychain items stored under the old Team ID become inaccessible. Recommended workaround: transfer the app back, release an update that exports/migrates keychain data to an external store, then transfer again.
+For apps using Keychain Sharing, [App Store Connect](https://developer.apple.com/help/app-store-connect/transfer-an-app/overview-of-app-transfer/)
+says sharing continues until the transferred app is updated. Configure
+the recipient’s group in the update and plan for the user to sign in
+again. Never export a credential into a file or preferences to bridge
+the transfer.
 
 ### Cross-developer sharing is impossible via access groups
 
@@ -447,7 +438,7 @@ Verify that `keychain-access-groups`, `com.apple.security.application-groups`, a
 - **End-to-end encryption:** Synchronized iCloud Keychain items are encrypted end-to-end; Apple cannot decrypt them.
 - **Malicious device risk:** A device joined to the user's iCloud account could potentially access or poison synchronized keychain items. Always scope secrets minimally and validate data retrieved from shared or synchronized keychains.
 - **Over-sharing risk:** Items placed in a shared access group are readable by all apps in that group. Use the narrowest possible access group — do not share an access group across apps that do not need the same credentials.
-- **Orphaned items:** After all apps in a shared group are uninstalled, keychain items remain on-device until factory reset. Consider this when storing highly sensitive data.
+- **Session ownership** — Specify the correct group on every query. A shared credential is shared on deletion too.
 
 ---
 
@@ -490,7 +481,7 @@ Three rules prevent most issues: always include the full Team ID prefix in code 
 5. **Explicit `kSecAttrAccessGroup`** — Always specify the access group in both `SecItemAdd` and `SecItemCopyMatching` calls. Omitting it on add uses the default group (which may be unexpected); omitting it on query searches all groups (which may be slow or overly broad).
 6. **iCloud sync is opt-in** — `kSecAttrSynchronizable` defaults to `false`. Sync requires non-`ThisDeviceOnly` accessibility, and queries must include `kSecAttrSynchronizable: true` or `kSecAttrSynchronizableAny` to find synced items.
 7. **macOS data protection keychain** — Set `kSecUseDataProtectionKeychain: true` on all macOS `SecItem` calls. Without it, `kSecAttrAccessGroup` is silently ignored and the legacy file-based keychain is used.
-8. **Items persist after uninstall** — Keychain items survive app deletion. Use a `UserDefaults` flag to detect fresh installs and clean up stale items. Scope deletion carefully to avoid nuking shared items.
-9. **`kSecAttrAccessGroup` is immutable** — Moving an item between groups requires a read-add-delete sequence, not an update.
+8. **Startup recovery** — Defer blocked reads and verify a stored session before resuming it.
+9. **Moving a credential** — Verify the new copy before removing the source.
 10. **Verify built binary entitlements** — Use `codesign -d --entitlements :-` on the built `.app`/`.appex` to confirm entitlements, not the source `.entitlements` file. Test on physical devices; the Simulator may not surface entitlement issues.
 11. **watchOS is isolated** — The Apple Watch has a separate keychain not connected via access groups. Use iCloud Keychain sync or WatchConnectivity for cross-device credential sharing.

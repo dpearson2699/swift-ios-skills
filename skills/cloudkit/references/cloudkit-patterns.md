@@ -17,6 +17,7 @@ management, CKAsset file storage, batch operations, and CloudKit Dashboard.
 - [Encrypted Fields](#encrypted-fields)
 - [CloudKit Dashboard](#cloudkit-dashboard)
 - [CKFetchDatabaseChangesOperation](#ckfetchdatabasechangesoperation)
+- [Production Query and Schema Diagnostics](#production-query-and-schema-diagnostics)
 
 ## CKFetchRecordZoneChangesOperation (Incremental Sync)
 
@@ -236,10 +237,15 @@ Present the system sharing UI (iOS only).
 import UIKit
 import CloudKit
 
-func presentSharingUI(for share: CKShare, container: CKContainer,
-                      from viewController: UIViewController) {
+@MainActor
+func presentSharingUI(
+    for share: CKShare,
+    container: CKContainer,
+    from viewController: UIViewController,
+    delegate: any UICloudSharingControllerDelegate
+) {
     let sharingController = UICloudSharingController(share: share, container: container)
-    sharingController.delegate = self
+    sharingController.delegate = delegate
     sharingController.availablePermissions = [.allowReadOnly, .allowReadWrite, .allowPrivate]
     viewController.present(sharingController, animated: true)
 }
@@ -374,10 +380,10 @@ group.expectedReceiveSize = .megabytes
 
 let config = CKOperation.Configuration()
 config.qualityOfService = .utility
-config.group = group
 
 let operation = CKQueryOperation(query: query)
 operation.configuration = config
+operation.group = group
 database.add(operation)
 ```
 
@@ -462,3 +468,12 @@ operation.fetchDatabaseChangesResultBlock = { result in
 operation.qualityOfService = .utility
 sharedDB.add(operation)
 ```
+
+## Production Query and Schema Diagnostics
+
+For sync latency and production schema changes, see [Fatbobman’s CloudKit retrospective](https://fatbobman.com/en/posts/my-eight-years-with-cloudkit/).
+
+- Maintain derived counts locally or store explicit summary records when UI needs totals, because CloudKit cannot return a record count or aggregate without fetching matching records.
+- Restrict `desiredKeys`, set `resultsLimit`, and prefer incremental zone/database change sync (`CKSyncEngine` or change tokens) over repeated full queries, because large `CKQueryOperation` results return `CKQueryOperation.Cursor` pages sequentially and add network round trips.
+- Production record types and fields cannot be deleted or have their types changed after deployment. Keep retired fields optional and have new clients ignore them.
+- iOS 27 fixed a `CKShare` bug that prevented administrators from demoting themselves to `CKShareParticipantRole.privateUser`.

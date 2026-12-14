@@ -344,21 +344,55 @@ let result = try await product.purchase(options: [
 
 ### Redemption Sheet
 
-```swift
-@State private var showRedeemSheet = false
+On iOS 27+, use [`offerCodeRedemption(options:isPresented:onCompletion:)`](https://sosumi.ai/documentation/swiftui/view/offercoderedemption(options:ispresented:oncompletion:)) or `AppStore.presentOfferCodeRedeemSheet(from:options:)`. A successful sheet presentation can still yield an unverified transaction. Send verified purchases through the same idempotent delivery path as `Transaction.updates`. Finish only after recording delivery. On iOS 26, refresh entitlements after dismissal and rely on verified transaction updates.
 
-var body: some View {
-    Button("Redeem Code") { showRedeemSheet = true }
-        .offerCodeRedemption(isPresented: $showRedeemSheet) { result in
-            switch result {
-            case .success:
-                await storeManager.updateEntitlements()
-            case .failure(let error):
-                print("Redemption failed: \(error)")
+```swift
+import StoreKit
+import SwiftUI
+
+struct RedeemCode: View {
+    @State private var isPresented = false
+    let deliver: (StoreKit.Transaction) async throws -> Void
+    let refresh: () async -> Void
+    let report: (any Error) -> Void
+
+    var body: some View {
+        let button = Button("Redeem Code") { isPresented = true }
+        if #available(iOS 27.0, *) {
+            button.offerCodeRedemption(options: [], isPresented: $isPresented) { result in
+                switch result {
+                case .success(.verified(let transaction)):
+                    Task {
+                        do {
+                            try await deliver(transaction)
+                            await transaction.finish()
+                        } catch {
+                            report(error)
+                        }
+                    }
+                case .success(.unverified(_, let error)):
+                    report(error)
+                case .failure(let error):
+                    report(error)
+                }
+            }
+        } else {
+            button.offerCodeRedemption(isPresented: $isPresented) { result in
+                switch result {
+                case .success:
+                    Task { await refresh() }
+                case .failure(let error):
+                    report(error)
+                }
             }
         }
+    }
 }
 ```
+
+### Subscription Bundles and Suites
+
+On iOS 27+, merchandise `.subscriptionBundle` and `.subscriptionSuite` using the product’s metadata. Inspect `product.subscription?.bundledSubscriptions` for bundle components. Use verified transactions to grant access. Correlate component transactions by `bundleProductID` and `bundleOriginalTransactionID`. Reconcile renewals when `RenewalInfo.willUnbundle` changes. Test redemption, assignment, revocation and unbundling with Xcode 27 StoreKit configurations.
 
 ### Show Redeem Button on Subscription Store
 
@@ -376,7 +410,7 @@ try await product.purchase(options: [.codeOffer(referenceName: "SUMMER2024")])
 ```
 
 Also test the user-facing redemption path with `.storeButton(.visible, for:
-.redeemCode)` or `.offerCodeRedemption(isPresented:)`, then verify the resulting
+.redeemCode)` or the version-appropriate redemption sheet, then verify the resulting
 transaction uses `transaction.offer?.type == .code` and the expected
 `transaction.offer?.id`.
 

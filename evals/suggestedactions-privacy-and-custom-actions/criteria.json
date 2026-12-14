@@ -1,0 +1,26 @@
+{
+  "context": "Evaluates whether the agent accurately states SuggestedActions on-device privacy, Participant(name:handle:isUser:) and bounded same-thread context rules, lack of custom-action registration on SuggestedActionsView, and platform availability.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "On-device privacy guarantee",
+      "description": "States clearly that `SuggestedActions` analyzes message content entirely on-device and does not transmit message text to Apple servers.",
+      "max_score": 25
+    },
+    {
+      "name": "Participant and thread hygiene",
+      "description": "Specifies `SuggestedActionsMessage.Participant(name:handle:isUser:)` with accurate `isUser` flags on sender and recipients, and restricts `previousMessages` to bounded same-conversation messages up to `SuggestedActionsMessage.previousMessagesLimit` (no cross-thread messages or drafts).",
+      "max_score": 25
+    },
+    {
+      "name": "System-managed actions only",
+      "description": "Clarifies that `SuggestedActionsView` displays built-in system actions (such as Calendar, Reminders, and Maps) and does not expose an API to register custom app buttons inside it.",
+      "max_score": 25
+    },
+    {
+      "name": "Custom alternative and availability",
+      "description": "Recommends building custom actions like 'Split Bill' with standard app SwiftUI controls (or custom on-device extraction such as Foundation Models) instead of inventing an API, and notes availability on iOS, iPadOS, Mac Catalyst, macOS, and visionOS 27+ (unavailable on tvOS and watchOS).",
+      "max_score": 25
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Deprecated API Migration Guide
 
-A comprehensive mapping of deprecated, legacy, or fragile SwiftUI and iOS patterns to modern defaults from iOS 15 through iOS 26. Each section shows the old pattern, the modern replacement, and migration notes. Target iOS 26 with Swift 6.3; backward-compatible to iOS 16 unless noted.
+A comprehensive mapping of deprecated, legacy, or fragile SwiftUI and iOS patterns to modern defaults from iOS 15 through iOS 27. Each section shows the old pattern, the modern replacement, and migration notes. Target iOS 26+ and iOS 27+ with Swift 6.4, remaining backward-compatible to iOS 16 unless noted.
 
 ## Contents
 - NavigationView to NavigationStack
@@ -323,7 +323,7 @@ struct ContentView: View {
 
 ---
 
-## foregroundColor(_:) to foregroundStyle(_:)
+## `foregroundColor(_:)` to `foregroundStyle(_:)`
 
 `foregroundColor(_:)` was deprecated in iOS 17. Its replacement, `foregroundStyle(_:)`, accepts any `ShapeStyle` -- not just `Color` -- enabling gradients, hierarchical styles, and materials directly.
 
@@ -444,7 +444,7 @@ The two-value variant lets you compare old and new values inline without maintai
 
 ### Migration Notes
 
-`.confirmationDialog` uses standard SwiftUI `Button` views with roles instead of an array of `ActionSheet.Button`. The `titleVisibility` parameter controls whether the title appears (it is hidden by default on iOS). A cancel-role button is added automatically if you omit one.
+`.confirmationDialog` uses standard SwiftUI `Button` views with roles instead of an array of `ActionSheet.Button`. The `titleVisibility` parameter controls whether the title appears (it is hidden by default on iOS). A cancel-role button is added automatically if you omit one. When building with Xcode 27+, `.confirmationDialog(_:item:titleVisibility:actions:message:)` also binds directly to an optional item (back-deploying to iOS 15.0+).
 
 ---
 
@@ -486,7 +486,7 @@ With a data item:
 
 ### Migration Notes
 
-The modern alert API accepts a `presenting` parameter to pass data directly into the alert closures, eliminating the need for separate optional state tracking.
+With Xcode 27+, bind optional state through `.alert(_:item:actions:message:)` or `.alert(error:actions:message:)`. String titles and `LocalizedError` work back to iOS 15. `LocalizedStringResource` titles need iOS 16, and plain `Error` bindings need iOS 27. On older toolchains use `isPresented:presenting:` or `isPresented:error:` with `LocalizedError`.
 
 ---
 
@@ -727,7 +727,7 @@ Widget and UIKit previews:
 
 ### Migration Notes
 
-The `#Preview` macro (iOS 17+) is less boilerplate and supports naming each preview directly. It works with SwiftUI views, UIKit view controllers, and WidgetKit timelines. For modern targets, replace `PreviewProvider` structs with `#Preview` blocks.
+The `#Preview` macro (iOS 17+) is less boilerplate and supports naming each preview directly. It works with SwiftUI views, UIKit view controllers, and WidgetKit timelines. As of the iOS 27.0 SDK, `PreviewProvider` is formally deprecated (`Use #Preview instead`), so replace `PreviewProvider` structs with `#Preview` blocks on modern targets.
 
 ---
 

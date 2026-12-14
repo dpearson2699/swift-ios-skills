@@ -18,7 +18,7 @@
     {
       "id": 1,
       "name": "translation-availability-review",
-      "prompt": "Review this SwiftUI translation plan: use the system translation popover on iOS 17.4, use TranslationSession and .translationTask for programmatic batch translation on the same deployment target, prefer .highFidelity because it can use a server, and ignore errors because the framework downloads languages automatically.",
+      "prompt": "Review our translation plan. In SwiftUI, we want to use the system translation popover on iOS 17.4 and use TranslationSession with .translationTask for programmatic batch translation on the same deployment target. Our non-UI import service also creates its own TranslationSession. We plan to prefer .highFidelity because it can use a server, and ignore errors because the framework downloads languages automatically. What needs to change?",
       "expected_output": "A correction-focused Translation framework review that splits API availability, keeps translation on-device, handles language availability and throwing APIs, and explains SwiftUI and direct-session usage safely.",
       "files": [],
       "expectations": [

@@ -30,7 +30,7 @@
     {
       "id": 3,
       "name": "storage-boundary",
-      "prompt": "Please review this design: generate a CryptoKit SymmetricKey, save its bytes in UserDefaults, then use AES-GCM for local file encryption. Should the CryptoKit skill own the whole fix?",
+      "prompt": "We're preparing an app for App Store review. It generates a CryptoKit SymmetricKey, saves its bytes in UserDefaults, and encrypts local files with AES-GCM. Each file has a public format version in its header. What should we change before shipping, and which parts belong to CryptoKit versus key storage?",
       "expected_output": "Flags UserDefaults key storage as wrong, keeps CryptoKit focused on AES-GCM/nonce/AAD/key material handling, and routes durable secret storage/access-control policy to Keychain or the swift-security domain.",
       "files": [],
       "assertions": [

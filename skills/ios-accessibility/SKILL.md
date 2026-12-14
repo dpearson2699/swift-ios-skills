@@ -1,6 +1,6 @@
 ---
 name: ios-accessibility
-description: "Build and audit SwiftUI, UIKit, and AppKit accessibility for VoiceOver, Voice Control, Switch Control, Full Keyboard Access, Dynamic Type, focus restoration, labels/traits/actions, traversal, custom rotors, NSAccessibility, XCTest checks, adaptive system preferences, and App Store accessibility declarations. Use when implementing accessible UI, fixing an accessibility audit, testing assistive-technology behavior, or substantiating App Store Accessibility Nutrition Labels."
+description: "Build and audit SwiftUI, UIKit, and AppKit accessibility across assistive technologies. Use when supporting VoiceOver, Voice Control, Switch Control, Full Keyboard Access, Dynamic Type, custom rotors, or NSAccessibility, fixing focus restoration or accessibility audits, writing XCTest accessibility checks, or preparing App Store Accessibility Nutrition Labels."
 ---
 
 # iOS/macOS Accessibility - SwiftUI, UIKit, and AppKit

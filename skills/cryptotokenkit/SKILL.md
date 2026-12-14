@@ -7,7 +7,7 @@ description: "Access security tokens and smart cards using CryptoTokenKit. Use w
 
 Use CryptoTokenKit for token driver extensions, smart-card communication,
 token sessions, token-backed keychain integration, and certificate-based
-authentication in Swift 6.3 apps.
+authentication in Swift 6.4 apps.
 
 **Platform availability:** CryptoTokenKit classes are available across Apple
 platforms, but capability depends on extension point, entitlement, hardware, and
@@ -77,21 +77,34 @@ A smart card token extension has three core classes:
 
 ### Driver Class
 
+This example requires a card application identifier (AID). Supply the
+card-specific `persistentID(for:)` and certificate reader. A token's
+`instanceID` must survive moving it to another reader, so derive it from
+the token instead of the reader's slot name. In a module that defaults
+to `MainActor`, keep the driver, token, session and card helpers
+`nonisolated` so the framework can invoke them on its own queue.
+
 ```swift
 import CryptoTokenKit
 
-final class TokenDriver: TKSmartCardTokenDriver, TKSmartCardTokenDriverDelegate {
+nonisolated final class TokenDriver: TKSmartCardTokenDriver, TKSmartCardTokenDriverDelegate {
+    override init() {
+        super.init()
+        delegate = self
+    }
+
     func tokenDriver(
         _ driver: TKSmartCardTokenDriver,
         createTokenFor smartCard: TKSmartCard,
         aid: Data?
     ) throws -> TKSmartCardToken {
-        return try Token(
-            smartCard: smartCard,
-            aid: aid,
-            instanceID: "com.example.token:\(smartCard.slot.name)",
-            tokenDriver: driver
+        guard let aid else { throw TKError(.badParameter) }
+        let token = Token(
+            smartCard: smartCard, aid: aid,
+            instanceID: try persistentID(for: smartCard), tokenDriver: driver
         )
+        try token.configure(using: smartCard)
+        return token
     }
 }
 ```
@@ -102,33 +115,28 @@ The token reads certificates and keys from hardware and populates its
 keychain contents:
 
 ```swift
-final class Token: TKSmartCardToken, TKTokenDelegate {
-    init(
-        smartCard: TKSmartCard, aid: Data?,
-        instanceID: String, tokenDriver: TKSmartCardTokenDriver
-    ) throws {
-        try super.init(
-            smartCard: smartCard, aid: aid,
-            instanceID: instanceID, tokenDriver: tokenDriver
-        )
-        self.delegate = self
-
+nonisolated final class Token: TKSmartCardToken, TKTokenDelegate {
+    func configure(using smartCard: TKSmartCard) throws {
+        delegate = self
         let certData = try readCertificate(from: smartCard)
         guard let cert = SecCertificateCreateWithData(nil, certData as CFData) else {
             throw TKError(.corruptedData)
         }
 
-        let certItem = TKTokenKeychainCertificate(certificate: cert, objectID: "cert-auth")
-        let keyItem = TKTokenKeychainKey(certificate: cert, objectID: "key-auth")
-        keyItem?.canSign = true
-        keyItem?.canDecrypt = false
-        keyItem?.isSuitableForLogin = true
-
-        self.keychainContents?.fill(with: [certItem!, keyItem!])
+        guard let certItem = TKTokenKeychainCertificate(certificate: cert, objectID: "cert-auth"),
+              let keyItem = TKTokenKeychainKey(certificate: cert, objectID: "key-auth") else {
+            throw TKError(.corruptedData)
+        }
+        keyItem.canSign = true
+        keyItem.canDecrypt = false
+        keyItem.isSuitableForLogin = true
+        keychainContents?.fill(with: [certItem, keyItem])
     }
 
     func createSession(_ token: TKToken) throws -> TKTokenSession {
-        TokenSession(token: token)
+        let session = TokenSession(token: token)
+        session.delegate = session
+        return session
     }
 }
 ```
@@ -152,28 +160,24 @@ sudo -u _securityagent /Applications/TokenHost.app/Contents/MacOS/TokenHost
 
 ## Token Sessions
 
-`TKTokenSession` manages authentication state and performs cryptographic
-operations via its delegate.
+Keep authentication state per `TKTokenSession`. Use [`getSmartCard()`](https://sosumi.ai/documentation/cryptotokenkit/tksmartcardtokensession/getsmartcard())
+only inside `TKTokenSessionDelegate` callbacks. Never cache the card
+between requests. With an AID, the system opens an exclusive session,
+selects the application and closes the session after the request.
+Check `smartCard.context` before reusing card state. A reset or access
+through another card instance clears that context. Advertise only the
+operations the key supports.
 
 ```swift
-final class TokenSession: TKSmartCardTokenSession, TKTokenSessionDelegate {
+nonisolated final class TokenSession: TKSmartCardTokenSession, TKTokenSessionDelegate {
     func tokenSession(
         _ session: TKTokenSession,
         supports operation: TKTokenOperation,
         keyObjectID: TKToken.ObjectID,
         algorithm: TKTokenKeyAlgorithm
     ) -> Bool {
-        switch operation {
-        case .signData:
-            return algorithm.isAlgorithm(.rsaSignatureDigestPKCS1v15SHA256)
-                || algorithm.isAlgorithm(.ecdsaSignatureDigestX962SHA256)
-        case .decryptData:
-            return algorithm.isAlgorithm(.rsaEncryptionOAEPSHA256)
-        case .performKeyExchange:
-            return algorithm.isAlgorithm(.ecdhKeyExchangeStandard)
-        default:
-            return false
-        }
+        guard operation == .signData, keyObjectID as? String == "key-auth" else { return false }
+        return algorithm.isAlgorithm(.ecdsaSignatureDigestX962SHA256)
     }
 
     func tokenSession(
@@ -182,30 +186,17 @@ final class TokenSession: TKSmartCardTokenSession, TKTokenSessionDelegate {
         keyObjectID: TKToken.ObjectID,
         algorithm: TKTokenKeyAlgorithm
     ) throws -> Data {
-        let smartCard = try getSmartCard()
-        return try smartCard.withSession {
-            try performCardSign(smartCard: smartCard, data: dataToSign, keyID: keyObjectID)
-        }
-    }
-
-    func tokenSession(
-        _ session: TKTokenSession,
-        decrypt ciphertext: Data,
-        keyObjectID: TKToken.ObjectID,
-        algorithm: TKTokenKeyAlgorithm
-    ) throws -> Data {
-        let smartCard = try getSmartCard()
-        return try smartCard.withSession {
-            try performCardDecrypt(smartCard: smartCard, data: ciphertext, keyID: keyObjectID)
-        }
+        guard tokenSession(session, supports: .signData, keyObjectID: keyObjectID, algorithm: algorithm)
+        else { throw TKError(.badParameter) }
+        return try performCardSign(smartCard: getSmartCard(), data: dataToSign, keyID: keyObjectID)
     }
 }
 ```
 
 ### PIN Authentication
 
-Return a `TKTokenAuthOperation` from `beginAuthFor:` to prompt the user
-for PIN entry before cryptographic operations:
+Implement this delegate method on `TokenSession`. Match the PIN format,
+template and offset to the card profile. The system supplies the PIN.
 
 ```swift
 func tokenSession(
@@ -217,7 +208,7 @@ func tokenSession(
     pinAuth.pinFormat.charset = .numeric
     pinAuth.pinFormat.minPINLength = 4
     pinAuth.pinFormat.maxPINLength = 8
-    pinAuth.smartCard = (session as? TKSmartCardTokenSession)?.smartCard
+    pinAuth.smartCard = try getSmartCard()
     pinAuth.apduTemplate = buildVerifyAPDU()
     pinAuth.pinByteOffset = 5
     return pinAuth
@@ -227,8 +218,9 @@ func tokenSession(
 ## Smart Card Communication
 
 `TKSmartCard` provides low-level APDU communication with smart cards.
-`TKSmartCardSlotManager.default` is optional; treat `nil` as unavailable
-hardware, missing entitlement/access, or unsupported runtime capability.
+Guard the optional `TKSmartCardSlotManager.default`. macOS requires
+`com.apple.security.smartcard` to access the manager. On iOS check
+hardware and slot availability separately.
 
 ### Discovering Card Readers
 
@@ -255,12 +247,12 @@ func discoverSmartCards() {
 ### Sending APDU Commands
 
 Use `send(ins:p1:p2:data:le:)` for structured APDU communication.
-Always wrap calls in `withSession`:
+For an app-owned card obtained from a slot, use `withSession` to scope access.
 
 ```swift
-func selectApplication(card: TKSmartCard, aid: Data) throws {
+nonisolated func selectApplication(card: TKSmartCard, aid: Data) throws {
     try card.withSession {
-        let (sw, response) = try card.send(
+        let (sw, _) = try card.send(
             ins: 0xA4, p1: 0x04, p2: 0x00, data: aid, le: nil
         )
         guard sw == 0x9000 else {
@@ -275,27 +267,31 @@ manual `beginSession`/`endSession` lifecycle management.
 
 ### NFC Smart Card Sessions (iOS/iPadOS 26+)
 
-On iOS/iPadOS 26+, guard `isNFCSupported()` before calling
-`createNFCSlot(message:completion:)` to communicate with contactless cards:
+List the [card application identifiers](https://sosumi.ai/documentation/bundleresources/entitlements/com.apple.developer.nfc.readersession.iso7816.select-identifiers) (AIDs) the app selects in the
+`com.apple.developer.nfc.readersession.iso7816.select-identifiers`
+string array in the app’s Info.plist. Check `isNFCSupported()` before using
+[`createNFCSlot(message:)`](https://sosumi.ai/documentation/cryptotokenkit/tksmartcardslotmanager/createnfcslot(message:completion:)).
+The async overload avoids capturing the slot manager in a `@Sendable`
+completion handler. Keep synchronous card I/O off the main actor.
 
 ```swift
-@available(iOS 26.0, iPadOS 26.0, *)
-func readNFCSmartCard() {
+@available(iOS 26.0, *)
+@concurrent
+func readNFCSmartCard(aid: Data) async throws {
     guard let slotManager = TKSmartCardSlotManager.default,
-          slotManager.isNFCSupported() else { return }
-
-    slotManager.createNFCSlot(message: "Hold card near iPhone") { session, error in
-        guard let session else {
-            handleNFCError(error)
-            return
-        }
-        defer { session.end() }
-
-        guard let slotName = session.slotName,
-              let slot = slotManager.slotNamed(slotName),
-              let card = slot.makeSmartCard() else { return }
-        // Communicate with the NFC card using card.send(...)
+          slotManager.isNFCSupported() else {
+        throw TKError(.objectNotFound)
     }
+
+    let session = try await slotManager.createNFCSlot(message: "Hold card near iPhone")
+    defer { session.end() }
+
+    guard let slotName = session.slotName,
+          let slot = slotManager.slotNamed(slotName),
+          let card = slot.makeSmartCard() else {
+        throw TKError(.objectNotFound)
+    }
+    try selectApplication(card: card, aid: aid)
 }
 ```
 
@@ -410,19 +406,11 @@ guard let manager = TKSmartCardSlotManager.default else {
 }
 ```
 
-### DON'T: Skip session management for card communication
+### Opening a second session
 
-```swift
-// WRONG -- sending commands without a session
-card.transmit(apdu) { response, error in /* may fail */ }
-
-// CORRECT -- use withSession or beginSession/endSession
-try card.withSession {
-    let (sw, response) = try card.send(
-        ins: 0xCA, p1: 0x00, p2: 0x6E, data: nil, le: 0
-    )
-}
-```
+Use `withSession` or balanced `beginSession` and `endSession` for
+app-managed access. Calling those inside an AID-backed token request
+interferes with the system's exclusive session.
 
 ### DON'T: Ignore status words in APDU responses
 
@@ -451,7 +439,7 @@ the system attempts unsupported operations.
 - [ ] `com.apple.ctk.driver-class` set to the correct driver class in Info.plist
 - [ ] Extension registered via `_securityagent` launch during installation
 - [ ] `TKTokenSessionDelegate` checks specific algorithms, not blanket `true`
-- [ ] Smart card sessions opened and closed (`withSession` or `beginSession`/`endSession`)
+- [ ] App-owned sessions balanced and AID-backed delegate sessions left to the system
 - [ ] APDU status words checked after every `send` call
 - [ ] Token presence verified via `TKTokenWatcher` before keychain queries
 - [ ] `TKError` cases handled with appropriate user feedback
@@ -459,7 +447,7 @@ the system attempts unsupported operations.
 - [ ] `TKTokenKeychainKey` capabilities (`canSign`, `canDecrypt`) match hardware
 - [ ] Certificate trust level configured appropriately for deployment environment
 - [ ] `errSecItemNotFound` handled for persistent references when token is removed
-- [ ] iOS 26+ NFC sessions ended with `TKSmartCardSlotNFCSession.end()`
+- [ ] Declare NFC AIDs in Info.plist and end every iOS 26+ session with `TKSmartCardSlotNFCSession.end()`
 
 ## References
 

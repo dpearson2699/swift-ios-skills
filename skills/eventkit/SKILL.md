@@ -1,6 +1,6 @@
 ---
 name: eventkit
-description: "Create, read, and manage calendar events and reminders using EventKit and EventKitUI. Use when adding events to the user's calendar, creating reminders, setting recurrence rules, requesting calendar or reminders access, presenting event editors, choosing calendars, handling alarms, observing calendar changes, or working with EKEventStore, EKEvent, EKReminder, EKCalendar, EKRecurrenceRule, EKEventEditViewController, EKCalendarChooser, or EventKitUI views."
+description: "Create, read, and manage calendar events and reminders using EventKit and EventKitUI. Use when requesting calendar or reminders access, querying or saving EKEvent and EKReminder items with EKEventStore, configuring recurrence rules or alarms, observing calendar changes, or presenting EKEventEditViewController and EKCalendarChooser."
 ---
 
 # EventKit
@@ -313,7 +313,8 @@ controller to learn what was saved; refetch only with separate full access.
 ```swift
 import EventKitUI
 
-class EventEditorCoordinator: NSObject, EKEventEditViewDelegate {
+@MainActor
+final class EventEditorCoordinator: NSObject, @MainActor EKEventEditViewDelegate {
     let eventStore = EKEventStore()
 
     func presentEditor(from viewController: UIViewController) {

@@ -1,0 +1,31 @@
+{
+  "context": "Evaluates whether the agent authors an iOS 27 availability-gated USDKit stage with stage metrics, custom Int32 attributes, properly scoped variantSet.withEditTarget authoring without masking local opinions, Void addTransformOperation handling, compact USDZ export (URL or Data), and single-actor isolation.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "Stage metrics and defaultPrim",
+      "description": "Sets `stage.upAxis` (`\"Y\"`), `stage.metersPerUnit` (`1.0`), and `stage.defaultPrim` on the generated `USDStage`.",
+      "max_score": 20
+    },
+    {
+      "name": "Explicit fixed-width Int32",
+      "description": "Authors the custom 32-bit integer attribute with explicit `Int32` typing (such as `makeAttribute(named:as:custom:)` with `.int32` and `Int32`) and avoids deprecated Swift `Int` subscripts and `USDArray<Int>`.",
+      "max_score": 20
+    },
+    {
+      "name": "Variant scoping and opinion precedence",
+      "description": "Creates the variant set and options, selects each variant before authoring its `size` opinion inside `variantSet.withEditTarget` (which installs and restores `stage.editTarget` automatically), and omits any stronger local `size` opinion on the cube that would mask the variants.",
+      "max_score": 20
+    },
+    {
+      "name": "Transform operation authoring",
+      "description": "Calls `addTransformOperation(type: .translate)` without assigning its `Void` return value and writes `USDValue.Vec3d` to the appended operation's `attribute` (via `prim.transformOperations`).",
+      "max_score": 20
+    },
+    {
+      "name": "USDZ export, isolation, and availability",
+      "description": "Gates the utility for iOS 27 availability, keeps `USDStage` and derived handles isolated to a dedicated actor for offline work, and exports the archive with `stage.exportPackage(to:options:)` or `stage.exportPackage(options:)` using compact options (such as `.preferSmallMeshFiles`, `.preferSmallTextureFiles`, or `.preferSmallTextureFiles(quality:)`).",
+      "max_score": 20
+    }
+  ]
+}

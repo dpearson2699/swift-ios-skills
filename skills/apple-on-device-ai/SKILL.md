@@ -1,12 +1,12 @@
 ---
 name: apple-on-device-ai
-description: "Build private, on-device AI features on iPhone, iPad, and Mac with Foundation Models, Core ML, MLX Swift, or llama.cpp. Use when choosing an Apple-local model runtime, building an Apple Intelligence chatbot or tool-calling feature, running an LLM on Apple Silicon, converting or compressing a Python model for Core ML, or comparing on-device inference backends. For Swift Core ML loading and prediction code, use the coreml skill."
+description: "Choose a runtime or build generative features with Apple Foundation Models. Use when working with LanguageModelSession, @Generable, tools, iOS 27 Private Cloud Compute, Core ML conversion and compression, MLX Swift or llama.cpp. Use coreml for Swift inference, coreai for .aimodel deployment, and evaluations for AI quality tests."
 ---
 
 # On-Device AI for Apple Platforms
 
-Guide for selecting, deploying, and optimizing on-device ML models. Covers Apple
-Foundation Models, Core ML, MLX Swift, and llama.cpp.
+Choose a model by task, minimum OS, data handling and measured quality.
+Establish whether the input must stay on the device before selecting a fallback.
 
 ## Contents
 
@@ -22,29 +22,21 @@ Foundation Models, Core ML, MLX Swift, and llama.cpp.
 
 ## Framework Selection Router
 
-Use this decision tree to pick the right framework for your use case.
-
 ### Apple Foundation Models
 
-**When to use:** Text generation, summarization, entity extraction, structured
-output, and short dialog on iOS 26+ / macOS 26+ devices with Apple Intelligence
-enabled. No app-managed API key, network round trip, or model hosting; still
-handle system model asset readiness.
+Use `SystemLanguageModel` for summarization, extraction, `@Generable` results
+and tool calls on eligible iOS 26+ devices. On iOS 27+, check model capabilities
+before adding image attachments or dynamic profiles. Use deterministic tools for
+exact calculations. For longer context or reasoning, evaluate Private Cloud
+Compute only when server processing is permitted.
 
-**Best for:**
-- Generating text or structured data with `@Generable` types
-- Summarization, classification, content tagging
-- Tool-augmented generation with the `Tool` protocol
-- Apps that need guaranteed on-device privacy
+### Core AI (iOS 27+)
 
-**Not suited for:** Complex math, code generation, factual accuracy tasks,
-or apps targeting pre-iOS 26 devices.
+Use Core AI to deploy custom neural network models (`.aimodel` / `.aimodelc`) on OS 27+ Apple silicon devices when you need direct control over specialization, caching, `NDArray` / `CVMutablePixelBuffer` inference, and `ComputeStream`. Hand off implementation to the `coreai` skill.
 
 ### Core ML
 
-**When to use:** Deploying custom trained models (vision, NLP, audio) across all
-Apple platforms. Converting models from PyTorch, TensorFlow, or scikit-learn
-with coremltools.
+Use Core ML for non-neural models (decision trees, tabular pipelines, Create ML models), on-device personalization, Vision `CoreMLRequest`, or custom neural models that must support pre-iOS 27 targets. Convert models from PyTorch, TensorFlow, or scikit-learn with coremltools.
 
 **Best for:**
 - Image classification, object detection, segmentation
@@ -55,64 +47,46 @@ with coremltools.
 
 ### MLX Swift
 
-**When to use:** Running specific open-source LLMs (Llama, Mistral, Qwen, Gemma)
-on Apple Silicon with maximum throughput. Research and prototyping.
-
-**Best for:**
-- Highest sustained token generation on Apple Silicon
-- Running Hugging Face models from `mlx-community`
-- Research requiring automatic differentiation
-- Fine-tuning workflows on Mac
+Choose MLX Swift for supported open-weight models on Apple silicon, including
+`mlx-community` weights. Measure throughput and peak memory at the intended
+context length on each device tier. MLX also supports fine-tuning on Mac.
 
 ### llama.cpp
 
-**When to use:** Cross-platform LLM inference using GGUF model format. Production
-deployments needing broad device support.
-
-**Best for:**
-- GGUF quantized models (Q4_K_M, Q5_K_M, Q8_0)
-- Cross-platform apps (iOS + Android + desktop)
-- Maximum compatibility with open-source model ecosystem
+Choose `llama.cpp` for GGUF weights or a shared C/C++ inference engine
+across iOS, Android and desktop. Compare supported architectures,
+quantization quality and the cost of integrating a Swift binding.
 
 ### Quick Reference
 
 | Scenario | Framework |
 |---|---|
-| Text generation on Apple Intelligence devices (iOS 26+) | Foundation Models |
-| Structured output from on-device LLM | Foundation Models (`@Generable`) |
-| Image classification, object detection | Core ML |
-| Custom model from PyTorch/TensorFlow | Core ML + coremltools |
-| Running specific open-source LLMs | MLX Swift or llama.cpp |
-| Maximum throughput on Apple Silicon | MLX Swift |
+| On-device text/image generation on Apple Intelligence devices (iOS 26+, images iOS 27+) | Foundation Models (`SystemLanguageModel`) |
+| 32K context or extended reasoning with Apple privacy (iOS 27+, watchOS 27+) | Foundation Models (`PrivateCloudComputeLanguageModel`) |
+| Structured output from an LLM | Foundation Models (`@Generable`) |
+| Custom neural network `.aimodel` on OS 27+ | Core AI (`coreai` skill) |
+| Non-neural / Create ML / pre-iOS 27 custom models | Core ML + coremltools (`coreml` skill) |
+| Running specific open-source LLMs | Core AI (`CoreAILanguageModel`, iOS 27+), MLX Swift, or llama.cpp |
+| Research and custom inference on Apple silicon | MLX Swift |
 | Cross-platform LLM inference | llama.cpp |
-| OCR and text recognition | Vision framework |
+| Measuring prompt, tool-call, or model quality (OS 27+) | Evaluations (`evaluations` skill) |
+| Show inline actions beside messages in a chat on iOS 27+ | `suggestedactions` |
+| OCR and text recognition | Vision framework (or `OCRTool` / `BarcodeReaderTool` in iOS 27+) |
 | Sentiment analysis, NER, tokenization | Natural Language framework |
 | Training custom classifiers on device | Create ML |
 
 ## Apple Foundation Models Overview
 
-Use the system language model for short generation, summarization, tagging,
-structured output, and tool-augmented tasks on Apple Intelligence devices. Gate
-every entry point before creating a session:
+Use `SystemLanguageModel` for offline, strictly on-device generation on Apple Intelligence devices (iOS 26+). Gate every entry point before creating a session.
 
 ```swift
+import Foundation
 import FoundationModels
 
-switch SystemLanguageModel.default.availability {
-case .available:
-    guard SystemLanguageModel.default.supportsLocale(Locale.current) else {
-        // Use locale fallback before generating
-        break
-    }
-    // Proceed with model usage
-case .unavailable(.appleIntelligenceNotEnabled):
-    // Guide user to enable Apple Intelligence in Settings
-case .unavailable(.modelNotReady):
-    // System model assets are not ready; show loading state
-case .unavailable(.deviceNotEligible):
-    // Device cannot run Apple Intelligence; use fallback
-case .unavailable(let reason):
-    // Unknown or future unavailable reason; use fallback and log reason
+func canUseOnDeviceModel(for locale: Locale) -> Bool {
+    let model = SystemLanguageModel.default
+    guard case .available = model.availability else { return false }
+    return model.supportsLocale(locale)
 }
 ```
 
@@ -126,34 +100,38 @@ session.prewarm()
 let response = try await session.respond(to: "Suggest a quick pasta recipe")
 ```
 
-Required guardrails:
+### Model Choice and Failure Handling
 
-- Sessions are stateful and accept one request at a time; serialize access and
-  check `isResponding` before issuing another response.
-- Instructions, tools, schemas, prompts, transcripts, and output share the
-  context window. Register only necessary tools and keep schemas compact.
-- Resolve the locale with `supportsLocale(_:)`; do not raw-match language lists.
-- Keep untrusted user content in prompts, never instructions. System guardrails
-  remain active, so handle refusal and other generation errors with fallback UI.
+- Read `contextSize` at runtime. On iOS 27+, also inspect `variant` and
+  `capabilities`. Recheck quality after an OS or model change with `evaluations`.
+  Budget for instructions, schemas, tools, transcript, reasoning and output.
+- Keep untrusted content in the prompt. Allow one in-flight response per
+  session. Scope its transcript to a conversation and discard it when the
+  account or privacy boundary changes.
+- For Private Cloud Compute on iOS 27+, verify the signed target has
+  `com.apple.developer.private-cloud-compute` before the first prompt.
+  `availability` can succeed without that entitlement and the request can
+  crash. Reuse a model instance and check quota, connectivity and locale.
+  Never route a local-only request to a server.
+- On iOS 27+, distinguish `LanguageModelError` from provider, session and
+  parsing failures. Keep `LanguageModelSession.GenerationError` on iOS 26.
+  Move custom adapters to a `LanguageModel` provider for iOS 27.
 
-Load [the Foundation Models reference](references/foundation-models.md) when the
-task needs `@Generable`, `@Guide`, streaming, tool definitions, transcripts,
-generation options, custom adapters, prompt design, or detailed error handling.
+Use [Foundation Models recipes](references/foundation-models.md) for
+structured streaming, tool lifetimes, PCC quotas, variants and error recovery.
 
 ## Core ML Overview
 
-Apple's framework for deploying trained models. Automatically dispatches to the
-optimal compute unit (CPU, GPU, or Neural Engine).
+Apple's framework for deploying trained models. Core ML selects among the
+allowed compute units. Profile the target device to determine placement.
 
 ### Model Formats
 
 | Format | Extension | When to Use |
 |---|---|---|
-| `.mlpackage` | Directory (mlprogram) | All new models (iOS 15+) |
-| `.mlmodel` | Single file (neuralnetwork) | Legacy only (iOS 11-14) |
-| `.mlmodelc` | Compiled | Pre-compiled for faster loading |
-
-Always use mlprogram (`.mlpackage`) for new work.
+| `.mlpackage` | Directory with separate weights | Prefer `mlprogram` for new Core ML neural network conversions (iOS 15+). |
+| `.mlmodel` | Single model specification | Self-contained regressors, classifiers and earlier neural networks. |
+| `.mlmodelc` | Compiled model | Load in the app after Xcode or on-device compilation. |
 
 ### Conversion Pipeline (coremltools)
 
@@ -178,7 +156,7 @@ mlmodel.save("Model.mlpackage")
    tolerances before conversion.
 2. Convert, then run the same fixtures through the source and Core ML models.
 3. If output parity or task metrics miss tolerance, inspect shapes, operators,
-   precision, and preprocessing; fix the conversion and rerun the fixtures.
+   precision, and preprocessing. Fix the conversion and rerun the fixtures.
 4. Compress only after the uncompressed model passes. Revalidate accuracy after
    each compression change and undo or tune changes that miss the threshold.
 5. Profile the passing model on physical target devices, then repeat until
@@ -196,47 +174,32 @@ APIs, runtime configuration, Vision request wiring, and detailed model loading.
 
 ## MLX Swift Overview
 
-Apple's ML framework for Swift. Highest sustained generation throughput on
-Apple Silicon via unified memory architecture.
-
-### Loading and Running LLMs
+With `mlx-swift-lm` 3.32.3, add `swift-huggingface` and `swift-transformers`
+for the Hugging Face macros. Use the [package setup](references/mlx-swift.md#package-setup)
+to link all five products. The first load can download model weights.
 
 ```swift
-import MLX
+import Foundation
+import HuggingFace
+import MLXHuggingFace
 import MLXLLM
 import MLXLMCommon
-import MLXLMHFAPI
+import Tokenizers
 
-let container = try await LLMModelFactory.shared.loadContainer(
-    from: HubClient.default,
-    using: TokenizersLoader(),
-    configuration: .init(id: "mlx-community/Qwen3-4B-4bit")
-)
-let session = ChatSession(container)
-print(try await session.respond(to: "Hello"))
+@concurrent
+func answer(_ prompt: String) async throws -> String {
+    let container = try await #huggingFaceLoadModelContainer(
+        configuration: LLMRegistry.gemma3_1B_qat_4bit
+    )
+    let session = ChatSession(container)
+    return try await session.respond(to: prompt)
+}
 ```
 
-### Model Selection by Device
-
-| Device | RAM | Recommended Model | RAM Usage |
-|---|---|---|---|
-| iPhone 12-14 | 4-6 GB | SmolLM2-135M or Qwen 2.5 0.5B | ~0.3 GB |
-| iPhone 15 Pro+ | 8 GB | Gemma 3n E4B 4-bit | ~3.5 GB |
-| Mac 8 GB | 8 GB | Llama 3.2 3B 4-bit | ~3 GB |
-| Mac 16 GB+ | 16 GB+ | Mistral 7B 4-bit | ~6 GB |
-
-### Memory Management
-
-1. Never exceed 60% of total RAM on iOS
-2. Set MLX cache limits: `Memory.cacheLimit = 512 * 1024 * 1024`
-3. Unload MLX and llama.cpp models on backgrounding or memory pressure; for MLX,
-   also call `Memory.clearCache()` after generation-heavy phases
-4. Use "Increased Memory Limit" entitlement for larger models
-5. Validate MLX Swift and llama.cpp on physical Apple Silicon; Simulator cannot
-   exercise Metal-dependent inference, memory, or performance
-
-> See [references/mlx-swift.md](references/mlx-swift.md) for full MLX Swift
-> patterns and llama.cpp integration.
+For repeated use, share the `Sendable` `ModelContainer` and keep a separate
+`ChatSession` in one task per conversation. Measure weights, caches and other
+app allocations together. At deactivation, cancel and await foreground work
+before unloading the model and clearing unused cache memory.
 
 ## Multi-Backend Architecture
 
@@ -254,23 +217,21 @@ func respond(to prompt: String) async throws -> String {
 }
 ```
 
-An actor may admit another call while the first is suspended at an `await`. Use the [coordinator example](references/mlx-swift.md#coordinator-actor) to keep one model operation admitted through loading, inference, stream consumption, and cleanup.
-
-For custom Core ML models, name only the conversion/optimization handoff here:
-send Swift app integration, model loading, Vision wiring, and prediction
-lifecycle to `coreml`. Keep private user content, such as journals, on device
-unless product explicitly opts into a nonlocal fallback.
+An actor can accept another call at an `await`. For a stateful session, use
+[an in-flight guard](references/foundation-models.md#serialized-model-access)
+or an explicit queue. Give unrelated conversations separate sessions.
+If several sessions share a context or only one generation fits in memory,
+use one [model coordinator](references/mlx-swift.md#coordinator-actor)
+for that resource through streaming and cleanup.
 
 ## Performance Best Practices
 
-1. Run outside debugger for accurate benchmarks (Xcode: Cmd-Opt-R, uncheck
-   "Debug Executable")
-2. Call `session.prewarm()` for Foundation Models before user interaction
-3. Pre-compile Core ML models to `.mlmodelc` for faster loading
-4. Use EnumeratedShapes over RangeDim for Neural Engine optimization
-5. Use 4-bit palettization for best Neural Engine memory/latency gains
-6. Hand off detailed Vision, Natural Language, and Swift Core ML runtime
-   integration to the sibling framework skills
+1. Profile a release build on hardware. Use Xcode 27’s Foundation Models
+   instrument with non-sensitive fixtures for prompts, token use and latency.
+2. Prewarm a session when generation is likely. Compare first-token latency
+   and memory to a cold run.
+3. For Core ML, compare fixed or enumerated shapes against dynamic dimensions.
+   Verify accuracy and latency after compression. Use `coreml` for Swift inference.
 
 ## Common Mistakes
 
@@ -283,39 +244,53 @@ unless product explicitly opts into a nonlocal fallback.
    Monitor usage via `tokenCount(for:)` and summarize when needed.
 4. **Concurrent requests on one session.** `LanguageModelSession` supports one
    request at a time. Check `session.isResponding` or serialize access.
-5. **Untrusted content in instructions.** User input placed in the instructions
-   parameter bypasses guardrail boundaries. Keep user content in the prompt.
+5. **Untrusted content in instructions.** Keep user content in the prompt to
+   separate it from app-authored instructions. Validate tool arguments before use.
 6. **Skipping conversion parity checks.** Compare the source and Core ML model
    on fixed fixtures, then fix and reconvert before compressing or shipping.
 7. **Forgetting `model.eval()` before Core ML tracing.** PyTorch models must be
    in eval mode before `torch.jit.trace`. Training-mode artifacts corrupt output.
 8. **Using neuralnetwork format.** Always use `mlprogram` (.mlpackage) for new
    Core ML models. The legacy neuralnetwork format is deprecated.
-9. **Exceeding 60% RAM on iOS (MLX Swift).** Large models cause OOM kills.
+9. **Sizing a model by device RAM alone.** Measure process headroom and peak working memory on the lowest supported device.
 10. **Trusting MLX simulator results.** Validate Metal-dependent behavior on
    physical devices; Simulator is only a UI/control-flow smoke test.
 11. **Not clearing MLX caches.** Pair model unload with `Memory.clearCache()`.
+12. **Assuming `PrivateCloudComputeLanguageModel.availability == .available` proves entitlement.** Missing `com.apple.developer.private-cloud-compute` triggers a fatal crash on the first prompt. Verify the entitlement and check `quotaUsage` before routing to PCC.
+13. **Catching only `LanguageModelSession.GenerationError` on iOS 27+.** `GenerationError` is deprecated in iOS 27.0. Handle `LanguageModelError`, `SystemLanguageModel.Error`, `PrivateCloudComputeLanguageModel.Error`, `LanguageModelSession.Error`, and `GeneratedContent.ParsingError` on iOS 27+ with an `#available` fallback for iOS 26.
+14. **Using `GenerationOptions.ToolCallingMode.required` without an exit condition (iOS 27+).** Without switching back to `.allowed` in a `DynamicProfile` or throwing from `call(arguments:)`, the model keeps calling tools.
+15. **Targeting `SystemLanguageModel.Adapter` on iOS 27+.** Custom adapters are deprecated in iOS 26.4 and obsoleted in iOS 27.0. Use `CoreAILanguageModel` or the `MLXFoundationModels` product’s `MLXLanguageModel` with the iOS 27 SDK and `LanguageModel` protocol.
 
 ## Review Checklist
 
 - [ ] Framework selection matches use case and target OS version
-- [ ] Foundation Models: availability checked before every API call
-- [ ] Foundation Models: graceful fallback when model unavailable
+- [ ] Check Foundation Models availability before every API call, plus `quotaUsage` and the `com.apple.developer.private-cloud-compute` entitlement when using PCC on iOS 27+
+- [ ] Provide a graceful Foundation Models fallback when the model is unavailable, PCC is offline, or quota is exhausted
+- [ ] Handle iOS 27 Foundation Models split error types with an `#available` fallback to `GenerationError` on iOS 26
+- [ ] Re-evaluate Foundation Models prompts across OS and model variants (`SystemLanguageModel.variant` on iOS 27+)
 - [ ] Foundation Models: session prewarm called before user interaction
 - [ ] Foundation Models: `@Generable` properties in logical generation order
-- [ ] Foundation Models: token budget accounted for (check `contextSize`)
+- [ ] Account for the Foundation Models token budget by checking `contextSize` and `response.usage`
 - [ ] Core ML: model format is mlprogram (.mlpackage) for iOS 15+
 - [ ] Core ML: source/Core ML parity passes fixed fixtures and task tolerances
 - [ ] Core ML: compressed model revalidated and profiled on physical targets
-- [ ] MLX Swift: model size appropriate for target device RAM
+- [ ] Measure MLX throughput and peak memory on each supported device tier
 - [ ] MLX Swift: cache limits set, caches cleared, models unloaded
-- [ ] The coordinator rejects overlap until the current operation and its cleanup finish
-- [ ] Concurrency: model types and tool implementations are `Sendable`-conformant or `@MainActor`-isolated
+- [ ] Give each stateful session one owner and prevent overlapping turns across `await`
+- [ ] Keep exclusive access to a shared context until generation and cleanup finish
+- [ ] Share only `Sendable` values across tasks and isolate mutable tool state
 - [ ] Physical device testing performed (not simulator)
 
 ## References
 
-- [Foundation Models API](references/foundation-models.md) -- LanguageModelSession, `@Generable`, tool calling, prompt design
+- [Foundation Models API](references/foundation-models.md) -- LanguageModelSession, Local vs PCC, DynamicProfile, multimodal attachments, `@Generable`, tool calling, iOS 26/27 error handling
 - [Core ML Conversion](references/coreml-conversion.md) -- Model conversion from PyTorch, TensorFlow, other frameworks
 - [Core ML Optimization](references/coreml-optimization.md) -- Quantization, palettization, pruning, performance tuning
-- [MLX Swift & llama.cpp](references/mlx-swift.md) -- MLX Swift patterns, llama.cpp integration, memory management
+- [MLX Swift and llama.cpp](references/mlx-swift.md) covers versioned package setup, streaming, the iOS 27 Foundation Models bridge, memory budgets and GGUF deployment.
+- Use sibling skills `coreai` for custom neural `.aimodel` on OS 27+, `coreml` for Swift Core ML loading and prediction, and `evaluations` for Apple's `Evaluations` framework on OS 27+
+- See Apple docs for [Foundation Models](https://sosumi.ai/documentation/foundationmodels) |
+  [Foundation Models updates](https://sosumi.ai/documentation/updates/foundationmodels) |
+  [Detecting available Apple Foundation Models](https://sosumi.ai/documentation/foundationmodels/detecting-available-apple-foundation-models) |
+  [Adding server-side intelligence with Private Cloud Compute](https://sosumi.ai/documentation/foundationmodels/adding-server-side-intelligence-with-private-cloud-compute) |
+  [Composing dynamic sessions with instructions and profiles](https://sosumi.ai/documentation/foundationmodels/composing-dynamic-sessions-with-instructions-and-profiles) |
+  [LanguageModelError](https://sosumi.ai/documentation/foundationmodels/languagemodelerror)

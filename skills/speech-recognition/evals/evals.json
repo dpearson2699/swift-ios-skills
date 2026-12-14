@@ -44,6 +44,18 @@
         "Routes Apple Intelligence or Foundation Models summarization to the apple-on-device-ai skill.",
         "Does not present NaturalLanguage as a speech-to-text framework or Speech as a general text-analysis framework."
       ]
+    },
+    {
+      "id": 3,
+      "prompt": "We transcribe imported videos and live microphone audio on iOS 26 and 27. On 27 an engineer calls stopRunning(), waits forever for the transcript, and drops the last converted buffers in our alternate engine path. What should own each input and how should it finish?",
+      "expected_output": "A SpeechAnalyzer migration with input-specific ownership, trailing frames, result collection and explicit finalization.",
+      "files": [],
+      "assertions": [
+        "Uses AssetInputSequenceProvider and CaptureInputSequenceProvider on 27, preserving a file or converted buffer path on 26.",
+        "Distinguishes capture session stop from input termination, and drains or finalizes the analyzer through a known time.",
+        "Yields every convert and flush result when using AnalyzerInputConverter.",
+        "Consumes module results concurrently and awaits cancellation or finalization."
+      ]
     }
   ]
 }

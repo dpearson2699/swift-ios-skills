@@ -1,5 +1,31 @@
 # Changelog
 
+## v3.10.0
+
+### New skills
+
+- Add `coreai` and `evaluations` for neural model deployment and behavioral testing.
+- Add `mediaintents`, `nowplaying`, `media-device-routing`, `screencapturekit`, `mediaintelligence` and `musicunderstanding` for Siri playback, system controls, external devices, capture and media analysis.
+- Add `usdkit` for OpenUSD authoring, `crashreportextension` for custom crash reporting, `suggestedactions` for inline message actions and `trustinsights` for transaction safety.
+
+### Skill updates
+
+- Update SwiftUI, UIKit, SwiftData, Core Data and CloudKit guidance for iOS 27. Cover `@State()`, adaptive layouts, sectioned queries and observation.
+- Cover Foundation Models on-device and on Private Cloud Compute, App Intents testing, MetricKit state reporting and RealityKit compute graphs.
+- Update StoreKit redemption, HealthKit authorization, editable markup, PencilKit strokes, Speech input, Bluetooth ranging, SensorKit and background processing. Keep iOS 26 compatibility paths.
+- Correct EnergyKit measurement units and event delivery, VisionKit camera recovery, App Clip size limits and AppMigrationKit platform support.
+- Gate accessory filtering at iOS 26.1 and preserve the basic picker on 26.0. Update Core Data history replay, background transfers and WebSocket cancellation.
+- Prevent unrelated Keychain items from being erased at launch or sign-out. Verify migrations before removing source credentials. Correct App Attest recovery, certificate validation and client identity selection.
+- Separate Swift 6.4 compiler features from runtime availability. Update Swift Testing, Device Hub, Instruments and App Store checks for Xcode 27.
+- Replace unsupported GameKit voice chat with SharePlay migration guidance and use explicit HomeKit home selection.
+- Tighten skill descriptions and reference guidance, repair links, and expand local evaluations and Tessl scenarios.
+
+### Repository
+
+- Document the shared plugin marketplace for Claude Code, Codex CLI and ChatGPT workspace imports.
+- Expand the full catalog from 86 to 98 skills and the Apple Kit bundle from 39 to 41. Synchronize both plugin manifests and issue templates.
+- Add offline checks for heading links, Swift availability clauses, package membership and examples that erase unrelated credentials or preferences.
+
 ## v3.9.1
 
 ### Repository

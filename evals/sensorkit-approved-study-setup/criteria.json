@@ -34,7 +34,7 @@
     },
     {
       "name": "Authorization",
-      "description": "Calls for SRSensorReader.requestAuthorization and per-sensor Research Sensor & Usage Data approval.",
+      "description": "Requests per-sensor Research Sensor & Usage Data approval through SRAuthorizationStatus.requestAuthorization(for:) on iOS 27+ or SRSensorReader.requestAuthorization on iOS 26.",
       "max_score": 10
     },
     {

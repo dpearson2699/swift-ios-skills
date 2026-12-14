@@ -1,17 +1,17 @@
 # Image Loading and Caching Patterns
 
-Complete patterns for efficient image handling in iOS apps, from basic AsyncImage usage through production-ready caching and loading pipelines. All patterns use modern Swift async/await and target iOS 26 with Swift 6.3, backward-compatible to iOS 16 unless noted.
+Match the cache to the cost. Reusing downloaded bytes saves transfers. Reusing a downsampled image also saves decoding and memory.
 
 ## Contents
-- AsyncImage Patterns
-- NSCache-Based In-Memory Cache
-- URLCache-Based Disk Caching
-- Image Downsampling with CGImageSource
-- Image Prefetching for Lists and Grids
-- HEIF/HEIC Handling
-- Compression Before Upload
-- Memory Budget Management
-- Complete Image Loading Pipeline
+- [AsyncImage Patterns](#asyncimage-patterns)
+- [NSCache-Based In-Memory Cache](#nscache-based-in-memory-cache)
+- [URLCache-Based Disk Caching](#urlcache-based-disk-caching)
+- [Image Downsampling with CGImageSource](#image-downsampling-with-cgimagesource)
+- [Image Prefetching for Lists and Grids](#image-prefetching-for-lists-and-grids)
+- [HEIF/HEIC Handling](#heifheic-handling)
+- [Compression Before Upload](#compression-before-upload)
+- [Memory Budget Management](#memory-budget-management)
+- [Complete Image Loading Pipeline](#complete-image-loading-pipeline)
 
 ## AsyncImage Patterns
 
@@ -66,19 +66,40 @@ AsyncImage(url: imageURL, transaction: Transaction(animation: .easeIn(duration: 
 .clipShape(.rect(cornerRadius: 12))
 ```
 
-### Limitations
+### HTTP Caching and Custom Sessions
 
-AsyncImage has several shortcomings for production apps:
+On iOS 27+, [AsyncImage](https://sosumi.ai/documentation/swiftui/asyncimage)
+caches downloaded bytes according to the transport protocol. Check response
+headers and validators before assuming a repeated download is a cache miss.
+Pass a request for custom headers or policy and inject a session with
+`.asyncImageURLSession(_:)` for the relevant view hierarchy.
 
-- **No caching across redraws**: images re-download when the view is recreated.
-- **No prefetching**: cannot load images ahead of scroll position.
-- **No custom URLSession**: uses the shared session with no cache policy control.
-- **No access to raw data**: cannot process, downsample, or persist the image data.
-- **No cancellation control**: tied entirely to the view lifecycle.
+```swift
+@available(iOS 27, *)
+struct RemoteThumbnail: View {
+    let url: URL
+    let session: URLSession
 
-For anything beyond simple, low-volume image display, use a custom loading pipeline.
+    var body: some View {
+        let request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy)
+        AsyncImage(request: request) { phase in
+            switch phase {
+            case .success(let image):
+                image.resizable().scaledToFill()
+            case .failure:
+                Image(systemName: "photo")
+            default:
+                ProgressView()
+            }
+        }
+        .asyncImageURLSession(session)
+    }
+}
+```
 
----
+On iOS 26, keep `AsyncImage(url:)` for simple display or use your own
+`URLSession` for explicit cache control. On either OS, use a separate image
+pipeline for prefetching, raw bytes, downsampling or decoded-image reuse.
 
 ## NSCache-Based In-Memory Cache
 

@@ -36,6 +36,19 @@
         "Routes native iOS 26 WebView/WebPage work to swiftui-webkit rather than recommending a WKWebView wrapper as the default.",
         "States that UIHostingConfiguration can bridge SwiftUI swipeActions in list layouts, while UIKit swipe configuration remains appropriate when UIKit owns those actions."
       ]
+    },
+    {
+      "id": 4,
+      "name": "ios27-uikit-interop-lifecycle-observation",
+      "prompt": "We are updating a hybrid UIKit + SwiftUI app to the iOS 27.2 SDK (supporting iOS 26+): (1) it still uses AppDelegate window setup without UIScene; (2) a UICollectionViewCompositionalLayout section provider manually re-registers withObservationTracking to react to an @Observable columnCount; (3) after iOS 27.1, subviews inside a UIViewController lost their inherited horizontal layout margins; (4) we want a UIKit container mirroring SwiftUI's ArrangementView for folded displays. Explain what changes and exact availability.",
+      "expected_output": "Flags mandatory UIScene lifecycle for iOS 27 SDK builds, uses iOS 27.0 automatic observation tracking in UICollectionViewCompositionalLayoutSectionProvider (with iOS 26 fallback), explains iOS 27.1 zero default UIView layout margins fixed by preservesSuperviewLayoutMargins = true, and introduces UIArrangementViewController gated to iOS 27.1+.",
+      "files": [],
+      "assertions": [
+        "Warns that apps built with the iOS 27.0 SDK must adopt the UIScene-based lifecycle or fail to launch.",
+        "Explains that `UICollectionViewCompositionalLayoutSectionProvider` supports automatic `@Observable` tracking starting in iOS 27.0+ without manual `withObservationTracking` loops.",
+        "Explains that `UIView` default layout margins are zero on iOS 27.1+ and subviews needing the view controller's `systemMinimumLayoutMargins` should set `preservesSuperviewLayoutMargins = true`.",
+        "Identifies `UIArrangementViewController` (`UISplitArrangement` / `UIOverlayArrangement`) as the UIKit counterpart gated to iOS 27.1+."
+      ]
     }
   ]
 }

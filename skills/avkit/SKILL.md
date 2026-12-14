@@ -1,13 +1,11 @@
 ---
 name: avkit
-description: "Create media playback experiences using AVKit. Use when adding video players with AVPlayerViewController, enabling Picture-in-Picture, routing media with AirPlay, using SwiftUI VideoPlayer views, configuring transport controls, displaying subtitles and closed captions, or integrating AVFoundation playback with system UI."
+description: "Build system video playback with AVKit. Use when embedding AVPlayerViewController or SwiftUI VideoPlayer, enabling Picture in Picture, choosing AirPlay routes, configuring transport controls, or displaying subtitles. For third-party routing extensions use media-device-routing. For custom iOS 27 playback sessions use nowplaying."
 ---
 
 # AVKit
 
-High-level media playback UI built on AVFoundation. Provides system-standard
-video players, Picture-in-Picture, AirPlay routing, transport controls, and
-subtitle/caption display. Targets Swift 6.3 / iOS 26+.
+High-level media playback UI built on AVFoundation. Provides system-standard video players, Picture-in-Picture, AirPlay routing, transport controls, and subtitle/caption display. Targets Swift 6.4 / iOS 26+.
 
 ## Contents
 
@@ -74,6 +72,7 @@ Do not subclass it.
 ```swift
 import AVKit
 
+@MainActor
 func presentPlayer(from viewController: UIViewController, url: URL) {
     let player = AVPlayer(url: url)
     let playerVC = AVPlayerViewController()
@@ -91,6 +90,7 @@ Add `AVPlayerViewController` as a child view controller for inline playback.
 Call `addChild`, add the view with constraints, then call `didMove(toParent:)`.
 
 ```swift
+@MainActor
 func embedPlayer(in parent: UIViewController, container: UIView, url: URL) {
     let playerVC = AVPlayerViewController()
     playerVC.player = AVPlayer(url: url)
@@ -115,7 +115,6 @@ playerVC.showsPlaybackControls = true                    // Show/hide system con
 playerVC.videoGravity = .resizeAspect                    // .resizeAspectFill to crop
 playerVC.entersFullScreenWhenPlaybackBegins = false
 playerVC.exitsFullScreenWhenPlaybackEnds = true
-playerVC.updatesNowPlayingInfoCenter = true              // Auto-updates MPNowPlayingInfoCenter
 ```
 
 Use `contentOverlayView` to add non-interactive views (watermarks, logos)
@@ -294,11 +293,13 @@ in the transport controls when AirPlay-capable devices are available.
 
 ### AVRoutePickerView
 
-Add a standalone AirPlay route picker button outside the player UI:
+Use `AVRoutePickerView` for a standalone route picker. On iOS 27+, use
+`media-device-routing` for vendor hardware discovery and `AVSystemRouting` sessions.
 
 ```swift
 import AVKit
 
+@MainActor
 func addRoutePicker(to containerView: UIView) {
     let routePicker = AVRoutePickerView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
     routePicker.activeTintColor = .systemBlue
@@ -347,8 +348,9 @@ tvOS-focused; keep them out of iOS player implementations.
 
 ### Now Playing Integration
 
-`AVPlayerViewController` updates `MPNowPlayingInfoCenter` automatically by
-default. Disable this if you manage Now Playing info manually:
+AVKit [publishes automatically](https://sosumi.ai/documentation/avkit/avplayerviewcontroller/updatesnowplayinginfocenter). Disable it for a custom publisher. Use `nowplaying` for
+`MediaSession` on iOS 27+ or `MPNowPlayingInfoCenter` on iOS 26. Mixing
+NowPlaying and MediaPlayer on the same local playback path is undefined.
 
 ```swift
 playerVC.updatesNowPlayingInfoCenter = false
