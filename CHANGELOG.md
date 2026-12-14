@@ -22,6 +22,7 @@
 
 ### Repository
 
+- Document the shared plugin marketplace for Claude Code, Codex CLI and ChatGPT workspace imports.
 - Expand the full catalog from 86 to 98 skills and the Apple Kit bundle from 39 to 41. Synchronize both plugin manifests and issue templates.
 - Add offline checks for heading links, Swift availability clauses, package membership and examples that erase unrelated credentials or preferences.
 

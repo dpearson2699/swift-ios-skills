@@ -26,7 +26,7 @@ Release history: [CHANGELOG.md](CHANGELOG.md).
   - [OpenAI Codex](#openai-codex)
   - [Claude Web App / Claude Desktop](#claude-web-app--claude-desktop)
   - [ChatGPT](#chatgpt)
-- [Plugin Bundles](#plugin-bundles-claude-code)
+- [Plugin Bundles](#plugin-bundles)
 - [Skills](#skills)
   - [SwiftUI](#swiftui)
   - [Core Swift](#core-swift)
@@ -116,6 +116,17 @@ Or install a themed bundle (bundles limit how many skills load into the context 
 
 ### OpenAI Codex
 
+Codex reads the same [marketplace](.claude-plugin/marketplace.json) as Claude Code. Install the full catalog with the Codex CLI.
+
+```sh
+codex plugin marketplace add dpearson2699/swift-ios-skills
+codex plugin add all-ios-skills@swift-ios-skills
+```
+
+For a smaller install, replace `all-ios-skills` with a [bundle name](#plugin-bundles) such as `swiftui-skills`. To see the available bundles, run `codex plugin list --marketplace swift-ios-skills --available --json`.
+
+Codex also detects the repository’s [Tessl MCP server](.mcp.json). To install just one skill without the plugin, use the skill installer in Codex.
+
 ```sh
 $skill-installer install https://github.com/dpearson2699/swift-ios-skills/tree/main/skills/<skill-name>
 ```
@@ -130,13 +141,19 @@ $skill-installer install https://github.com/dpearson2699/swift-ios-skills/tree/m
 
 ### ChatGPT
 
+Workspace admins can [import the marketplace from GitHub](https://learn.chatgpt.com/docs/enterprise/plugin-management) under **Admin > Plugins > Add > Import marketplace**. Use `https://github.com/dpearson2699/swift-ios-skills` as the source and leave **Path** empty. ChatGPT supports the Claude-compatible catalog and may mark plugins that declare MCP servers as **Desktop only**.
+
+If your account supports skill uploads, you can also install individual skills.
+
 1. Download the skill folder(s) you want from this repo
 2. Zip each skill folder
 3. Click your profile icon in ChatGPT and select **Skills**
 4. Click **New skill** and select **Upload from your computer**
 5. Upload the zip
 
-## Plugin Bundles (Claude Code)
+<a name="plugin-bundles-claude-code"></a>
+
+## Plugin Bundles
 
 | Plugin | Skills included |
 |--------|----------------|
