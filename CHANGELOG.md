@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## v3.11.0
 
 ### Skill updates
 
 - Add LiteRT-LM as an optional Swift runtime for `.litertlm` models shared with Android, including guidance on streaming, cancellation and unloading.
+- Show how to prevent overlapping requests on a shared inference context. Keep exclusive access until generation and cleanup finish, even after cancellation.
 
 ## v3.10.0
 
