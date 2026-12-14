@@ -244,7 +244,7 @@ If your account supports skill uploads, you can also install individual skills.
 
 | Skill | What it covers |
 |-------|---------------|
-| [apple-on-device-ai](skills/apple-on-device-ai/) | Foundation Models on-device and on Private Cloud Compute, Core ML conversion, MLX Swift and llama.cpp |
+| [apple-on-device-ai](skills/apple-on-device-ai/) | Foundation Models on-device and on Private Cloud Compute, Core ML conversion, MLX Swift, llama.cpp and LiteRT-LM |
 | [coreai](skills/coreai/) | Custom neural models, `.aimodel` specialization, caching, on-device inference and `coreai-build` (iOS 27+) |
 | [coreml](skills/coreml/) | Core ML model loading, prediction, MLTensor, compute units, Vision integration and MLComputePlan |
 | [evaluations](skills/evaluations/) | Behavioral datasets, model judges, tool calls and prompt comparisons in Xcode test targets (iOS 27+) |

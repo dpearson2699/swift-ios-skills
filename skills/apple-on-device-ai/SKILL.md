@@ -1,6 +1,6 @@
 ---
 name: apple-on-device-ai
-description: "Choose a runtime or build generative features with Apple Foundation Models. Use when working with LanguageModelSession, @Generable, tools, iOS 27 Private Cloud Compute, Core ML conversion and compression, MLX Swift or llama.cpp. Use coreml for Swift inference, coreai for .aimodel deployment, and evaluations for AI quality tests."
+description: "Choose a runtime or build generative features with Apple Foundation Models. Use when working with LanguageModelSession, @Generable, tools, iOS 27 Private Cloud Compute, Core ML conversion and compression, MLX Swift, llama.cpp or LiteRT-LM for .litertlm models. Use coreml for Swift inference, coreai for .aimodel deployment, and evaluations for AI quality tests."
 ---
 
 # On-Device AI for Apple Platforms
@@ -57,6 +57,12 @@ Choose `llama.cpp` for GGUF weights or a shared C/C++ inference engine
 across iOS, Android and desktop. Compare supported architectures,
 quantization quality and the cost of integrating a Swift binding.
 
+### LiteRT-LM
+
+Choose Google's LiteRT-LM when the app already uses `.litertlm` weights,
+such as a Gemma model shared with Android. Use the Swift package directly
+and check model compatibility, peak memory and latency on each device.
+
 ### Quick Reference
 
 | Scenario | Framework |
@@ -68,7 +74,8 @@ quantization quality and the cost of integrating a Swift binding.
 | Non-neural / Create ML / pre-iOS 27 custom models | Core ML + coremltools (`coreml` skill) |
 | Running specific open-source LLMs | Core AI (`CoreAILanguageModel`, iOS 27+), MLX Swift, or llama.cpp |
 | Research and custom inference on Apple silicon | MLX Swift |
-| Cross-platform LLM inference | llama.cpp |
+| Cross-platform inference with GGUF weights | llama.cpp |
+| A compatible `.litertlm` model shared with Android | LiteRT-LM |
 | Measuring prompt, tool-call, or model quality (OS 27+) | Evaluations (`evaluations` skill) |
 | Show inline actions beside messages in a chat on iOS 27+ | `suggestedactions` |
 | OCR and text recognition | Vision framework (or `OCRTool` / `BarcodeReaderTool` in iOS 27+) |
@@ -283,6 +290,7 @@ or an explicit queue. Give unrelated conversations separate sessions.
 - [Core ML Conversion](references/coreml-conversion.md) -- Model conversion from PyTorch, TensorFlow, other frameworks
 - [Core ML Optimization](references/coreml-optimization.md) -- Quantization, palettization, pruning, performance tuning
 - [MLX Swift and llama.cpp](references/mlx-swift.md) covers versioned package setup, streaming, the iOS 27 Foundation Models bridge, memory budgets and GGUF deployment.
+- [LiteRT-LM](references/litert-lm.md) covers Swift package setup, streaming, cancellation and unloading for `.litertlm` models.
 - Use sibling skills `coreai` for custom neural `.aimodel` on OS 27+, `coreml` for Swift Core ML loading and prediction, and `evaluations` for Apple's `Evaluations` framework on OS 27+
 - See Apple docs for [Foundation Models](https://sosumi.ai/documentation/foundationmodels) |
   [Foundation Models updates](https://sosumi.ai/documentation/updates/foundationmodels) |

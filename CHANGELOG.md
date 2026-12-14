@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Skill updates
+
+- Add LiteRT-LM as an optional Swift runtime for `.litertlm` models shared with Android, including guidance on streaming, cancellation and unloading.
+
 ## v3.10.0
 
 ### New skills
